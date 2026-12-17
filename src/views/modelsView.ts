@@ -44,6 +44,7 @@ interface ModelNode {
 	readonly hidden: boolean;
 	readonly transport: string;
 	readonly endpointKind: ModelEndpointKind;
+	readonly policyDetail?: string;
 	readonly routeSource: ModelRoute["source"];
 	readonly toolCalling: boolean;
 	readonly toolCallingSource: ToolCallingCapabilitySource;
@@ -197,7 +198,7 @@ export class InfiniAIModelsTreeProvider implements vscode.TreeDataProvider<Infin
 				const lines = [
 					vscode.l10n.t("Provider group: {0}", node.group),
 					vscode.l10n.t("Route: {0}", formatTransport(node.transport)),
-					vscode.l10n.t("Route source: {0}", formatRouteSource(node.routeSource)),
+					node.policyDetail ?? vscode.l10n.t("Route source: {0}", formatRouteSource(node.routeSource)),
 					vscode.l10n.t("Endpoint: {0}", formatEndpointKind(node.endpointKind)),
 					vscode.l10n.t(
 						"InfiniAI provider filter: {0}",
@@ -306,6 +307,7 @@ export class InfiniAIModelsTreeProvider implements vscode.TreeDataProvider<Infin
 					transport: m.transport,
 					endpointKind: m.endpointKind,
 					routeSource: m.routeSource,
+					policyDetail: m.policyDetail,
 					toolCalling: !!m.toolCalling,
 					toolCallingSource: m.toolCallingSource,
 					imageInput: !!m.imageInput,

@@ -175,5 +175,21 @@
  "Encrypted replay history is available for matching sessions after reload.": "重载后，可以在原会话中恢复本地加密保存的推理历史。",
  "Replay history stays in memory and is lost on reload.": "推理历史仅保存在内存中，重载后将丢失。",
  "Switch modes with the {0} setting; clear the cache with the {1} command.": "通过 {0} 设置切换模式；用 {1} 命令清空缓存。",
- "Thinking replay cache is encrypted locally by default. Set infiniai.thinkingReplayStore to \"memory\" to keep it off disk.": "默认在本机加密保存推理历史。如需仅在内存中保存，请将 infiniai.thinkingReplayStore 设为 \"memory\"。"
+ "Thinking replay cache is encrypted locally by default. Set infiniai.thinkingReplayStore to \"memory\" to keep it off disk.": "默认在本机加密保存推理历史。如需仅在内存中保存，请将 infiniai.thinkingReplayStore 设为 \"memory\"。",
+ "Using cached model information": "当前显示的是上次获取的模型信息",
+ "Model service": "模型服务",
+ "Built-in catalog": "扩展内置数据",
+ "Estimated": "估算值",
+ "Replies and tool calls": "普通回复和工具调用",
+ "Tool calls only": "仅工具调用",
+ "Verified protocol for this model": "此模型已验证该协议",
+ "Protocol not verified for this endpoint and model": "尚未在此服务地址验证该模型和协议的组合",
+ "Default reasoning replay: {0}": "默认回传推理历史的范围为{0}",
+ "Context and output limit sources: {0} / {1}": "上下文长度来自{0}，输出上限来自{1}",
+ "Provider configuration {0}": "供应商配置 {0}",
+ "Default reasoning replay is off": "默认不回传推理历史",
+ "User settings": "用户设置",
+ "Verified combination": "已验证组合",
+ "Model name": "模型名称",
+ "Protocol selected by {0}": "协议选择依据为{0}"
 }

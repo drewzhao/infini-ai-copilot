@@ -95,8 +95,10 @@ export function shouldDisableThinking(modelId: string, patterns: readonly string
 /** A user or workspace override takes precedence even when replay is available.
  * get() alone also returns the manifest safety defaults, which a verified replay
  * path may override. inspect() distinguishes those from an explicit pattern. */
-export function isThinkingExplicitlyDisabled(modelId: string): boolean {
-	const cfg = getInfiniAIConfiguration();
+export function isThinkingExplicitlyDisabled(
+	modelId: string,
+	cfg: InfiniAIConfiguration = getInfiniAIConfiguration()
+): boolean {
 	const setting = "disableThinkingForModels";
 	const values = cfg.inspect?.<unknown>(setting);
 	const patterns = values
@@ -109,8 +111,7 @@ export function isThinkingExplicitlyDisabled(modelId: string): boolean {
  * Read the effective disable-thinking pattern list from VS Code settings. User
  * patterns are additions to the built-in safety defaults, not replacements.
  */
-export function getEffectiveDisableThinkingPatterns(): string[] {
-	const cfg = getInfiniAIConfiguration();
+export function getEffectiveDisableThinkingPatterns(cfg: InfiniAIConfiguration = getInfiniAIConfiguration()): string[] {
 	const user = asPatternList(cfg.get<unknown>("disableThinkingForModels", []));
 	return uniquePatterns([...DEFAULT_DISABLE_THINKING_PATTERNS, ...user]);
 }
@@ -126,8 +127,7 @@ export function getDisableThinkingPatterns(): string[] {
  * Read the effective thinking round-trip list. User patterns extend the
  * built-in replay-capable family defaults.
  */
-export function getThinkingRoundTripPatterns(): string[] {
-	const cfg = getInfiniAIConfiguration();
+export function getThinkingRoundTripPatterns(cfg: InfiniAIConfiguration = getInfiniAIConfiguration()): string[] {
 	const user = asPatternList(cfg.get<unknown>("enableThinkingRoundTripForModels", []));
 	return uniquePatterns([...DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS, ...user]);
 }

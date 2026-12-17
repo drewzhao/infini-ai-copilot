@@ -71,10 +71,10 @@ describe("resolveImageInputCapability", () => {
 		);
 	});
 
-	it("falls back to name heuristic (-vision / -vl- / glm*v)", () => {
-		assert.equal(resolveImageInputCapability({ id: "foo-vision" }), true);
-		assert.equal(resolveImageInputCapability({ id: "bar-vl-1" }), true);
-		assert.equal(resolveImageInputCapability({ id: "glm4.6v" }), true);
+	it("does not advertise images based only on a model name (-vision / -vl- / glm*v)", () => {
+		assert.equal(resolveImageInputCapability({ id: "foo-vision" }), false);
+		assert.equal(resolveImageInputCapability({ id: "bar-vl-1" }), false);
+		assert.equal(resolveImageInputCapability({ id: "glm4.6v" }), false);
 	});
 
 	it("returns false when no signals match", () => {

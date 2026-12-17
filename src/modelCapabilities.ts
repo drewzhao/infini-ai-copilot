@@ -19,11 +19,12 @@ export type ToolCallingMetadataSource = "api" | "extension";
 
 export type ToolCallingCapabilitySource = "user-disabled" | "user-enabled" | ToolCallingMetadataSource | "unknown";
 
-export interface ToolCallingCapabilityDecision {
+export interface CapabilityDecision {
 	readonly enabled: boolean;
 	readonly source: ToolCallingCapabilitySource;
 }
 
+export type ToolCallingCapabilityDecision = CapabilityDecision;
 export type ImageInputCapabilityConfig = {
 	/**
 	 * Model ID patterns to force-enable image input.
@@ -133,15 +134,18 @@ function hasImageInModalities(modalities: unknown): boolean {
 	return list.some((m) => m === "image" || m === "images" || m.includes("image") || m.includes("vision"));
 }
 
-export function resolveImageInputCapability(model: ModelLike, config: ImageInputCapabilityConfig = {}): boolean {
+export function resolveImageInputDecision(
+	model: ModelLike,
+	config: ImageInputCapabilityConfig = {}
+): CapabilityDecision {
 	const modelId = model?.id ?? "";
 
 	// 1) User overrides (disable wins over enable)
 	if (matchesAny(modelId, config.disablePatterns)) {
-		return false;
+		return { enabled: false, source: "user-disabled" };
 	}
 	if (matchesAny(modelId, config.enablePatterns)) {
-		return true;
+		return { enabled: true, source: "user-enabled" };
 	}
 
 	// 2) Prefer explicit metadata, with a negative winning if sources conflict.
@@ -149,33 +153,36 @@ export function resolveImageInputCapability(model: ModelLike, config: ImageInput
 		(value): value is boolean => typeof value === "boolean"
 	);
 	if (explicitCapabilities.includes(false)) {
-		return false;
+		return { enabled: false, source: "api" };
 	}
 	if (explicitCapabilities.includes(true)) {
-		return true;
+		return { enabled: true, source: "api" };
 	}
 	if (hasImageInModalities(model.architecture?.input_modalities)) {
-		return true;
+		return { enabled: true, source: "api" };
 	}
 	if (hasImageInModalities(model.input_modalities)) {
-		return true;
+		return { enabled: true, source: "api" };
 	}
 	if (hasImageInModalities(model.modalities)) {
-		return true;
+		return { enabled: true, source: "api" };
 	}
 
 	// 3) InfiniAI's chat catalog uses this type for models that accept multimodal input.
 	if (model.model_type?.trim() === "多模态模型") {
-		return true;
+		return { enabled: true, source: "api" };
 	}
 
 	// 4) Exact provider-verified fallbacks apply only when stronger metadata is silent.
 	if (matchesAny(modelId, config.verifiedPatterns)) {
-		return true;
+		return { enabled: true, source: "extension" };
 	}
 
-	// 5) Fallback heuristics (best-effort)
-	return modelId.includes("-vision") || modelId.includes("-vl-") || (modelId.startsWith("glm") && /\dv$/.test(modelId));
+	// A name such as "preview-vision" is insufficient evidence.
+	return { enabled: false, source: "unknown" };
+}
+export function resolveImageInputCapability(model: ModelLike, config: ImageInputCapabilityConfig = {}): boolean {
+	return resolveImageInputDecision(model, config).enabled;
 }
 
 export function resolveToolCallingCapabilityDecision(

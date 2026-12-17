@@ -581,7 +581,7 @@ describe("Anthropic ordinary replies on stable VS Code", () => {
 					token(),
 					"test-only",
 					model,
-					route
+					provider.policyFor(model, model, route)
 				)
 			);
 		};

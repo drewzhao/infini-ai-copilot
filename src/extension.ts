@@ -20,6 +20,8 @@ const MODEL_METADATA_CONFIGURATION_KEYS = [
 	"infiniai.disableImageInputModels",
 	"infiniai.toolCallingModels",
 	"infiniai.disableToolCallingModels",
+	"infiniai.enableThinkingRoundTripForModels",
+	"infiniai.disableThinkingForModels",
 ] as const;
 
 const MODEL_VISIBILITY_CONFIGURATION_KEYS = [

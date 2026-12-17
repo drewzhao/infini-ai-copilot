@@ -34,7 +34,7 @@ import { OpenaiApi } from "./openai/openaiApi";
 import type { OpenAIChatMessage } from "./openai/openaiTypes";
 import { prepareTokenCount } from "./provideToken";
 import { hasThinkingPartApi } from "./proposedApi";
-import { resolveReasoningDialectProfile } from "./reasoningDialect";
+import { resolveModelPolicy, resolveReplayControls, type ResolvedModelPolicy } from "./modelPolicy";
 import { applyReasoningRequestControls, buildReplayPreservationRequestControls } from "./reasoningRequest";
 import { applyAnthropicThinkingReplay, applyThinkingReplay, decideThinkingReplayRequest } from "./thinkingReplay";
 import { createReplayScope, getConversationId } from "./replayIdentity";
@@ -44,20 +44,13 @@ import { isStoredReplayCarrier, thinkingReplayStore } from "./thinkingReplayStor
 import { countModelRouteOverrides, resolveModelRoute } from "./route";
 import { updateContextStatusBar } from "./statusBar";
 import { getVisibleInfiniAITestModels } from "./testModelSelection";
-import { computeLanguageModelTokenBudget } from "./tokenBudget";
+
 import {
-	getDisableThinkingPatterns,
+	getEffectiveDisableThinkingPatterns,
 	isThinkingExplicitlyDisabled,
 	getThinkingRoundTripPatterns,
-	shouldDisableThinking,
-	shouldEnableThinkingRoundTrip,
 } from "./thinkingMode";
-import {
-	getDefaultRequestThinkingMode,
-	shouldCaptureDisabledThinkingObservation,
-	shouldHonorThinkingRoundTripForProfile,
-	shouldRequireThinkingReplayByProfile,
-} from "./thinkingPolicy";
+import { shouldCaptureDisabledThinkingObservation } from "./thinkingPolicy";
 import { InfiniAIModelInfo, ModelRoute, ModelRouteConfig } from "./types";
 import {
 	cancellableDelay,
@@ -78,8 +71,6 @@ import {
 import { VertexApi } from "./vertex/vertexApi";
 import { VertexRequestBody } from "./vertex/vertexTypes";
 import {
-	resolveImageInputCapability,
-	resolveToolCallingCapabilityDecision,
 	type ToolCallingCapabilityConfig,
 	type ToolCallingCapabilitySource,
 	DEFAULT_TOOL_CALLING_MODEL_PATTERNS,
@@ -89,7 +80,6 @@ import { isModelHidden } from "./modelVisibility";
 import { hasProviderConfiguration, readProviderApiKey } from "./providerConfiguration";
 import { parseModelRouteConfigs } from "./route";
 
-const DEFAULT_CONTEXT_LENGTH = 128000;
 const DEFAULT_MAX_TOKENS = 4096;
 const DEFAULT_CACHE_TTL_MS = 300000;
 const DISCOVERY_FAILURE_BACKOFF_BASE_MS = 15000;
@@ -100,7 +90,8 @@ interface ModelCacheEntry {
 	key: string;
 	models: InfiniAIModelInfo[];
 	infos: LanguageModelChatInformation[];
-	routes: Map<string, ModelRoute>;
+	policies: Map<string, ResolvedModelPolicy>;
+	rawModels: InfiniAIModelInfo[];
 	discoveryStats: ModelDiscoveryStats;
 	fetchedAt: number;
 	signature: string;
@@ -168,6 +159,7 @@ export interface InfiniAIModelDescription {
 	transport: ModelRoute["transport"];
 	endpointKind: ModelRoute["endpointKind"];
 	routeSource: ModelRoute["source"];
+	policyDetail?: string;
 	defaultTransport: ModelRoute["transport"];
 	defaultEndpointKind: ModelRoute["endpointKind"];
 	defaultRouteSource: ModelRoute["source"];
@@ -300,10 +292,6 @@ function safeEndpointLabel(url: string): string {
 	}
 }
 
-function lowerIncludes(value: string | undefined, needle: string): boolean {
-	return value?.toLowerCase().includes(needle) ?? false;
-}
-
 function requestBodyHasDisabledThinking(body: Record<string, unknown>): boolean {
 	if (body.enable_thinking === false) {
 		return true;
@@ -337,6 +325,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	readonly onDidConsumeUsage = this._onDidConsumeUsage.event;
 
 	private _lastRequestTime: number | null = null;
+	private readonly displayedStale = new WeakSet<ModelCacheEntry>();
 	private readonly _cacheByKey = new Map<string, ModelCacheEntry>();
 	private readonly _lastGoodCacheByKey = new Map<string, ModelCacheEntry>();
 	private readonly _modelDiscoveryOperations = new Map<string, ModelDiscoveryOperation>();
@@ -457,18 +446,25 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			// background operation fires onDidChange when models or status arrive.
 			return [];
 		}
-		return this.filterHiddenModels(this.modelsBoundToGroup(lastGood.infos, group));
+		this.displayedStale.add(lastGood);
+		return this.filterHiddenModels(this.modelsBoundToGroup(lastGood.infos, group, true));
 	}
 
 	private modelsBoundToGroup(
 		infos: readonly LanguageModelChatInformation[],
-		group: ProviderGroupState
+		group: ProviderGroupState,
+		stale = false
 	): LanguageModelChatInformation[] {
 		return infos.map((info) => {
 			// Discovery caches are shared by credentials, but model instances are
 			// group-specific. Cloning prevents two provider groups that use the
 			// same key from overwriting each other's request/remediation context.
-			const bound = { ...info };
+			const bound = stale
+				? {
+						...info,
+						tooltip: [info.tooltip, vscode.l10n.t("Using cached model information")].filter(Boolean).join("\n"),
+					}
+				: { ...info };
 			this._modelCredentials.set(bound, group);
 			return bound;
 		});
@@ -506,8 +502,14 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 
 			const cache = await this.getModelCache(apiKey, false, token, false, true);
 			const infiniAIModel = cache.models.find((m) => m.id === model.id);
-			const route =
-				cache.routes.get(model.id) ?? resolveModelRoute(this.toModelInfo(model, infiniAIModel), this.getRouteConfigs());
+			// Re-resolve settings even when discovery is stale or an older fetch just finished.
+			const current = this.toModelInfo(model, infiniAIModel);
+			const policy = this.policyFor(
+				cache.rawModels?.find((m) => m.id === model.id) ?? current,
+				current,
+				resolveModelRoute(current, this.getRouteConfigs())
+			);
+			const route = policy.route;
 
 			logInfo(
 				this.output,
@@ -515,15 +517,24 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			);
 
 			if (route.transport === "anthropic") {
-				await this.runAnthropicRequest(model, messages, options, streamedProgress, token, apiKey, infiniAIModel, route);
+				await this.runAnthropicRequest(
+					model,
+					messages,
+					options,
+					streamedProgress,
+					token,
+					apiKey,
+					infiniAIModel,
+					policy
+				);
 			} else if (route.transport === "vertex") {
 				await this.runVertexRequest(model, messages, options, streamedProgress, token, apiKey, infiniAIModel, route);
 			} else {
-				await this.runOpenAIRequest(model, messages, options, streamedProgress, token, apiKey, infiniAIModel, route);
+				await this.runOpenAIRequest(model, messages, options, streamedProgress, token, apiKey, infiniAIModel, policy);
 			}
 		} catch (err) {
 			if (!(err instanceof vscode.CancellationError)) {
-				const message = err instanceof Error ? err.message : String(err);
+				const message = err instanceof HttpError ? "HTTP " + err.status : "request failed";
 				logError(this.output, `Chat request failed model=${model.id} error=${sanitizeForLog(message)}`);
 				void surfaceActionableError(err, {
 					modelId: model.id,
@@ -586,17 +597,18 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			for (const info of entry.infos) {
 				const model = entry.models.find((candidate) => candidate.id === info.id);
 				const route =
-					entry.routes.get(info.id) ?? resolveModelRoute(this.toModelInfo(info, model), this.getRouteConfigs());
+					entry.policies?.get(info.id)?.route ??
+					resolveModelRoute(this.toModelInfo(info, model), this.getRouteConfigs());
 				const defaultRoute = resolveModelRoute(this.toModelInfo(info, model), []);
-				const toolCallingDecision = model
-					? resolveToolCallingCapabilityDecision(model, this.getToolCallingCapabilityConfig())
-					: { enabled: !!info.capabilities.toolCalling, source: "unknown" as const };
+				const policy = entry.policies?.get(info.id) ?? this.fallbackPolicy(this.toModelInfo(info, model));
+				const toolCallingDecision = policy.tools;
 				descriptions.push({
 					id: info.id,
 					group: group.name,
 					transport: route.transport,
 					endpointKind: route.endpointKind,
 					routeSource: route.source,
+					policyDetail: this.policySummary(policy, this.staleModelInformation(entry)),
 					defaultTransport: defaultRoute.transport,
 					defaultEndpointKind: defaultRoute.endpointKind,
 					defaultRouteSource: defaultRoute.source,
@@ -621,7 +633,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		const selected = await this.pickInfiniAITestModel(entry, candidates, token);
 		const model = entry.models.find((m) => m.id === selected.id);
 		const route =
-			entry.routes.get(selected.id) ?? resolveModelRoute(this.toModelInfo(selected, model), this.getRouteConfigs());
+			entry.policies?.get(selected.id)?.route ??
+			resolveModelRoute(this.toModelInfo(selected, model), this.getRouteConfigs());
 		const body = this.createTestRequestBody(selected.id, prompt || "Reply with OK.", route.transport);
 		const response = await this.postJsonWithRetry(
 			this.requestUrl(route, selected.id),
@@ -644,7 +657,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		const routeConfigs = this.getRouteConfigs();
 		const picks = candidates.map<InfiniAITestModelPick>((info) => {
 			const model = entry.models.find((candidate) => candidate.id === info.id);
-			const route = entry.routes.get(info.id) ?? resolveModelRoute(this.toModelInfo(info, model), routeConfigs);
+			const route =
+				entry.policies?.get(info.id)?.route ?? resolveModelRoute(this.toModelInfo(info, model), routeConfigs);
 			return {
 				label: info.id,
 				description: route.transport,
@@ -756,7 +770,12 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 					this.clearModelDiscoveryRetry(key);
 					this._cacheByKey.set(key, entry);
 					this._lastGoodCacheByKey.set(key, entry);
-					if (!previous || previous.signature !== entry.signature || previousFailure) {
+					if (
+						!previous ||
+						previous.signature !== entry.signature ||
+						previousFailure ||
+						(this.displayedStale.has(previous) && this.isCacheFresh(entry))
+					) {
 						this._onDidChange.fire();
 					}
 				}
@@ -767,6 +786,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 					throw err;
 				}
 				if (generation === this._cacheGeneration) {
+					const lastGood = this._lastGoodCacheByKey.get(key);
+					if (lastGood) this.displayedStale.add(lastGood);
 					const changed = this.recordDiscoveryFailure(key, err);
 					if (changed) {
 						this._onDidChange.fire();
@@ -814,12 +835,13 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	): ModelCacheEntry {
 		const selection = selectInfiniAIChatModels(discovery.models);
 		const routeConfigs = this.getRouteConfigs();
-		const routes = new Map<string, ModelRoute>();
+		const policies = new Map<string, ResolvedModelPolicy>();
 		const enrichedModels = selection.models.map(enrichModelWithBuiltInMetadata);
-		const infos = enrichedModels.map((model) => {
+		const infos = enrichedModels.map((model, index) => {
 			const route = resolveModelRoute(model, routeConfigs);
-			routes.set(model.id, route);
-			return this.toLanguageModelInfo(model, route);
+			const policy = this.policyFor(selection.models[index], model, route);
+			policies.set(model.id, policy);
+			return this.toLanguageModelInfo(model, route, policy);
 		});
 		const discoveryStats: ModelDiscoveryStats = {
 			rawModelCount: discovery.rawModelCount,
@@ -847,7 +869,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			key,
 			models: enrichedModels,
 			infos,
-			routes,
+			policies,
+			rawModels: selection.models,
 			discoveryStats,
 			fetchedAt,
 			signature: "",
@@ -856,23 +879,71 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		return entry;
 	}
 
-	private toLanguageModelInfo(model: InfiniAIModelInfo, route: ModelRoute): LanguageModelChatInformation {
-		const contextLength = model.context_length ?? this.inferContextLength(model.id) ?? DEFAULT_CONTEXT_LENGTH;
-		const providerMaxOutput = model.max_output_length ?? model.max_tokens ?? model.maxOutputTokens;
-		const { maxInputTokens: maxInput, maxOutputTokens: maxOutput } = computeLanguageModelTokenBudget(
-			contextLength,
-			providerMaxOutput,
-			DEFAULT_MAX_TOKENS
-		);
+	private fallbackPolicy(model: InfiniAIModelInfo) {
+		return this.policyFor(model, model, resolveModelRoute(model, this.getRouteConfigs()));
+	}
+	private policyFor(raw: InfiniAIModelInfo, model: InfiniAIModelInfo, route: ModelRoute): ResolvedModelPolicy {
 		const cfg = vscode.workspace.getConfiguration("infiniai");
-		const enablePatterns = cfg.get<string[]>("imageInputModels", []);
-		const disablePatterns = cfg.get<string[]>("disableImageInputModels", []);
-		const imageInput = resolveImageInputCapability(model, {
-			enablePatterns,
-			verifiedPatterns: VERIFIED_IMAGE_INPUT_MODEL_PATTERNS,
-			disablePatterns,
+		return resolveModelPolicy(raw, model, route, {
+			images: {
+				enablePatterns: cfg.get<string[]>("imageInputModels", []),
+				disablePatterns: cfg.get<string[]>("disableImageInputModels", []),
+				verifiedPatterns: VERIFIED_IMAGE_INPUT_MODEL_PATTERNS,
+			},
+			tools: this.getToolCallingCapabilityConfig(),
+			disabled: getEffectiveDisableThinkingPatterns(cfg),
+			enabledReplay: getThinkingRoundTripPatterns(cfg),
+			explicitDisable: isThinkingExplicitlyDisabled(model.id, cfg),
 		});
-		const toolCalling = resolveToolCallingCapabilityDecision(model, this.getToolCallingCapabilityConfig()).enabled;
+	}
+	private policySummary(policy: ResolvedModelPolicy, stale = false): string {
+		const controls = resolveReplayControls(policy);
+		const source = (v: ResolvedModelPolicy["contextSource"]) =>
+			v === "api"
+				? vscode.l10n.t("Model service")
+				: v === "catalog"
+					? vscode.l10n.t("Built-in catalog")
+					: vscode.l10n.t("Estimated");
+		const scope = controls.enabled
+			? vscode.l10n.t(
+					"Default reasoning replay: {0}",
+					policy.profile.replayScope === "all-assistant-messages"
+						? vscode.l10n.t("Replies and tool calls")
+						: vscode.l10n.t("Tool calls only")
+				)
+			: vscode.l10n.t("Default reasoning replay is off");
+		const label = policy.verified
+			? vscode.l10n.t("Verified protocol for this model")
+			: vscode.l10n.t("Protocol not verified for this endpoint and model");
+		const origin = {
+			user: vscode.l10n.t("User settings"),
+			verified: vscode.l10n.t("Verified combination"),
+			api: source("api"),
+			catalog: source("catalog"),
+			inferred: vscode.l10n.t("Model name"),
+		};
+		return [
+			label,
+			vscode.l10n.t("Protocol selected by {0}", origin[policy.protocolSource]),
+			scope,
+			vscode.l10n.t(
+				"Context and output limit sources: {0} / {1}",
+				source(policy.contextSource),
+				source(policy.outputSource)
+			),
+			stale ? vscode.l10n.t("Using cached model information") : "",
+		]
+			.filter(Boolean)
+			.join(" · ");
+	}
+	private toLanguageModelInfo(
+		model: InfiniAIModelInfo,
+		route: ModelRoute,
+		policy = this.policyFor(model, model, route)
+	): LanguageModelChatInformation {
+		const { maxInputTokens: maxInput, maxOutputTokens: maxOutput } = policy.budget;
+		const { providerMaxOutput, imageInput } = policy;
+		const toolCalling = policy.tools.enabled;
 		const translateModelConfiguration = (message: string, ...args: readonly (string | number | boolean)[]): string =>
 			vscode.l10n.t(message, ...args);
 
@@ -904,7 +975,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				id: model.id,
 				name: model.displayName ?? model.id,
 				tooltip: appendModelConfigurationSummaryToTooltip(
-					model.tooltip ?? defaultTooltip.join("\n"),
+					(model.tooltip ?? defaultTooltip.join("\n")) + "\n" + this.policySummary(policy),
 					modelConfigSchema,
 					translateModelConfiguration
 				),
@@ -956,38 +1027,27 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		token: CancellationToken,
 		apiKey: string,
 		infiniAIModel: InfiniAIModelInfo | undefined,
-		route: ModelRoute
+		policy: ResolvedModelPolicy
 	): Promise<void> {
+		const {
+			route,
+			profile: reasoningProfile,
+			settings: { disabled: disableThinkingPatterns, enabledReplay: roundTripPatterns },
+		} = policy;
 		const converter = new OpenaiApi();
 		const openaiMessages = converter.convertMessages(messages, { includeReasoningInRequest: false });
-		const disableThinkingPatterns = getDisableThinkingPatterns();
-		const roundTripPatterns = getThinkingRoundTripPatterns();
+
 		const modelConfiguration = resolveInfiniAIModelConfiguration(options, {
 			maxOutputTokens: resolveProviderMaxOutputTokens(infiniAIModel, model.maxOutputTokens),
 		});
-		const reasoningProfile = resolveReasoningDialectProfile({
-			modelId: model.id,
-			transport: route.transport,
-		});
-		const defaultRequestThinkingMode = getDefaultRequestThinkingMode({
-			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
-		});
-		const profileDefaultDisablesThinking = defaultRequestThinkingMode === "disabled";
-		const userOptedIntoRoundTrip =
-			(!reasoningProfile.canDisableThinking || !isThinkingExplicitlyDisabled(model.id)) &&
-			shouldEnableThinkingRoundTrip(model.id, roundTripPatterns) &&
-			shouldHonorThinkingRoundTripForProfile({
-				profile: reasoningProfile,
-				configuredThinkingMode: modelConfiguration.thinkingMode,
-			});
-		const forceDisableThinking = shouldDisableThinking(model.id, disableThinkingPatterns);
-		const effectiveForceDisableThinking = forceDisableThinking || profileDefaultDisablesThinking;
-		const replayRequiredByProfile = shouldRequireThinkingReplayByProfile({
-			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
-			forceDisableThinking: effectiveForceDisableThinking,
-		});
+		const {
+			defaultRequestThinkingMode,
+			forceDisableThinking,
+			effectiveForceDisableThinking,
+			userOptedIntoRoundTrip,
+			replayRequiredByProfile,
+			profileDefaultDisablesThinking,
+		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
 		const conversationId = getConversationId(options);
 		const replayScopeKey = createReplayScope({
 			apiKey,
@@ -1095,7 +1155,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				infiniAIModel,
 				options,
 				replayDecision.allowThinkingRoundTrip,
-				model.maxOutputTokens
+				policy.providerMaxOutput ?? model.maxOutputTokens
 			);
 			if (effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip) {
 				applyReasoningRequestControls(requestBody, reasoningProfile, { thinkingMode: "disabled" });
@@ -1196,41 +1256,31 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		token: CancellationToken,
 		apiKey: string,
 		infiniAIModel: InfiniAIModelInfo | undefined,
-		route: ModelRoute
+		policy: ResolvedModelPolicy
 	): Promise<void> {
-		const reasoningProfile = resolveReasoningDialectProfile({
-			modelId: model.id,
-			transport: route.transport,
-		});
+		const {
+			route,
+			profile: reasoningProfile,
+			settings: { disabled: disableThinkingPatterns, enabledReplay: roundTripPatterns },
+		} = policy;
 		const converter = new AnthropicApi();
 		const anthropicMessages = converter.convertMessages(messages, {
 			includeReasoningInRequest: false,
 			supportParameters: "",
 			joinAssistantFragments: reasoningProfile.replayScope === "all-assistant-messages",
 		});
-		const disableThinkingPatterns = getDisableThinkingPatterns();
-		const roundTripPatterns = getThinkingRoundTripPatterns();
+
 		const modelConfiguration = resolveInfiniAIModelConfiguration(options, {
 			maxOutputTokens: resolveProviderMaxOutputTokens(infiniAIModel, model.maxOutputTokens),
 		});
-		const defaultRequestThinkingMode = getDefaultRequestThinkingMode({
-			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
-		});
-		const profileDefaultDisablesThinking = defaultRequestThinkingMode === "disabled";
-		const userOptedIntoRoundTrip =
-			shouldEnableThinkingRoundTrip(model.id, roundTripPatterns) &&
-			shouldHonorThinkingRoundTripForProfile({
-				profile: reasoningProfile,
-				configuredThinkingMode: modelConfiguration.thinkingMode,
-			});
-		const forceDisableThinking = shouldDisableThinking(model.id, disableThinkingPatterns);
-		const effectiveForceDisableThinking = forceDisableThinking || profileDefaultDisablesThinking;
-		const replayRequiredByProfile = shouldRequireThinkingReplayByProfile({
-			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
-			forceDisableThinking: effectiveForceDisableThinking,
-		});
+		const {
+			defaultRequestThinkingMode,
+			forceDisableThinking,
+			effectiveForceDisableThinking,
+			userOptedIntoRoundTrip,
+			replayRequiredByProfile,
+			profileDefaultDisablesThinking,
+		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
 		const conversationId = getConversationId(options);
 		const replayScopeKey = createReplayScope({
 			apiKey,
@@ -1300,7 +1350,12 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				stream: true,
 				max_tokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
 			};
-			requestBody = anthropicApi.prepareRequestBody(requestBody, infiniAIModel, options, model.maxOutputTokens);
+			requestBody = anthropicApi.prepareRequestBody(
+				requestBody,
+				infiniAIModel,
+				options,
+				policy.providerMaxOutput ?? model.maxOutputTokens
+			);
 			if (suppressResponseThinking) {
 				applyReasoningRequestControls(requestBody as unknown as Record<string, unknown>, reasoningProfile, {
 					thinkingMode: "disabled",
@@ -1396,7 +1451,12 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				maxOutputTokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
 			},
 		};
-		requestBody = vertexApi.prepareRequestBody(requestBody, infiniAIModel, options, model.maxOutputTokens);
+		requestBody = vertexApi.prepareRequestBody(
+			requestBody,
+			infiniAIModel,
+			options,
+			resolveProviderMaxOutputTokens(infiniAIModel, model.maxOutputTokens)
+		);
 		const response = await this.postJsonWithRetry(
 			this.requestUrl(route, model.id),
 			this.requestHeaders(route, apiKey),
@@ -1584,6 +1644,13 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		return group;
 	}
 
+	private staleModelInformation(entry: ModelCacheEntry) {
+		return (
+			!this.isCacheFresh(entry) ||
+			this._modelDiscoveryFailures.has(entry.key) ||
+			this._cacheByKey.get(entry.key) !== entry
+		);
+	}
 	private isCacheFresh(entry: ModelCacheEntry): boolean {
 		const ttl = this.getCacheTtlMs();
 		return ttl > 0 && Date.now() - entry.fetchedAt < ttl;
@@ -1736,24 +1803,26 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				maxInputTokens: info.maxInputTokens,
 				maxOutputTokens: info.maxOutputTokens,
 				capabilities: info.capabilities,
-				route: entry.routes.get(info.id),
+				route: entry.policies?.get(info.id)?.route,
 			}))
 		);
 	}
 
 	private rebuildCacheEntry(previous: ModelCacheEntry, key: string): ModelCacheEntry {
 		const routeConfigs = this.getRouteConfigs();
-		const routes = new Map<string, ModelRoute>();
-		const infos = previous.models.map((model) => {
+		const policies = new Map<string, ResolvedModelPolicy>();
+		const infos = previous.models.map((model, index) => {
 			const route = resolveModelRoute(model, routeConfigs);
-			routes.set(model.id, route);
-			return this.toLanguageModelInfo(model, route);
+			const policy = this.policyFor((previous.rawModels ?? previous.models)[index], model, route);
+			policies.set(model.id, policy);
+			return this.toLanguageModelInfo(model, route, policy);
 		});
 		const rebuilt: ModelCacheEntry = {
 			key,
 			models: previous.models,
 			infos,
-			routes,
+			policies,
+			rawModels: previous.rawModels ?? previous.models,
 			discoveryStats: previous.discoveryStats,
 			fetchedAt: previous.fetchedAt,
 			signature: "",
@@ -1845,6 +1914,11 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			enable: cfg.get<string[]>("imageInputModels", []),
 			disable: cfg.get<string[]>("disableImageInputModels", []),
 		});
+		const thinkingConfig = JSON.stringify({
+			disabled: cfg.get("disableThinkingForModels", []),
+			explicit: cfg.inspect?.("disableThinkingForModels"),
+			replay: cfg.get("enableThinkingRoundTripForModels", []),
+		});
 		const toolConfig = JSON.stringify({
 			enable: cfg.get<string[]>("toolCallingModels", []),
 			disable: cfg.get<string[]>("disableToolCallingModels", []),
@@ -1855,6 +1929,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			hashString(routeConfig),
 			hashString(imageConfig),
 			hashString(toolConfig),
+			hashString(thinkingConfig),
 		].join("|");
 	}
 
@@ -1875,28 +1950,5 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 
 	private getRouteConfigs(): ModelRouteConfig[] {
 		return parseModelRouteConfigs(vscode.workspace.getConfiguration("infiniai").get<unknown>("modelRoutes", []));
-	}
-
-	private inferContextLength(modelId: string): number | undefined {
-		if (modelId.includes("128k")) return 128000;
-		if (modelId.includes("32k")) return 32000;
-		if (modelId.includes("16k")) return 16000;
-		if (modelId.includes("8k")) return 8000;
-		if (modelId.includes("4k")) return 4000;
-		if (modelId.includes("qwen3") || modelId.includes("deepseek-v3")) return 128000;
-		if (modelId.includes("glm-4.5v")) return 64000;
-		if (modelId.includes("glm-4.6v") || modelId.includes("glm-4.5-air") || modelId.includes("glm-4.5")) return 128000;
-		if (modelId.includes("glm-4.6") || modelId.includes("glm-4.7")) return 200000;
-		if (modelId.includes("glm-5.2")) return 1000000;
-		if (modelId.includes("glm-5")) return 198000;
-		if (modelId.includes("minimax-m")) return 200000;
-		if (
-			lowerIncludes(modelId, "kimi-k2.5") ||
-			lowerIncludes(modelId, "kimi-k2-instruct") ||
-			lowerIncludes(modelId, "kimi-k2-thinking")
-		) {
-			return 256000;
-		}
-		return undefined;
 	}
 }

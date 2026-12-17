@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { testedProtocol } from "./verifiedReplay";
 
 import type { InfiniAIModelInfo, ModelEndpointKind, ModelRoute, ModelRouteConfig, ModelTransport } from "./types";
 
@@ -174,18 +175,14 @@ function getCatalogPreferredTransport(model: InfiniAIModelInfo): ModelTransport 
 	const family = model.family?.toLowerCase() ?? "";
 	// Prefer signed Messages replay only for the matching GenStudio endpoints.
 	// Never redirect credentials from a custom Chat endpoint to another host.
-	if ((id === "glm-5.3" || id === "glm-5.4") && !model.apiMode && !model.baseUrl && !model.endpointKind) {
+	const tested = testedProtocol(id);
+	if (tested === "openai") return tested;
+	if (tested === "anthropic" && !model.apiMode && !model.baseUrl && !model.endpointKind) {
 		const chat = defaultBaseUrl("openai").replace(/\/+$/, "");
 		const messages = defaultBaseUrl("anthropic").replace(/\/+$/, "");
 		if (chat === messages + "/v1") return "anthropic";
 	}
-	if (
-		family === "kimi-k2" ||
-		family === "kimi-k3" ||
-		id.includes("kimi-k2") ||
-		id === "kimi-k3" ||
-		id === "kimi-k3.1-pro"
-	) {
+	if (family === "kimi-k2" || family === "kimi-k3" || id.includes("kimi-k2")) {
 		return "openai";
 	}
 	if (family === "mimo" || family.startsWith("mimo-v2") || id.startsWith("mimo-v2")) {

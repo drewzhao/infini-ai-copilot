@@ -82,6 +82,8 @@ function normalizeModel(value: unknown): InfiniAIModelInfo | undefined {
 
 	return {
 		...(value as Partial<InfiniAIModelInfo>),
+		// Discovery can supply capabilities, never a destination for the user's key.
+		baseUrl: undefined,
 		id,
 		object: "model",
 		created: nonNegativeInteger(value.created),
