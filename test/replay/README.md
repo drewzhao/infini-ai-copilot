@@ -1,0 +1,56 @@
+# Reasoning replay acceptance
+
+Use Node 24 or newer and npm from the extension root. The host stub uses Node’s synchronous module hooks in a dedicated process. Run `npm ci` before a clean build.
+
+| Lane                                                                | What is real                                                                         | What is simulated                                                                                              |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `npm run test:replay`                                               | Compiled provider, encrypted disk storage, restarts of a Node process, HTTP and SSE  | Host, session hints, discovery, tool and replies                                                               |
+| `npm run test:replay:stable`                                        | VS Code application, extension activation, provider, extension host process restarts | Caller, session hints, discovery and model replies. Some hosts require a test secret and direct provider calls |
+| `npm run test:replay:genstudio -- --live`                           | Compiled provider, disk, Node process restarts, GenStudio replies                    | Host, session hints, model catalog and tool result                                                             |
+| `npm run test:replay:genstudio -- --live --observe --model kimi-k3` | Manual Copilot Agent, InfiniAI extension, GenStudio, file reads                      | Generated workspace and catalog. The operator confirms restarts                                                |
+
+The protocol verifier derives expected history from each original response stream, independently of extension telemetry. It compares the reasoning parts, signature, order, tool IDs, names, arguments and result pairing on subsequent requests. Totals count the reasoning resubmitted on each restart. An already counted part may appear again. Empty turns must remain empty. A failed request, missing history or unexpected injection fails its session. A model needs at least one ordinary and one tool sample with reasoning across the sessions in the report. Messages also needs a signature sample. A missing sample fails coverage even if every observed part matched.
+
+## Local and Stable host checks
+
+```sh
+npm run test:replay:integration
+npm run test:replay:stable -- --version installed --report host.json
+npm run test:replay:stable -- --version minimum
+npm run test:replay:stable -- --version 1.151.0
+npm run test:replay:stable -- --version latest
+npm run test:replay:stable -- --version insiders
+```
+
+The Stable lane opens headed windows in an isolated profile and checks for a different extension host process after each restart. On macOS, installed mode checks the standard app location. Elsewhere, supply the actual desktop executable with `--executable PATH`. Other version selections can download builds via `@vscode/test-electron`. Run the declared minimum, the last qualified Stable version and latest Stable before release. Use Insiders as an early warning. Mark unavailable versions as pending.
+
+The test first calls `vscode.lm.selectChatModels`. If the registry is unavailable in extension test mode, it calls the compiled provider directly in the running host. VS Code can force in-memory secret storage during extension tests, so the fallback uses a separate encrypted directory and a transient secret across launches. Check the report’s `paths` and `storage` fields. A `provider-fallback` result leaves the model picker and VS Code credential persistence unverified. Pass `--require-registry` to reject fallback. Confirm normal storage and actual Copilot behavior in a manual run.
+
+## GenStudio checks
+
+Supply `GENSTUDIO_API_KEY` securely to the test process only. Without `--live` the command prints the planned request count. Adding it sends billable requests to the GenStudio Chat Completions and Messages endpoints on `cloud.infini-ai.com`. The listener accepts only requests bearing a temporary credential on loopback. The operator and host never need the actual key in a VS Code file.
+
+```sh
+npm run test:replay:genstudio
+npm run test:replay:genstudio -- --live --sessions 3 --restarts 3 --report live.json
+npm run test:replay:report -- host.json live.json
+```
+
+Filter with `--model ID` or raise `--restarts` to 5 or 10. Report paths must be new. Keep reports outside the repository. The runner stores counts only and processes the response stream in memory before returning it, so this lane cannot measure production latency. Use `npm run test:replay:cache -- --help` for the separate cache experiment.
+
+## Verify a real Agent session
+
+Run once for each model in the acceptance matrix. Use a dedicated test account and a clean OS profile without personal instructions, skills, or MCP servers. Copilot can include local context in tagged requests. Use a second terminal without the GenStudio key to launch the editor.
+
+```sh
+npm run test:replay:genstudio -- --observe --model kimi-k3 --live --report agent.json
+```
+
+1. Leave the observer running. Copy the printed launch command into the second terminal. Open only the generated test folder. Do not reuse an existing editor session.
+2. In the isolated application select Copilot Agent, the ReplayTest provider group and the requested model. Wait for discovery. If the group cannot be selected, stop the check and record the host version and account restrictions. Never paste the real API key into this profile.
+3. Copy each complete tagged prompt, including its unique test identifier. Wait for the response to finish, then press Enter in the observer. Approve reads of the generated marker files only. The observer checks two ordinary replies, four file reads and marker recall.
+4. When prompted, fully quit the isolated application. Relaunch with the same command and reopen the same conversation. The first resumed request must include the eligible history. The next file read adds a fifth marker.
+5. After the final restart, start a new conversation and send the last prompt. The request must have no previous assistant history. Quit the isolated window before confirming cleanup. Type `stop` instead of Enter at a prompt to abort.
+6. Record VS Code version, target model and extension build with the report. The observer treats tool-bearing requests as main Agent calls, counts other requests separately, and rejects traffic missing the per-step identifier. It cannot confirm a process restart on its own. Validate process changes separately before claiming real restart coverage.
+
+A canceled verification or a host that cannot select the model is incomplete. Never count synthetic successes as real Agent outcomes. The checks establish what reached the endpoint and whether markers were recalled. They cannot determine whether the upstream model used the supplied reasoning.

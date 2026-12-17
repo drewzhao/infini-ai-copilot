@@ -1,0 +1,116 @@
+// Runs in a dedicated Node test process. Only the host is simulated. Discovery,
+// routing, encrypted storage, history reconstruction, HTTP and SSE are production code.
+const { registerHooks } = require("node:module");
+const { pathToFileURL } = require("node:url");
+const { setTimeout: delay } = require("node:timers/promises");
+
+const settings = {};
+const token = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) };
+class EventEmitter {
+	listeners = new Set();
+	event = (fn) => {
+		this.listeners.add(fn);
+		return { dispose: () => this.listeners.delete(fn) };
+	};
+	fire(value) {
+		for (const fn of this.listeners) fn(value);
+	}
+	dispose() {
+		this.listeners.clear();
+	}
+}
+
+const vscode = {
+	EventEmitter,
+	version: "node-harness",
+	env: { appName: "Replay test" },
+	CancellationTokenSource: class {
+		token = token;
+		cancel() {}
+		dispose() {}
+	},
+	CancellationToken: { None: token },
+	CancellationError: class extends Error {},
+	ThemeIcon: class {},
+	ThemeColor: class {},
+	LanguageModelChatMessageRole: { User: 1, Assistant: 2 },
+	LanguageModelChatToolMode: { Auto: 1, Required: 2 },
+	LanguageModelTextPart: class {
+		constructor(value) {
+			this.value = value;
+		}
+	},
+	LanguageModelToolCallPart: class {
+		constructor(callId, name, input) {
+			Object.assign(this, { callId, name, input });
+		}
+	},
+	LanguageModelToolResultPart: class {
+		constructor(callId, content) {
+			Object.assign(this, { callId, content });
+		}
+	},
+	LanguageModelDataPart: class {},
+	l10n: { t: (s, ...args) => s.replace(/\{(\d+)\}/g, (_, i) => args[i]) },
+	workspace: {
+		getConfiguration: (section) => ({
+			get: (k, d) => settings[section ? section + "." + k : k] ?? d,
+			inspect: () => ({}),
+		}),
+	},
+	window: { showWarningMessage: async () => {}, showErrorMessage: async () => {} },
+};
+
+async function openProvider({ baseUrl, workspace, key, apiKey = "local-replay-only" }) {
+	if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw Error("Local replay server required");
+	Object.assign(settings, {
+		"infiniai.modelDiscoveryUrl": baseUrl + "/v1/models",
+		"infiniai.baseUrl": baseUrl + "/v1",
+		"infiniai.anthropic.baseUrl": baseUrl,
+		"infiniai.retry": { enabled: false },
+	});
+	const hook = registerHooks({
+		resolve(specifier, context, next) {
+			return specifier === "vscode"
+				? { shortCircuit: true, url: pathToFileURL(__filename).href }
+				: next(specifier, context);
+		},
+	});
+	const { InfiniAIChatModelProvider } = require("../../out/provider");
+	const { openReplayStorage } = require("../../out/replayEncryption");
+	const { thinkingReplayStore } = require("../../out/thinkingReplayStore");
+	const storage = await openReplayStorage(
+		workspace,
+		"localEncrypted",
+		{
+			get: async () => Buffer.from(key).toString("base64"),
+			store: async () => {
+				throw Error("Test key not installed");
+			},
+		},
+		() => {
+			throw Error("Encrypted replay storage unavailable");
+		}
+	);
+	await thinkingReplayStore.initialize(storage);
+	const provider = new InfiniAIChatModelProvider("infiniai-replay-test", { show() {}, hide() {} }, { appendLine() {} });
+	const dispose = () => {
+		provider.dispose();
+		hook.deregister();
+	};
+	try {
+		for (let i = 0; i < 600; i++) {
+			const models = await provider.provideLanguageModelChatInformation(
+				{ silent: true, configuration: { apiKey } },
+				token
+			);
+			if (models.length) return { models, provider, token, vscode, dispose };
+			await delay(30);
+		}
+		throw Error("Model discovery timed out");
+	} catch (err) {
+		dispose();
+		throw err;
+	}
+}
+module.exports = { ...vscode, openProvider };
