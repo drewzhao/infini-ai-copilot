@@ -75,7 +75,7 @@ describe("ThinkingReplayStore", () => {
 
 		const assistantMessageKey = buildOpenAIAssistantReplayKey(historyKey, {
 			role: "assistant",
-			content: "Final   answer",
+			content: "Final answer",
 		});
 		const entry = store.lookupAssistant({
 			modelId: "kimi-k3",
@@ -87,6 +87,17 @@ describe("ThinkingReplayStore", () => {
 		assert.equal(entry?.reasoningContent, "hidden reasoning");
 		assert.equal(entry?.callId, undefined);
 		assert.equal(entry?.assistantMessageKey, assistantMessageKey);
+		// Whitespace can change a string literal in an assistant's code sample.
+		const edited = buildOpenAIAssistantReplayKey(historyKey, { role: "assistant", content: "Final   answer" });
+		assert.equal(
+			store.lookupAssistant({
+				modelId: "kimi-k3",
+				assistantMessageKey: edited,
+				profileId: "kimi-k3-forced-preserved",
+				carrier: "reasoning_content",
+			}),
+			undefined
+		);
 	});
 
 	it("records K3 assistant turns that were observed without reasoning_content", async () => {

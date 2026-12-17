@@ -1,18 +1,16 @@
+import {
+	needsToolHistory,
+	normalizeToolArguments,
+	openAIReplayPrefix,
+	type ReplayPrefix,
+	toolReplayId,
+} from "./replayFingerprint";
 import type { OpenAIChatMessage, ProviderReasoningDetail } from "./openai/openaiTypes";
 import type { ReasoningDialectProfile, ReplayCarrier } from "./reasoningDialect";
-import type {
-	AnthropicContentBlock,
-	AnthropicMessage,
-	AnthropicRedactedThinkingBlock,
-	AnthropicThinkingBlock,
-	AnthropicToolUseBlock,
-} from "./anthropic/anthropicTypes";
+import type { AnthropicContentBlock, AnthropicMessage, AnthropicToolUseBlock } from "./anthropic/anthropicTypes";
+import { anthropicReplayPrefix, restoreAnthropicBlocks, type StoredAnthropicThinkingBlock } from "./anthropicReplay";
 import type { StoredReplayCarrier, ThinkingReplayEntry, ThinkingReplayStore } from "./thinkingReplayStore";
-import {
-	buildOpenAIAssistantReplayKey,
-	buildOpenAIReplayHistoryKey,
-	isStoredReplayCarrier,
-} from "./thinkingReplayStore";
+import { buildOpenAIAssistantReplayKey, isStoredReplayCarrier } from "./thinkingReplayStore";
 
 export interface ThinkingReplayPreflight<TMessage = OpenAIChatMessage> {
 	readonly messages: TMessage[];
@@ -104,14 +102,16 @@ function lookupReplayEntry(input: {
 	readonly carrier: StoredReplayCarrier;
 	readonly profile?: ReasoningDialectProfile;
 	readonly store: ThinkingReplayStore;
+	readonly replayScopeKey?: string;
 }): ThinkingReplayEntry | undefined {
-	if (!input.profile) {
+	if (!input.profile && !input.replayScopeKey) {
 		return input.store.lookup(input.modelId, input.callId);
 	}
 	return input.store.lookup({
 		modelId: input.modelId,
 		callId: input.callId,
-		profileId: input.profile.id,
+		profileId: input.profile?.id ?? "legacy-reasoning-content",
+		replayScopeKey: input.replayScopeKey,
 		carrier: input.carrier,
 	});
 }
@@ -137,7 +137,9 @@ export function applyThinkingReplay(input: {
 	readonly modelId: string;
 	readonly profile?: ReasoningDialectProfile;
 	readonly messages: readonly OpenAIChatMessage[];
+	readonly allowAssistantLookup?: boolean;
 	readonly store: ThinkingReplayStore;
+	readonly replayScopeKey?: string;
 }): ThinkingReplayPreflight {
 	const missingCallIds: string[] = [];
 	const conflictingCallIds: string[] = [];
@@ -148,7 +150,11 @@ export function applyThinkingReplay(input: {
 	let replayedCount = 0;
 	let observedWithoutReplayPayloadCount = 0;
 	const carrier = resolveReplayCarrier(input.profile);
-	const replayAllAssistantMessages = input.profile?.replayScope === "all-assistant-messages";
+	const replayAllAssistantMessages =
+		input.allowAssistantLookup !== false && input.profile?.replayScope === "all-assistant-messages";
+	const prefixes = new Map<number, ReplayPrefix>();
+	if (replayAllAssistantMessages || needsToolHistory(input.replayScopeKey))
+		openAIReplayPrefix(input.messages, prefixes);
 
 	const messages = input.messages.map((message, messageIndex) => {
 		if (message.role !== "assistant") {
@@ -177,13 +183,29 @@ export function applyThinkingReplay(input: {
 					missingCallIds.push("<missing>");
 					continue;
 				}
-				const entry = lookupReplayEntry({
-					modelId: input.modelId,
-					callId: toolCall.id,
-					carrier,
-					profile: input.profile,
-					store: input.store,
-				});
+				const replayId = needsToolHistory(input.replayScopeKey)
+					? toolReplayId(
+							input.replayScopeKey,
+							prefixes.get(messageIndex)?.historyKey,
+							toolCall.id,
+							toolCall.function.name,
+							normalizeToolArguments(toolCall.function.arguments)
+						)
+					: toolCall.id;
+				const entry = replayId
+					? lookupReplayEntry({
+							modelId: input.modelId,
+							callId: replayId,
+							carrier,
+							profile: input.profile,
+							store: input.store,
+							replayScopeKey: input.replayScopeKey,
+						})
+					: undefined;
+				if (entry?.conflictingReplayPayload) {
+					conflictingCallIds.push(toolCall.id);
+					continue;
+				}
 				const payloadKey = entry?.observedWithoutReplayPayload
 					? "observed-without-replay-payload"
 					: entry
@@ -225,11 +247,15 @@ export function applyThinkingReplay(input: {
 			return { ...message, reasoning_content: first.entry.reasoningContent };
 		}
 
-		const historyKey = buildOpenAIReplayHistoryKey(input.messages.slice(0, messageIndex));
+		const { historyKey, relocatedHistoryKey } = prefixes.get(messageIndex)!;
 		const assistantMessageKey = buildOpenAIAssistantReplayKey(historyKey, message);
 		const entry = input.store.lookupAssistant({
 			modelId: input.modelId,
 			assistantMessageKey,
+			replayScopeKey: input.replayScopeKey,
+			relocatedAssistantKey: relocatedHistoryKey
+				? buildOpenAIAssistantReplayKey(relocatedHistoryKey, message)
+				: undefined,
 			profileId: input.profile?.id ?? "legacy-reasoning-content",
 			carrier,
 		});
@@ -296,18 +322,23 @@ function isAnthropicToolUseBlock(block: AnthropicContentBlock): block is Anthrop
 	return block.type === "tool_use";
 }
 
-function isAnthropicThinkingBlock(block: AnthropicContentBlock): block is AnthropicThinkingBlock {
-	return block.type === "thinking" && typeof block.thinking === "string" && block.thinking.length > 0;
-}
-
-function isAnthropicRedactedThinkingBlock(block: AnthropicContentBlock): block is AnthropicRedactedThinkingBlock {
-	return block.type === "redacted_thinking" && typeof block.data === "string" && block.data.length > 0;
-}
-
-function isAnthropicReplayBlock(
-	block: AnthropicContentBlock
-): block is AnthropicThinkingBlock | AnthropicRedactedThinkingBlock {
-	return isAnthropicThinkingBlock(block) || isAnthropicRedactedThinkingBlock(block);
+function anthropicReplayBlocks(
+	entry: ThinkingReplayEntry,
+	legacyIndex: number
+): readonly StoredAnthropicThinkingBlock[] | undefined {
+	if (entry.anthropicBlocks?.length) {
+		return entry.anthropicBlocks;
+	}
+	// Older tool records had one unindexed block immediately before tool_use.
+	if (entry.reasoningContent) {
+		return [
+			{ index: legacyIndex, type: "thinking", thinking: entry.reasoningContent, signature: entry.reasoningSignature },
+		];
+	}
+	if (entry.redactedThinkingData) {
+		return [{ index: legacyIndex, type: "redacted_thinking", data: entry.redactedThinkingData }];
+	}
+	return undefined;
 }
 
 export function applyAnthropicThinkingReplay(input: {
@@ -315,109 +346,126 @@ export function applyAnthropicThinkingReplay(input: {
 	readonly profile?: ReasoningDialectProfile;
 	readonly messages: readonly AnthropicMessage[];
 	readonly store: ThinkingReplayStore;
+	readonly replayScopeKey?: string;
+	readonly allowAssistantLookup?: boolean;
 }): ThinkingReplayPreflight<AnthropicMessage> {
 	const missingCallIds: string[] = [];
 	const conflictingCallIds: string[] = [];
+	const missingAssistantMessageIndexes: number[] = [];
+	const conflictingAssistantMessageIndexes: number[] = [];
 	let hasAssistantToolCalls = false;
 	let replayedCount = 0;
 	let observedWithoutReplayPayloadCount = 0;
+	const prefixes = new Map<number, ReplayPrefix>();
+	const replayOrdinary =
+		input.allowAssistantLookup !== false && input.profile?.replayScope === "all-assistant-messages";
+	if (replayOrdinary || needsToolHistory(input.replayScopeKey)) {
+		anthropicReplayPrefix(input.messages, prefixes);
+	}
+	const lookupScope = {
+		modelId: input.modelId,
+		replayScopeKey: input.replayScopeKey,
+		profileId: input.profile?.id ?? "legacy-reasoning-content",
+		carrier: "anthropic_thinking_block" as const,
+	};
 
-	const messages = input.messages.map((message) => {
+	const messages = input.messages.map((message, messageIndex) => {
 		const clonedContent = Array.isArray(message.content) ? message.content.map(cloneAnthropicBlock) : message.content;
 		const clonedMessage: AnthropicMessage = { ...message, content: clonedContent };
-
-		if (message.role !== "assistant" || !Array.isArray(clonedContent)) {
+		if (message.role !== "assistant") {
+			return clonedMessage;
+		}
+		const content: AnthropicContentBlock[] =
+			typeof clonedContent === "string" ? [{ type: "text", text: clonedContent }] : clonedContent;
+		const toolUses = content.filter(isAnthropicToolUseBlock);
+		hasAssistantToolCalls ||= toolUses.length > 0;
+		if (content.some((block) => block.type === "thinking" || block.type === "redacted_thinking")) {
+			return clonedMessage;
+		}
+		if (toolUses.length === 0) {
+			const prefix = prefixes.get(messageIndex);
+			if (!replayOrdinary || !prefix || !content.length || content.some((block) => block.type !== "text")) {
+				return clonedMessage;
+			}
+			const text = content.map((block) => (block.type === "text" ? block.text : "")).join("");
+			const entry = input.store.lookupAssistant({
+				...lookupScope,
+				assistantMessageKey: buildOpenAIAssistantReplayKey(prefix.historyKey, { role: "assistant", content: text }),
+				relocatedAssistantKey: prefix.relocatedHistoryKey
+					? buildOpenAIAssistantReplayKey(prefix.relocatedHistoryKey, { role: "assistant", content: text })
+					: undefined,
+			});
+			if (!entry) {
+				missingAssistantMessageIndexes.push(messageIndex);
+			} else if (entry.conflictingReplayPayload) {
+				conflictingAssistantMessageIndexes.push(messageIndex);
+			} else if (entry.observedWithoutReplayPayload) {
+				observedWithoutReplayPayloadCount++;
+			} else {
+				const restored = restoreAnthropicBlocks(content, anthropicReplayBlocks(entry, 0) ?? []);
+				if (restored) {
+					replayedCount++;
+					return { ...clonedMessage, content: restored };
+				}
+				conflictingAssistantMessageIndexes.push(messageIndex);
+			}
 			return clonedMessage;
 		}
 
-		const toolUseBlocks = clonedContent.filter(isAnthropicToolUseBlock);
-		if (toolUseBlocks.length === 0) {
-			return clonedMessage;
-		}
-
-		hasAssistantToolCalls = true;
-		if (clonedContent.some(isAnthropicReplayBlock)) {
-			return clonedMessage;
-		}
-
-		const reasoningByCallId: Array<{
-			callId: string;
-			reasoningContent: string | undefined;
-			reasoningSignature: string | undefined;
-			redactedThinkingData: string | undefined;
-			payloadKey: string;
-		}> = [];
-		let observedWithoutReplayPayloadCountForMessage = 0;
-		for (const toolUse of toolUseBlocks) {
-			if (!toolUse.id) {
+		const firstToolIndex = content.findIndex(isAnthropicToolUseBlock);
+		const payloads: (readonly StoredAnthropicThinkingBlock[] | undefined)[] = [];
+		for (const tool of toolUses) {
+			if (!tool.id) {
 				missingCallIds.push("<missing>");
 				continue;
 			}
-			const entry = input.profile
-				? input.store.lookup({
-						modelId: input.modelId,
-						callId: toolUse.id,
-						profileId: input.profile.id,
-						carrier: "anthropic_thinking_block",
-					})
-				: input.store.lookup(input.modelId, toolUse.id);
-			if (!entry?.reasoningContent && !entry?.redactedThinkingData) {
-				if (entry?.observedWithoutReplayPayload) {
-					observedWithoutReplayPayloadCount++;
-					observedWithoutReplayPayloadCountForMessage++;
-					continue;
-				}
-				missingCallIds.push(toolUse.id);
-				continue;
+			const replayId = toolReplayId(
+				input.replayScopeKey,
+				prefixes.get(messageIndex)?.historyKey,
+				tool.id,
+				tool.name,
+				tool.input
+			);
+			const entry = !replayId
+				? undefined
+				: input.profile || input.replayScopeKey
+					? input.store.lookup({ ...lookupScope, callId: replayId })
+					: input.store.lookup(input.modelId, tool.id);
+			const blocks = entry && anthropicReplayBlocks(entry, firstToolIndex);
+			if (entry?.conflictingReplayPayload) {
+				conflictingCallIds.push(tool.id);
+			} else if (entry?.observedWithoutReplayPayload) {
+				observedWithoutReplayPayloadCount++;
+				payloads.push(undefined);
+			} else if (!blocks) {
+				missingCallIds.push(tool.id);
+			} else {
+				payloads.push(blocks);
 			}
-			reasoningByCallId.push({
-				callId: toolUse.id,
-				reasoningContent: entry.reasoningContent,
-				reasoningSignature: entry.reasoningSignature,
-				redactedThinkingData: entry.redactedThinkingData,
-				payloadKey: entry.reasoningContent
-					? JSON.stringify(["thinking", entry.reasoningContent, entry.reasoningSignature ?? ""])
-					: JSON.stringify(["redacted_thinking", entry.redactedThinkingData ?? ""]),
-			});
 		}
-
-		if (reasoningByCallId.length !== toolUseBlocks.length) {
-			if (missingCallIds.length === 0 && observedWithoutReplayPayloadCountForMessage === toolUseBlocks.length) {
-				return clonedMessage;
-			}
-			if (missingCallIds.length === 0 && observedWithoutReplayPayloadCountForMessage > 0) {
-				conflictingCallIds.push(...toolUseBlocks.map((toolUse) => toolUse.id || "<missing>"));
-			}
+		if (payloads.length !== toolUses.length) {
 			return clonedMessage;
 		}
-
-		const first = reasoningByCallId[0];
+		const first = payloads[0];
+		if (payloads.some((blocks) => blocks !== first && JSON.stringify(blocks) !== JSON.stringify(first))) {
+			conflictingCallIds.push(...toolUses.map((tool) => tool.id));
+			return clonedMessage;
+		}
 		if (!first) {
 			return clonedMessage;
 		}
-		if (reasoningByCallId.some((entry) => entry.payloadKey !== first.payloadKey)) {
-			conflictingCallIds.push(...reasoningByCallId.map((entry) => entry.callId));
+		const restored = restoreAnthropicBlocks(content, first);
+		if (!restored) {
+			conflictingCallIds.push(...toolUses.map((tool) => tool.id));
 			return clonedMessage;
 		}
-
-		const thinkingBlock: AnthropicThinkingBlock | AnthropicRedactedThinkingBlock = first.reasoningContent
-			? {
-					type: "thinking",
-					thinking: first.reasoningContent,
-					...(first.reasoningSignature ? { signature: first.reasoningSignature } : {}),
-				}
-			: {
-					type: "redacted_thinking",
-					data: first.redactedThinkingData ?? "",
-				};
-		const firstToolUseIndex = clonedContent.findIndex(isAnthropicToolUseBlock);
-		clonedContent.splice(firstToolUseIndex === -1 ? 0 : firstToolUseIndex, 0, thinkingBlock);
 		replayedCount++;
-		return clonedMessage;
+		return { ...clonedMessage, content: restored };
 	});
 
 	return {
 		messages,
+		// Only tool calls require replay. Missing optional ordinary records must not block older conversations.
 		allRequiredReasoningReplayed: missingCallIds.length === 0 && conflictingCallIds.length === 0,
 		hasAssistantToolCalls,
 		hasAssistantMessagesRequiringReplay: hasAssistantToolCalls,
@@ -425,8 +473,8 @@ export function applyAnthropicThinkingReplay(input: {
 		observedWithoutReplayPayloadCount,
 		missingCallIds,
 		conflictingCallIds,
-		missingAssistantMessageIndexes: [],
-		conflictingAssistantMessageIndexes: [],
+		missingAssistantMessageIndexes,
+		conflictingAssistantMessageIndexes,
 	};
 }
 

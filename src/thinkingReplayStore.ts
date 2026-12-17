@@ -1,14 +1,17 @@
-import { createHash, randomUUID } from "crypto";
+import { randomUUID } from "crypto";
 import { appendFile, mkdir, readFile, rename, rm, writeFile } from "fs/promises";
 import { dirname } from "path";
 
-import type { OpenAIChatMessage } from "./openai/openaiTypes";
+import { isStoredAnthropicThinkingBlock, type StoredAnthropicThinkingBlock } from "./anthropicReplay";
+import { buildOpenAIAssistantReplayKey, toolReplayId } from "./replayFingerprint";
+export { buildOpenAIReplayHistoryKey, buildOpenAIAssistantReplayKey } from "./replayFingerprint";
 import type { ReplayCarrier } from "./reasoningDialect";
 import type { ModelTransport } from "./types";
 
 export type StoredReplayCarrier = Exclude<ReplayCarrier, "none" | "unknown">;
 
 export interface ThinkingReplayEntry {
+	readonly replayScopeKey?: string;
 	readonly modelId: string;
 	readonly callId?: string;
 	/**
@@ -19,12 +22,14 @@ export interface ThinkingReplayEntry {
 	 */
 	readonly callIds?: readonly string[];
 	readonly assistantMessageKey?: string;
+	readonly relocatedAssistantKey?: string;
 	readonly profileId?: string;
 	readonly transport?: ModelTransport;
 	readonly carrier?: StoredReplayCarrier;
 	readonly reasoningContent?: string;
 	readonly reasoningDetails?: readonly unknown[];
 	readonly reasoningSignature?: string;
+	readonly anthropicBlocks?: readonly StoredAnthropicThinkingBlock[];
 	readonly redactedThinkingData?: string;
 	readonly observedWithoutReplayPayload?: boolean;
 	readonly conflictingReplayPayload?: boolean;
@@ -38,16 +43,19 @@ export interface PendingThinkingTurn {
 }
 
 export interface BeginThinkingReplayTurnInput {
+	readonly replayScopeKey?: string;
 	readonly modelId: string;
 	readonly profileId: string;
 	readonly transport: ModelTransport;
 	readonly carrier: StoredReplayCarrier;
 	readonly historyKey?: string;
+	readonly relocatedHistoryKey?: string;
 	readonly captureAssistantMessages?: boolean;
 	readonly allowsMissingReplayPayload?: boolean;
 }
 
 export interface ThinkingReplayLookupInput {
+	readonly replayScopeKey?: string;
 	readonly modelId: string;
 	readonly callId: string;
 	readonly profileId: string;
@@ -55,8 +63,10 @@ export interface ThinkingReplayLookupInput {
 }
 
 export interface AssistantThinkingReplayLookupInput {
+	readonly replayScopeKey?: string;
 	readonly modelId: string;
 	readonly assistantMessageKey: string;
+	readonly relocatedAssistantKey?: string;
 	readonly profileId: string;
 	readonly carrier: StoredReplayCarrier;
 }
@@ -84,6 +94,7 @@ export interface ThinkingReplayStoreOptions {
 }
 
 interface PendingTurn {
+	readonly replayScopeKey?: string;
 	readonly modelId: string;
 	readonly profileId: string;
 	readonly transport: ModelTransport;
@@ -92,9 +103,11 @@ interface PendingTurn {
 	readonly chunks: string[];
 	readonly detailChunks: unknown[];
 	readonly signatureChunks: string[];
+	readonly anthropicBlocks: StoredAnthropicThinkingBlock[];
 	readonly redactedThinkingChunks: string[];
 	readonly assistantContentChunks: string[];
 	readonly historyKey?: string;
+	readonly relocatedHistoryKey?: string;
 	readonly captureAssistantMessages: boolean;
 	readonly allowsMissingReplayPayload: boolean;
 	observedWithoutReplayPayload: boolean;
@@ -109,83 +122,16 @@ const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Full-rewrite compaction after this many appended lines since the last save. */
 const COMPACTION_APPEND_THRESHOLD = 1024;
 
-function callReplayKey(modelId: string, callId: string): string {
-	return `call::${modelId}::${callId}`;
+function callReplayKey(modelId: string, callId: string, scope?: string): string {
+	return JSON.stringify(["call", scope, modelId, callId]);
 }
 
-function assistantReplayKey(modelId: string, assistantMessageKey: string): string {
-	return `assistant::${modelId}::${assistantMessageKey}`;
+function assistantReplayKey(modelId: string, assistantMessageKey: string, scope?: string): string {
+	return JSON.stringify(["assistant", scope, modelId, assistantMessageKey]);
 }
 
 function byteLength(input: string): number {
 	return Buffer.byteLength(input, "utf8");
-}
-
-function digest(input: string): string {
-	return createHash("sha256").update(input).digest("hex");
-}
-
-function normalizeFingerprintText(input: string): string {
-	return input.replace(/\r\n?/g, "\n").replace(/\s+/g, " ").trim();
-}
-
-function stableValue(value: unknown): unknown {
-	if (Array.isArray(value)) {
-		return value.map(stableValue);
-	}
-	if (value && typeof value === "object") {
-		return Object.fromEntries(
-			Object.entries(value as Record<string, unknown>)
-				.sort(([a], [b]) => a.localeCompare(b))
-				.map(([key, entryValue]) => [key, stableValue(entryValue)])
-		);
-	}
-	return value;
-}
-
-function normalizeToolArguments(input: string): unknown {
-	try {
-		return stableValue(JSON.parse(input));
-	} catch {
-		return normalizeFingerprintText(input);
-	}
-}
-
-function canonicalOpenAIMessage(message: OpenAIChatMessage): Record<string, unknown> {
-	const content =
-		typeof message.content === "string"
-			? normalizeFingerprintText(message.content)
-			: Array.isArray(message.content)
-				? message.content.map((part) => ({
-						type: part.type,
-						...(typeof part.text === "string" ? { text: normalizeFingerprintText(part.text) } : {}),
-						...(part.image_url?.url ? { imageUrlDigest: digest(part.image_url.url) } : {}),
-					}))
-				: undefined;
-	return {
-		role: message.role,
-		...(content !== undefined ? { content } : {}),
-		...(message.name ? { name: message.name } : {}),
-		...(message.tool_call_id ? { toolCallId: message.tool_call_id } : {}),
-		...(message.tool_calls
-			? {
-					toolCalls: message.tool_calls.map((toolCall) => ({
-						id: toolCall.id,
-						type: toolCall.type,
-						name: toolCall.function.name,
-						arguments: normalizeToolArguments(toolCall.function.arguments),
-					})),
-				}
-			: {}),
-	};
-}
-
-export function buildOpenAIReplayHistoryKey(messages: readonly OpenAIChatMessage[]): string {
-	return digest(JSON.stringify(messages.map(canonicalOpenAIMessage)));
-}
-
-export function buildOpenAIAssistantReplayKey(historyKey: string, assistantMessage: OpenAIChatMessage): string {
-	return digest(JSON.stringify({ historyKey, assistant: canonicalOpenAIMessage(assistantMessage) }));
 }
 
 export function isStoredReplayCarrier(value: ReplayCarrier): value is StoredReplayCarrier {
@@ -197,11 +143,17 @@ export function isStoredReplayCarrier(value: ReplayCarrier): value is StoredRepl
 	);
 }
 
-function isReplayEntry(value: unknown): value is ThinkingReplayEntry {
+export function isReplayEntry(value: unknown): value is ThinkingReplayEntry {
 	const v = value as Partial<ThinkingReplayEntry> | undefined;
 	return (
 		!!v &&
 		typeof v.modelId === "string" &&
+		(v.replayScopeKey === undefined || typeof v.replayScopeKey === "string") &&
+		(v.relocatedAssistantKey === undefined || typeof v.relocatedAssistantKey === "string") &&
+		(v.anthropicBlocks === undefined ||
+			(Array.isArray(v.anthropicBlocks) &&
+				v.anthropicBlocks.length > 0 &&
+				v.anthropicBlocks.every(isStoredAnthropicThinkingBlock))) &&
 		(v.callId === undefined || typeof v.callId === "string") &&
 		(v.callIds === undefined ||
 			(Array.isArray(v.callIds) &&
@@ -229,6 +181,7 @@ function isReplayEntry(value: unknown): value is ThinkingReplayEntry {
 		v.byteLength >= 0 &&
 		(typeof v.reasoningContent === "string" ||
 			Array.isArray(v.reasoningDetails) ||
+			!!v.anthropicBlocks?.length ||
 			typeof v.redactedThinkingData === "string" ||
 			v.observedWithoutReplayPayload === true ||
 			v.conflictingReplayPayload === true)
@@ -250,6 +203,7 @@ function replayPayloadIdentity(entry: ThinkingReplayEntry): string {
 		reasoningContent: entry.reasoningContent,
 		reasoningDetails: entry.reasoningDetails,
 		reasoningSignature: entry.reasoningSignature,
+		anthropicBlocks: entry.anthropicBlocks,
 		redactedThinkingData: entry.redactedThinkingData,
 		observedWithoutReplayPayload: entry.observedWithoutReplayPayload === true,
 		conflictingReplayPayload: entry.conflictingReplayPayload === true,
@@ -408,11 +362,14 @@ export class LocalJsonlThinkingReplayStorage implements ThinkingReplayStorage {
 export class ThinkingReplayStore {
 	private readonly maxEntries: number;
 	private readonly maxTotalBytes: number;
-	private readonly maxPendingTurnBytes: number;
+	readonly maxPendingTurnBytes: number;
 	private readonly ttlMs: number;
 	private readonly now: () => number;
 	private readonly entries = new Map<string, ThinkingReplayEntry>();
 	private readonly pending = new Map<string, PendingTurn>();
+	// Exact matches can acquire a new lookup key when tool search refreshes
+	// Copilot's inventory. Persist those bindings with the next completed turn.
+	private readonly refreshedKeys = new Set<string>();
 	private storage: ThinkingReplayStorage = new MemoryThinkingReplayStorage();
 	private appendedSinceSave = 0;
 
@@ -426,19 +383,24 @@ export class ThinkingReplayStore {
 
 	async initialize(storage: ThinkingReplayStorage): Promise<void> {
 		this.storage = storage;
+		this.pending.clear();
+		this.refreshedKeys.clear();
 		this.entries.clear();
 		this.appendedSinceSave = 0;
 		const loaded = await storage.load();
 		for (const entry of loaded) {
 			const normalized = normalizeReplayEntry(entry);
 			for (const callId of normalized.callIds ?? []) {
-				this.entries.set(callReplayKey(normalized.modelId, callId), normalized);
+				this.entries.set(callReplayKey(normalized.modelId, callId, normalized.replayScopeKey), normalized);
 			}
 			if (normalized.callId) {
-				this.entries.set(callReplayKey(normalized.modelId, normalized.callId), normalized);
+				this.entries.set(callReplayKey(normalized.modelId, normalized.callId, normalized.replayScopeKey), normalized);
 			}
 			if (normalized.assistantMessageKey) {
-				this.entries.set(assistantReplayKey(normalized.modelId, normalized.assistantMessageKey), normalized);
+				this.entries.set(
+					assistantReplayKey(normalized.modelId, normalized.assistantMessageKey, normalized.replayScopeKey),
+					normalized
+				);
 			}
 		}
 		await this.prune();
@@ -452,7 +414,7 @@ export class ThinkingReplayStore {
 	beginTurn(modelId: string): PendingThinkingTurn;
 	beginTurn(input: BeginThinkingReplayTurnInput): PendingThinkingTurn;
 	beginTurn(input: string | BeginThinkingReplayTurnInput): PendingThinkingTurn {
-		const config =
+		const config: BeginThinkingReplayTurnInput =
 			typeof input === "string"
 				? {
 						modelId: input,
@@ -467,6 +429,9 @@ export class ThinkingReplayStore {
 		const turnId = randomUUID();
 		this.pending.set(turnId, {
 			modelId: config.modelId,
+			replayScopeKey: config.replayScopeKey,
+			relocatedHistoryKey: config.relocatedHistoryKey,
+			anthropicBlocks: [],
 			profileId: config.profileId,
 			transport: config.transport,
 			carrier: config.carrier,
@@ -554,6 +519,11 @@ export class ThinkingReplayStore {
 		if (!pending) {
 			return;
 		}
+		pending.byteLength += byteLength(signature);
+		if (pending.byteLength > this.maxPendingTurnBytes) {
+			pending.invalid = true;
+			return;
+		}
 		pending.signatureChunks.push(signature);
 	}
 
@@ -573,16 +543,32 @@ export class ThinkingReplayStore {
 		pending.redactedThinkingChunks.push(data);
 	}
 
-	recordToolCall(turnId: string, callId: string): void {
+	appendAnthropicBlock(turnId: string, block: StoredAnthropicThinkingBlock): void {
+		const pending = this.pending.get(turnId);
+		if (!pending || pending.invalid) return;
+		pending.byteLength += byteLength(JSON.stringify(block));
+		if (
+			!isStoredAnthropicThinkingBlock(block) ||
+			pending.byteLength > this.maxPendingTurnBytes ||
+			pending.anthropicBlocks.some((existing) => existing.index === block.index)
+		) {
+			pending.invalid = true;
+			return;
+		}
+		pending.anthropicBlocks.push({ ...block });
+	}
+
+	recordToolCall(turnId: string, callId: string, name?: string, args?: unknown): void {
 		const pending = this.pending.get(turnId);
 		if (!pending) {
 			return;
 		}
-		if (!callId) {
+		const key = toolReplayId(pending.replayScopeKey, pending.historyKey, callId, name, args);
+		if (!key) {
 			pending.invalid = true;
 			return;
 		}
-		pending.callIds.add(callId);
+		pending.callIds.add(key);
 	}
 
 	async commit(turnId: string): Promise<void> {
@@ -592,11 +578,21 @@ export class ThinkingReplayStore {
 			return;
 		}
 
-		const reasoningContent = pending.chunks.join("") || undefined;
-		const reasoningDetails = pending.detailChunks.length > 0 ? [...pending.detailChunks] : undefined;
-		const redactedThinkingData = pending.redactedThinkingChunks.join("") || undefined;
+		const anthropicBlocks = pending.anthropicBlocks.length
+			? pending.anthropicBlocks.sort((a, b) => a.index - b.index)
+			: undefined;
+		// Keep the single-block view for old consumers without joining different signatures.
+		const single = anthropicBlocks?.length === 1 ? anthropicBlocks[0] : undefined;
+		const reasoningContent = single?.type === "thinking" ? single.thinking : pending.chunks.join("") || undefined;
+		const reasoningDetails = pending.detailChunks.length ? pending.detailChunks : undefined;
+		const redactedThinkingData =
+			single?.type === "redacted_thinking" ? single.data : pending.redactedThinkingChunks.join("") || undefined;
+		const reasoningSignature =
+			single?.type === "thinking" ? single.signature : pending.signatureChunks.join("") || undefined;
 		const hasReplayPayload =
-			pending.carrier === "reasoning_details" ? !!reasoningDetails : !!reasoningContent || !!redactedThinkingData;
+			pending.carrier === "reasoning_details"
+				? !!reasoningDetails
+				: !!(reasoningContent || redactedThinkingData || anthropicBlocks);
 		const observedWithoutReplayPayload =
 			!hasReplayPayload &&
 			(pending.carrier === "anthropic_thinking_block" ||
@@ -604,84 +600,61 @@ export class ThinkingReplayStore {
 				pending.observedWithoutReplayPayload)
 				? true
 				: undefined;
-		if (!hasReplayPayload && !observedWithoutReplayPayload) {
-			return;
-		}
-		const reasoningSignature = pending.signatureChunks.join("") || undefined;
+		if (!hasReplayPayload && !observedWithoutReplayPayload) return;
 
+		const { modelId, replayScopeKey, profileId, transport, carrier } = pending;
 		const capturedAt = this.now();
-		const entryByteLength =
-			(reasoningContent ? byteLength(reasoningContent) : 0) +
-			(reasoningDetails ? byteLength(JSON.stringify(reasoningDetails)) : 0) +
-			(reasoningSignature ? byteLength(reasoningSignature) : 0) +
-			(redactedThinkingData ? byteLength(redactedThinkingData) : 0);
-
-		if (pending.callIds.size > 0) {
-			// One shared entry per turn: parallel tool calls reference the same
-			// payload instead of duplicating it per call id, so the byte budget
-			// and the persisted line count the reasoning once.
-			const entry: ThinkingReplayEntry = {
-				modelId: pending.modelId,
-				callIds: [...pending.callIds],
-				profileId: pending.profileId,
-				transport: pending.transport,
-				carrier: pending.carrier,
-				reasoningContent,
-				reasoningDetails,
-				reasoningSignature,
-				redactedThinkingData,
-				observedWithoutReplayPayload,
-				capturedAt,
-				byteLength: entryByteLength,
-			};
-			for (const callId of pending.callIds) {
-				this.entries.set(callReplayKey(entry.modelId, callId), entry);
-			}
-			await this.persistCommitted(entry);
-			return;
-		}
-
-		const assistantContent = pending.assistantContentChunks.join("");
-		if (!pending.captureAssistantMessages || !pending.historyKey || !assistantContent) {
-			return;
-		}
-		const assistantMessageKey = buildOpenAIAssistantReplayKey(pending.historyKey, {
-			role: "assistant",
-			content: assistantContent,
-		});
-		const storageKey = assistantReplayKey(pending.modelId, assistantMessageKey);
-		const entry: ThinkingReplayEntry = {
-			modelId: pending.modelId,
-			assistantMessageKey,
-			profileId: pending.profileId,
-			transport: pending.transport,
-			carrier: pending.carrier,
+		const payload = {
 			reasoningContent,
 			reasoningDetails,
 			reasoningSignature,
 			redactedThinkingData,
+			anthropicBlocks,
 			observedWithoutReplayPayload,
-			capturedAt,
-			byteLength: entryByteLength,
 		};
-		const existing = this.entries.get(storageKey);
-		if (existing && replayPayloadIdentity(existing) !== replayPayloadIdentity(entry)) {
-			const conflict: ThinkingReplayEntry = {
-				modelId: pending.modelId,
-				assistantMessageKey,
-				profileId: pending.profileId,
-				transport: pending.transport,
-				carrier: pending.carrier,
-				conflictingReplayPayload: true,
-				capturedAt,
-				byteLength: 0,
-			};
-			this.entries.set(storageKey, conflict);
-			await this.persistCommitted(conflict);
-		} else {
-			this.entries.set(storageKey, entry);
-			await this.persistCommitted(entry);
+		const payloadSize = anthropicBlocks
+			? byteLength(JSON.stringify(anthropicBlocks))
+			: byteLength(reasoningContent ?? "") +
+				(reasoningDetails ? byteLength(JSON.stringify(reasoningDetails)) : 0) +
+				byteLength(reasoningSignature ?? "") +
+				byteLength(redactedThinkingData ?? "");
+		const identity = { modelId, replayScopeKey, profileId, transport, carrier, capturedAt };
+		const entry: ThinkingReplayEntry = { ...identity, ...payload, byteLength: payloadSize };
+		if (pending.callIds.size) {
+			// A parallel turn owns one payload. Never silently overwrite a conflicting call id.
+			const callIds = [...pending.callIds];
+			const keys = callIds.map((id) => callReplayKey(modelId, id, replayScopeKey));
+			const conflict = keys.some((key) => {
+				const existing = this.entries.get(key);
+				return (
+					existing &&
+					this.isFresh(existing, capturedAt) &&
+					replayPayloadIdentity(existing) !== replayPayloadIdentity(entry)
+				);
+			});
+			const shared: ThinkingReplayEntry = conflict
+				? { ...identity, callIds, conflictingReplayPayload: true, byteLength: 0 }
+				: { ...entry, callIds };
+			for (const key of keys) this.entries.set(key, shared);
+			await this.persistCommitted(shared);
+			return;
 		}
+
+		const content = pending.assistantContentChunks.join("");
+		if (!pending.captureAssistantMessages || !pending.historyKey || !content) return;
+		const assistant = { role: "assistant" as const, content };
+		const assistantMessageKey = buildOpenAIAssistantReplayKey(pending.historyKey, assistant);
+		const relocatedAssistantKey = pending.relocatedHistoryKey
+			? buildOpenAIAssistantReplayKey(pending.relocatedHistoryKey, assistant)
+			: undefined;
+		const storageKey = assistantReplayKey(modelId, assistantMessageKey, replayScopeKey);
+		const existing = this.entries.get(storageKey);
+		const saved: ThinkingReplayEntry =
+			existing && this.isFresh(existing, capturedAt) && replayPayloadIdentity(existing) !== replayPayloadIdentity(entry)
+				? { ...identity, assistantMessageKey, relocatedAssistantKey, conflictingReplayPayload: true, byteLength: 0 }
+				: { ...entry, assistantMessageKey, relocatedAssistantKey };
+		this.entries.set(storageKey, saved);
+		await this.persistCommitted(saved);
 	}
 
 	abort(turnId: string): void {
@@ -694,7 +667,7 @@ export class ThinkingReplayStore {
 		const lookupInput = typeof inputOrModelId === "string" ? undefined : inputOrModelId;
 		const keyModelId = typeof inputOrModelId === "string" ? inputOrModelId : inputOrModelId.modelId;
 		const keyCallId = typeof inputOrModelId === "string" ? (callId ?? "") : inputOrModelId.callId;
-		const storageKey = callReplayKey(keyModelId, keyCallId);
+		const storageKey = callReplayKey(keyModelId, keyCallId, lookupInput?.replayScopeKey);
 		const entry = this.entries.get(storageKey);
 		if (!entry || !this.isFresh(entry, this.now())) {
 			if (entry) {
@@ -719,19 +692,41 @@ export class ThinkingReplayStore {
 	}
 
 	lookupAssistant(input: AssistantThinkingReplayLookupInput): ThinkingReplayEntry | undefined {
-		const storageKey = assistantReplayKey(input.modelId, input.assistantMessageKey);
-		const entry = this.entries.get(storageKey);
-		if (!entry || !this.isFresh(entry, this.now())) {
-			if (entry) {
-				this.entries.delete(storageKey);
+		const storageKey = assistantReplayKey(input.modelId, input.assistantMessageKey, input.replayScopeKey);
+		const exact = this.entries.get(storageKey);
+		const matches = (entry: ThinkingReplayEntry) =>
+			entry.replayScopeKey === input.replayScopeKey &&
+			entry.modelId === input.modelId &&
+			entry.profileId === input.profileId &&
+			entry.carrier === input.carrier &&
+			this.isFresh(entry, this.now());
+		if (exact && matches(exact)) {
+			// A later tool inventory may supersede the one preceding this exact
+			// assistant turn. Learn the new position only while the original
+			// history is still present. A loose match must never teach another.
+			if (
+				input.replayScopeKey &&
+				exact.relocatedAssistantKey &&
+				input.relocatedAssistantKey &&
+				exact.relocatedAssistantKey !== input.relocatedAssistantKey &&
+				!exact.conflictingReplayPayload
+			) {
+				this.entries.set(storageKey, { ...exact, relocatedAssistantKey: input.relocatedAssistantKey });
+				this.refreshedKeys.add(storageKey);
 			}
-			return undefined;
+			return exact;
 		}
-		const normalized = normalizeReplayEntry(entry);
-		if (normalized.carrier !== input.carrier || normalized.profileId !== input.profileId) {
-			return undefined;
+		if (!input.replayScopeKey || !input.relocatedAssistantKey) return undefined;
+		// Only a uniquely attributable reminder move may recover a missed exact match.
+		let match: ThinkingReplayEntry | undefined;
+		for (const entry of this.entries.values()) {
+			if (entry.relocatedAssistantKey !== input.relocatedAssistantKey || !matches(entry)) continue;
+			if (match && replayPayloadIdentity(match) !== replayPayloadIdentity(entry)) {
+				return { modelId: input.modelId, conflictingReplayPayload: true, capturedAt: entry.capturedAt, byteLength: 0 };
+			}
+			match = entry;
 		}
-		return normalized;
+		return match;
 	}
 
 	async prune(now = this.now(), forceSave = false): Promise<void> {
@@ -752,6 +747,7 @@ export class ThinkingReplayStore {
 	async clear(): Promise<void> {
 		this.entries.clear();
 		this.pending.clear();
+		this.refreshedKeys.clear();
 		this.appendedSinceSave = 0;
 		await this.storage.clear();
 	}
@@ -767,8 +763,14 @@ export class ThinkingReplayStore {
 
 	/** Append the committed entry and enforce caps; compact when due. */
 	private async persistCommitted(entry: ThinkingReplayEntry): Promise<void> {
-		await this.storage.append([entry]);
-		this.appendedSinceSave++;
+		const changed = [entry];
+		for (const key of this.refreshedKeys) {
+			const previous = this.entries.get(key);
+			if (previous && previous !== entry && this.isFresh(previous, this.now())) changed.push(previous);
+		}
+		this.refreshedKeys.clear();
+		await this.storage.append(changed);
+		this.appendedSinceSave += changed.length;
 		const before = this.uniqueEntryCount();
 		this.pruneByCount();
 		this.pruneByBytes();
@@ -778,6 +780,7 @@ export class ThinkingReplayStore {
 	}
 
 	private async saveSnapshot(): Promise<void> {
+		this.refreshedKeys.clear();
 		await this.storage.save(this.snapshot());
 		this.appendedSinceSave = 0;
 	}
@@ -826,7 +829,16 @@ export class ThinkingReplayStore {
 	}
 
 	private snapshot(): ThinkingReplayEntry[] {
-		return [...new Set(this.entries.values())].sort((a, b) => a.capturedAt - b.capturedAt);
+		// A later turn can supersede just one ID of a parallel call. Persist only
+		// the remaining bindings so reload order cannot undo conflict markers.
+		const live = [...new Set(this.entries.values())].map((entry) => {
+			if (!entry.callIds || entry.callIds.length < 2) return entry;
+			const callIds = entry.callIds.filter(
+				(id) => this.entries.get(callReplayKey(entry.modelId, id, entry.replayScopeKey)) === entry
+			);
+			return callIds.length === entry.callIds.length ? entry : { ...entry, callIds };
+		});
+		return live.sort((a, b) => a.capturedAt - b.capturedAt);
 	}
 }
 
