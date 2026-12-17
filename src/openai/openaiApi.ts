@@ -1,3 +1,4 @@
+import { testedProtocol } from "../verifiedReplay";
 import * as vscode from "vscode";
 import {
 	CancellationToken,
@@ -307,7 +308,11 @@ export class OpenaiApi extends CommonApi {
 		const reasoningProfile = resolveReasoningDialectProfile({ modelId, transport: "openai" });
 
 		// tools
-		const toolConfig = convertToolsToOpenAI(options, reasoningProfile.requiredToolChoiceControl);
+		const toolConfig = convertToolsToOpenAI(
+			options,
+			reasoningProfile.requiredToolChoiceControl,
+			testedProtocol(modelId) === "openai"
+		);
 		if (toolConfig.tools) {
 			orb.tools =
 				reasoningProfile.family === "kimi" || reasoningProfile.family === "mimo"

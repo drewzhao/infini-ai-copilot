@@ -220,10 +220,13 @@ export async function fetchWithCancellationAndTimeout<T>(
 	}
 	const controller = new AbortController();
 	let timedOut = false;
-	const timeout = setTimeout(() => {
-		timedOut = true;
-		controller.abort();
-	}, Math.max(1, timeoutMs));
+	const timeout = setTimeout(
+		() => {
+			timedOut = true;
+			controller.abort();
+		},
+		Math.max(1, timeoutMs)
+	);
 	const disposable = token.onCancellationRequested(() => controller.abort());
 	try {
 		const response = await fetch(input, { ...init, signal: controller.signal });
@@ -387,7 +390,8 @@ export function collectToolResultText(pr: { content?: ReadonlyArray<unknown> }):
  */
 export function convertToolsToOpenAI(
 	options: vscode.ProvideLanguageModelChatResponseOptions,
-	requiredToolChoiceControl: RequiredToolChoiceControl = "specified-function"
+	requiredToolChoiceControl: RequiredToolChoiceControl = "specified-function",
+	stableDefinitions = false
 ): {
 	tools?: OpenAIFunctionToolDef[];
 	tool_choice?: "auto" | "required" | { type: "function"; function: { name: string } };
@@ -412,6 +416,12 @@ export function convertToolsToOpenAI(
 				},
 			} satisfies OpenAIFunctionToolDef;
 		});
+
+	// Stable, locale-independent order protects the prompt prefix across host
+	// restarts. Sort only our new array, never the host list, schema or history.
+	if (stableDefinitions) {
+		toolDefs.sort((a, b) => (a.function.name < b.function.name ? -1 : a.function.name > b.function.name ? 1 : 0));
+	}
 
 	let tool_choice: "auto" | "required" | { type: "function"; function: { name: string } } = "auto";
 	if (options.toolMode === vscode.LanguageModelChatToolMode.Required) {

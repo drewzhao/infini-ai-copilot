@@ -1,3 +1,4 @@
+import { testedProtocol } from "../verifiedReplay";
 import * as vscode from "vscode";
 import {
 	CancellationToken,
@@ -282,7 +283,7 @@ export class AnthropicApi extends CommonApi {
 		const reasoningProfile = resolveReasoningDialectProfile({ modelId, transport: "anthropic" });
 
 		// Add tools configuration
-		const toolConfig = convertToolsToOpenAI(options);
+		const toolConfig = convertToolsToOpenAI(options, undefined, testedProtocol(modelId) === "anthropic");
 		if (toolConfig.tools) {
 			const tools = reasoningProfile.family === "kimi" ? sanitizeKimiOpenAITools(toolConfig.tools) : toolConfig.tools;
 			// Convert OpenAI tool definitions to Anthropic format

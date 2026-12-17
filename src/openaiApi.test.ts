@@ -212,7 +212,9 @@ describe("OpenaiApi.prepareRequestBody thinking-mode guard", () => {
 
 		assert.equal(rb.tool_choice, "required");
 		assert.equal(rb.reasoning_effort, "max");
-		assert.deepEqual(rb.tools[0].function.parameters.properties.query, {
+		assert.equal(rb.tools[0].function.name, "read");
+		assert.equal(rb.tools[1].function.name, "search");
+		assert.deepEqual(rb.tools[1].function.parameters.properties.query, {
 			type: "string",
 			enum: ["code"],
 		});
@@ -952,5 +954,33 @@ describe("OpenaiApi response model capture", () => {
 		);
 
 		assert.equal(api.lastResponseModel, undefined);
+	});
+});
+
+describe("cache-stable tool definitions", () => {
+	it("sorts a copy only for a tested route and leaves schemas, membership and required tool choice intact", () => {
+		const { openai, withVscode } = loadOpenaiApi();
+		const api = new openai.OpenaiApi();
+		const schema = { type: "object", properties: { value: { type: "string", enum: ["z", "a"] } } };
+		const read = { name: "read", inputSchema: schema };
+		const defs = Object.freeze([read, { name: "edit", inputSchema: schema }]);
+		const convert = (model: string, tools: readonly unknown[], toolMode = 0) =>
+			withVscode(() => api.prepareRequestBody({ model }, { id: model } as any, { tools, toolMode } as any));
+		const result = convert("kimi-k3", defs);
+		assert.deepEqual(result.tools, convert("kimi-k3", [...defs].reverse()).tools);
+		assert.deepEqual(
+			result.tools?.map((t: { function: { name: string } }) => t.function.name),
+			["edit", "read"]
+		);
+		assert.deepEqual(result.tools?.[0].function.parameters, schema);
+		assert.deepEqual(
+			convert("another", defs).tools?.map((t: { function: { name: string } }) => t.function.name),
+			["read", "edit"]
+		);
+		assert.deepEqual(
+			convert("kimi-k3", [read]).tools?.map((t: { function: { name: string } }) => t.function.name),
+			["read"]
+		);
+		assert.deepEqual(convert("kimi-k3", [read], 1).tool_choice, "required");
 	});
 });
