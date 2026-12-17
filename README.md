@@ -12,6 +12,8 @@ InfiniAI Provider for VS Code registers InfiniAI as a stable VS Code language mo
 - [Routing and protocol switching](#routing-and-protocol-switching)
 - [Thinking and replay](#thinking-mode)
 - [Common procedures](#common-procedures)
+- [Manage local reasoning history](#manage-local-reasoning-history)
+- [Review or remove local usage records](#review-or-remove-local-usage-records)
 - [Command reference](#command-reference)
 - [Troubleshooting](#troubleshooting)
 
@@ -22,6 +24,10 @@ InfiniAI Provider for VS Code registers InfiniAI as a stable VS Code language mo
 3. In the Language Models window, select **Add Models**, then **InfiniAI**.
 4. Accept the default **Group Name** `InfiniAI` when using one API key, or enter a descriptive name such as `Work` or `Personal` when using multiple keys. Then enter your InfiniAI API key.
 5. Return to Chat and select an InfiniAI model from the model picker.
+
+For the [verified GenStudio models](#thinking-mode), keep the defaults. The extension selects the protocol and
+reasoning settings automatically. You can resume a matching conversation after restarting VS Code Stable without
+setting any system environment variables.
 
 VS Code provider groups are the only source of InfiniAI credentials. The provider returns cached models immediately
 and performs model discovery in the background, so an upstream timeout or failure does not hold VS Code's provider
@@ -259,13 +265,16 @@ For Claude-compatible InfiniAI models, use **InfiniAI: Switch Model Protocol** f
 - Drops stale `baseUrl` from UI-created exact overrides so a protocol change cannot keep an incompatible endpoint.
 - Offers **Reset exact override** when an exact override exists. Reset removes only that exact entry; any matching wildcard or catalog/default route is then shown in the confirmation.
 
-The Models tree tooltip shows the effective transport, route source (`user`, `metadata`, `catalog`, or `heuristic`), endpoint kind, InfiniAI provider-filter status, the separate VS Code Manage Models boundary, and core capabilities. `@infiniai /models` includes the route source column, and `@infiniai /doctor` reports both total route overrides and exact per-model route overrides.
+Hover over a model in **Models** to check its protocol, route source (`user`, `metadata`, `catalog`, or `heuristic`), endpoint, visibility and capabilities. The tooltip also shows whether the model and protocol are verified for replay, what reasoning is restored by default and where the token limits came from.
+
+Use `@infiniai /models` to compare route sources and `@infiniai /doctor` to check the total number of overrides and how many target individual models.
 
 ## Thinking mode
 
 The model can return reasoning alongside an answer or a tool call. The extension saves this information separately
 from the visible chat. When you continue the conversation, it matches each reply to the saved reasoning and sends it
-back in the format the model expects. This works with the stable VS Code API.
+back in the format the model expects. The following combinations were verified on VS Code 1.151.0 Stable
+with the default GenStudio endpoints.
 
 | Model | Protocol | What the extension can replay |
 | --- | --- | --- |
@@ -276,8 +285,8 @@ With the default GenStudio endpoints, the two GLM models above use Anthropic Mes
 Start a new conversation when changing protocols. An existing Chat Completions history cannot supply the
 signed blocks for Messages.
 
-The extension matches tool calls by ID and ordinary replies by their text and preceding messages. It skips
-ambiguous matches. If the model accepts incomplete history, the conversation can continue. Some models require
+The extension checks the call ID, tool name, arguments and preceding conversation before restoring reasoning
+for a tool call. For ordinary replies it checks the reply text and preceding messages. It skips ambiguous matches. If the model accepts incomplete history, the conversation can continue. Some models require
 reasoning alongside tool calls and may return an error like this when it is missing.
 
 ```
@@ -298,8 +307,8 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
   Adding `deepseek-v4*` yourself also disables thinking for `deepseek-v4.1-flash-1214`.
 - The default replay list in [Configuration](#configuration) covers the models in the table. Adding a new pattern
   only enables replay if the extension already supports that model and protocol.
-- Keep `infiniai.thinkingReplayStore` set to `"localEncrypted"` to restore matching reasoning after a reload. Use the same workspace, API key, endpoint, model, protocol, and conversation. Requests without a usable conversation identifier cannot restore reasoning from disk. Switching to `"memory"` deletes the local replay file and keeps future reasoning in memory until reload. Run `@infiniai /doctor` to check the active mode.
-- Run `InfiniAI: Clear Thinking Replay Cache` to remove the active replay cache.
+- Keep `infiniai.thinkingReplayStore` set to `"localEncrypted"` to restore matching reasoning after a reload. Use the same workspace, API key, endpoint, model, protocol, and conversation. Requests without a usable conversation identifier cannot restore reasoning from disk. Run `@infiniai /doctor` to check the active mode.
+- To change how reasoning is saved or remove it for a particular model, see [Manage local reasoning history](#manage-local-reasoning-history).
 
 ### Replay fields by protocol
 
@@ -355,17 +364,27 @@ exists, choose **Reset exact override** to remove only that entry and return to 
 provider default. See [Routing And Protocol Switching](#routing-and-protocol-switching) for precedence and endpoint
 behavior.
 
-### Clear preserved thinking
+### Manage local reasoning history
 
-Run **InfiniAI: Clear Thinking Replay Cache** to clear the active replay cache from memory and disk.
-This cannot be undone. Start a new chat afterward: a follow-up in an existing replay-required conversation may fail
-locally (profiles that forbid unsafe requests) or continue without replayed reasoning and log a warning (profiles
-that allow missing replay payloads), depending on the model's replay profile.
+Open **InfiniAI: Manage Thinking Replay Cache** from the Command Palette or use the history icon in **Models**.
+
+- **Storage details** shows the active mode, entry count, size before encryption and retention limits.
+- Clear one model or all models in the current workspace. A window without a workspace shares a separate cache with other such windows. Check the scope before confirming. Clearing applies to all accounts in that scope and leaves VS Code chats and server data intact.
+- Switching to memory only changes the setting for all workspaces. The extension deletes saved reasoning in open workspaces and in others when you open them in this mode. Reloading discards in-memory reasoning. Switching back to encrypted storage starts a new cache for future replies.
+
+After clearing, start a new chat if your model requires previous reasoning. Run `@infiniai /doctor` to see a summary
+of the latest request, including replay for ordinary replies and tool calls. Check which model made the request.
+A background task may have run more recently than the chat you are viewing. The summary omits message bodies
+and cannot confirm how the model used the reasoning.
 
 ### Review or remove local usage records
 
-Open the **InfiniAI** activity bar and select **Usage**. Use **Export CSV** to save the locally recorded request usage,
-or **Reset** and confirm to remove all local usage records.
+In **InfiniAI** > **Usage**, expand a model and protocol to review cache reads, writes and first-token latency.
+**Cache read share** divides total tokens read from the service’s prompt cache by total input tokens across
+requests with complete cache counts. **Cache coverage** shows how many requests qualified. A dash means the
+data was unavailable. These figures do not measure local reasoning recovery.
+
+Use **Export CSV** to save usage records, or **Reset** and confirm to remove them.
 
 ## Command reference
 
@@ -383,7 +402,8 @@ Open the Command Palette and type `InfiniAI:` to find every extension command:
 | **InfiniAI: Add Provider Group**                        | `infiniai.addProviderGroup`         | Explains Group Name and safe naming choices, then opens VS Code's Language Models window after confirmation.                              |
 | **InfiniAI: Open VS Code Manage Models**                | `infiniai.openManageModels`         | Opens VS Code's Language Models window for provider groups, secrets, model visibility, and per-model controls.                            |
 | **InfiniAI: Open InfiniAI Logs**                        | `infiniai.openLogs`                 | Opens the `InfiniAI` output channel.                                                                                                      |
-| **InfiniAI: Clear Thinking Replay Cache**               | `infiniai.clearThinkingReplayCache` | Clears the active preserved-thinking replay store. Start a new chat before continuing with a replay-required model.                       |
+| **InfiniAI: Manage Thinking Replay Cache** | `infiniai.manageThinkingReplayCache` | Check storage, change how reasoning is saved, or clear one model or all models. |
+| **InfiniAI: Clear Thinking Replay Cache** | `infiniai.clearThinkingReplayCache` | Confirm removal of local reasoning for all models in the displayed scope. |
 
 ### Chat diagnostics
 
@@ -391,7 +411,7 @@ Enter these commands in VS Code Chat:
 
 | Chat command                | What it does                                                                                                                               |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `@infiniai /doctor`         | Reports the VS Code version, provider groups, discovery endpoint and summary, cache age, route override counts, last sanitized errors, and the thinking replay cache (storage mode with its persistence/privacy implication, entry count, and size). |
+| `@infiniai /doctor` | Shows VS Code version, model discovery and route diagnostics, recent errors, local reasoning storage and the latest replay summary. |
 | `@infiniai /models`         | Lists up to 50 cached models with provider group, effective transport, route source, tools, image input, and input/output token budgets.   |
 | `@infiniai /models refresh` | Refreshes model discovery before producing the same model report.                                                                          |
 | `@infiniai /test`           | Prompts for a visible model when needed and sends a minimal cancellable health request through its effective route.                        |

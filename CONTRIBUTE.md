@@ -17,7 +17,7 @@ npm run build
 
 Do not add `pnpm-lock.yaml`, `yarn.lock`, or generated proposed API files.
 
-Two standalone diagnostic scripts live in `scripts/`:
+Use the standalone scripts in `scripts/` only with synthetic projects. Keep raw captures out of source control and shared reports.
 
 - `capture-proxy.mjs`: a local logging proxy. Point `infiniai.baseUrl` at it to capture exact upstream request bodies.
 - `replay-capture.mjs`: replays a captured request standalone, with `--times` backend-coverage sampling and
@@ -29,7 +29,9 @@ Primary runtime surfaces:
 
 - `src/extension.ts`: activation, command registration, provider registration, participant registration, logging, and invalidation wiring.
 - `src/provider.ts`: VS Code `LanguageModelChatProvider`, model registry cache, request dispatch, diagnostics helpers, cancellation propagation, and retry integration.
-- `src/modelCapabilities.ts`: API, extension-policy, and user-override capability resolution.
+- `src/modelPolicy.ts` and `src/modelCapabilities.ts` resolve discovered capabilities, token budgets, protocol defaults and user overrides. Keep the picker, request path and diagnostics consistent.
+- `src/verifiedReplay.ts` records the exact GenStudio model and protocol pairs verified across restarts.
+- `src/replayIdentity.ts`, `src/replayFingerprint.ts`, `src/replayEncryption.ts` and `src/thinkingReplayStore.ts` bind reasoning to the matching conversation and protect persisted records.
 - `src/agentEligibility.ts`: pure exact-ID Agent eligibility override handling used by the Models view.
 - `src/grayLanguageModelMetadata.ts`: centralized Stable-runtime metadata bridge for picker controls and Agents/BYOK.
 - `src/participant.ts`: stable `@infiniai` diagnostics participant with `/doctor`, `/models`, and `/test`.
@@ -37,12 +39,13 @@ Primary runtime surfaces:
 - `src/sse.ts`: shared cancellation-aware SSE reader.
 - `src/openai`, `src/anthropic`, `src/vertex`: provider-specific request conversion and stream adaptation.
 
-The extension has four user-facing surfaces:
+The extension has five user-facing surfaces:
 
 1. A language model provider registered as `infiniai`.
 2. A diagnostic chat participant registered as `@infiniai`.
 3. An InfiniAI Models tree for discovery status, provider visibility, Agent eligibility, and route controls.
-4. A local usage dashboard with CSV export and confirmed reset.
+4. A local usage dashboard with token-weighted prompt cache metrics, CSV export and confirmed reset.
+5. **InfiniAI: Manage Thinking Replay Cache** for storage details, storage mode and scoped cleanup.
 
 The participant is not a general assistant. Keep it focused on diagnostics, model inventory, and minimal route health checks.
 
@@ -142,6 +145,25 @@ npm test -- --grep "SSE|tool call|flush"
 npm test -- --grep "routing|OpenAI|Anthropic|Vertex"
 npm test -- --grep "chat participant|doctor|models|test"
 ```
+
+### Reasoning replay acceptance
+
+Use Node 24 and npm. Follow the [replay runbook](test/replay/README.md) for isolation, version selection and report interpretation.
+
+```bash
+npm run test:replay
+npm run test:replay:integration
+npm run test:replay:cache -- --runs 1
+npm run test:replay:genstudio
+```
+
+These commands use fixtures or print a plan. The cache benchmark compares tool ordering, changed tool sets and restored history. Keep missing usage counters separate from zero. Compute read share from summed cache reads and summed total input over the same measured requests.
+
+- `npm run test:replay:stable` launches isolated VS Code windows. Exercise the supported minimum, last qualified Stable and current Stable. Treat Insiders as an early warning. Record any missing host or registry checks.
+- With explicit authorization, add `-- --live` to the GenStudio or cache command for billable calls. Use `--observe --model ID` with `--live` for manual Copilot Agent acceptance. Read saved reports with `npm run test:replay:report -- FILE`.
+- Before adding a verified pair, check both ordinary and tool turns on the actual wire after restarting. Confirm that new conversations remain isolated. The baseline covers Chat Completions for `kimi-k3`, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214`, plus Messages for `glm-5.3` and `glm-5.4`.
+- Treat the host conversation identifier as optional. Skip ambiguous matches. Check edits, branches, compaction, canceled streams, concurrent windows and in-flight writes during cleanup. A wrong-context replay blocks release.
+- Keep `/doctor` summaries free of request bodies, reasoning, signatures, credentials and raw session identifiers. The latest request may belong to another chat or a background task.
 
 ## Release Checklist
 

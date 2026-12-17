@@ -11,6 +11,8 @@ InfiniAI Provider for VS Code 将 InfiniAI 注册为稳定的 VS Code 语言模�
 - [模型控制项与 Agents](#模型选择器控制项)
 - [路由与协议切换](#路由与协议切换)
 - [思考与回放](#为思考模型避免-http-400)
+- [管理本地推理历史](#管理本地推理历史)
+- [查看本地用量](#查看本地用量)
 - [命令参考](#命令参考)
 - [故障排查](#故障排查)
 
@@ -21,6 +23,8 @@ InfiniAI Provider for VS Code 将 InfiniAI 注册为稳定的 VS Code 语言模�
 3. 在 Language Models 窗口中选择 **Add Models** > **InfiniAI**。
 4. 只使用一个 API Key 时保留默认 **Group Name** `InfiniAI`；使用多个 Key 时输入 `Work`、`Personal` 等用途名称。随后在单独的提示框中输入 InfiniAI API Key。
 5. 返回 Chat，从模型选择器中选择 InfiniAI 模型。
+
+使用[已验证的 GenStudio 模型](#为思考模型避免-http-400)时，保留默认设置即可。扩展会自动选择协议和推理参数。重启 VS Code 稳定版后，您可以继续原来的对话，无需额外设置系统环境变量。
 
 InfiniAI 凭据只来自 VS Code 提供方分组。提供方会立即返回缓存模型，并在后台执行模型发现，因此上游
 超时或失败不会阻塞 VS Code 的共享提供方队列。需要显式重试时，运行可取消的 **InfiniAI: Refresh
@@ -200,11 +204,13 @@ unknown。覆盖对所有 InfiniAI 分组中的同一模型 ID 生效。命令�
 - 对 UI 创建的精确覆盖移除旧 `baseUrl`，避免协议切换后仍使用不匹配的端点。
 - 当已有精确覆盖时提供 **Reset exact override**。重置只删除该精确项；之后会在确认信息中展示匹配的通配符或目录/默认路由。
 
-模型树 tooltip 会展示有效传输协议、路由来源（`user`、`metadata`、`catalog` 或 `heuristic`）、endpoint kind、模型选择器可见性和核心能力。`@infiniai /models` 包含 route source 列，`@infiniai /doctor` 会报告总路由覆盖数量和精确单模型覆盖数量。
+在**模型**视图中，将鼠标指针移到模型上，可查看当前协议、路由来源（`user`、`metadata`、`catalog` 或 `heuristic`）、端点类型、可见性和模型能力。提示中还会显示该模型与协议组合是否已验证、默认会回传哪些推理内容，以及上下文长度和输出上限的来源。
+
+运行 `@infiniai /models` 可对比各模型的路由来源，运行 `@infiniai /doctor` 可查看已设置的路由规则总数，以及其中针对单个模型的规则数。
 
 ## 为思考模型避免 HTTP 400
 
-模型在回答问题或请求调用工具时，可能会同时返回推理内容。扩展会单独保存这些内容。继续对话时，扩展会找出每条回复对应的推理内容，按模型要求的格式一并发回。使用 VS Code 稳定版即可。
+模型在回答问题或请求调用工具时，可能会同时返回推理内容。扩展会单独保存这些内容。继续对话时，扩展会找出每条回复对应的推理内容，按模型要求的格式一并发回。以下组合已在 VS Code 1.151.0 稳定版和 GenStudio 默认服务地址下验证。
 
 | 模型 | API 协议 | 普通回复和工具调用可回传的内容 |
 | --- | --- | --- |
@@ -213,7 +219,7 @@ unknown。覆盖对所有 InfiniAI 分组中的同一模型 ID 生效。命令�
 
 使用默认 GenStudio 地址时，上表中的两款 GLM 模型默认使用 Anthropic Messages。您或模型目录指定的协议优先。要更改已有的协议设置，请运行 **InfiniAI: Switch Model Protocol**。切换协议后，请新建会话。原来通过 Chat Completions 保存的推理正文无法用来还原 Messages 所需的签名。
 
-扩展会根据调用 ID 查找工具调用对应的推理内容，根据回复文字和此前的对话查找普通回复对应的推理内容。无法确认对应关系时，扩展会跳过这条记录。允许缺少历史推理的模型可以继续对话。部分模型要求在提交工具结果时带回此前的推理内容，缺少时可能会报以下错误。
+恢复工具调用的推理内容时，扩展会核对调用 ID、工具名称、参数和此前的对话。恢复普通回复的推理内容时，扩展会核对回复文字和此前的对话。无法确认对应关系时，扩展会跳过这条记录。允许缺少历史推理的模型可以继续对话。部分模型要求在提交工具结果时带回此前的推理内容，缺少时可能会报以下错误。
 
 ```
 HTTP 400 — reasoning_content is required when the previous assistant message contains tool calls
@@ -229,19 +235,35 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 
 通常无需修改 `infiniai.disableThinkingForModels`。如果手动添加 `deepseek-v4*`，扩展也会关闭 `deepseek-v4.1-flash-1214` 的思考模式。
 
-### 为指定模型尝试思考回放
+### 继续原来的对话
 
 上表中的模型已列入[默认回传列表](#配置)。手动将其他模型添加到 `infiniai.enableThinkingRoundTripForModels` 前，请确认扩展已支持该模型在所选协议下的推理回传。
 
-要在重载后恢复推理历史，请保留 `infiniai.thinkingReplayStore` 的默认值 `"localEncrypted"`，并在同一工作区使用相同的 API Key、服务地址、模型和协议继续原会话。无法识别会话的请求不能从磁盘恢复推理历史。切换到 `"memory"` 后，扩展会删除本地缓存，后续推理历史仅保存在内存中，重载后将丢失。运行 `@infiniai /doctor` 可查看当前使用的存储方式。
+要在重载后恢复推理历史，请保留 `infiniai.thinkingReplayStore` 的默认值 `"localEncrypted"`，并在同一工作区使用相同的 API Key、服务地址、模型和协议继续原会话。无法识别会话的请求不能从磁盘恢复推理历史。
 
-运行 `InfiniAI: Clear Thinking Replay Cache` 可清除当前回放缓存。清除后，已有工具调用对话可能无法继续使用思考回放；新对话可以重新建立回放数据。
+运行 `@infiniai /doctor` 可查看推理历史的保存方式，以及最近一次请求中普通回复和工具调用的推理回传情况。请先核对模型，最近一次请求也可能来自后台任务。诊断摘要不显示消息正文，也无法判断模型是否使用了回传的推理内容。
 
 ### 各协议使用的推理字段
 
 - 通过 Chat Completions 接入支持回传的 MiMo、DeepSeek、GLM、Kimi 和 Qwen 模型时，扩展会回传 `assistant.reasoning_content`。部分模型还需要单独设置保留推理历史的参数，例如 GLM 的 `thinking.clear_thinking: false`、Kimi K2.6 的 `thinking.keep: "all"` 和 Qwen 的 `preserve_thinking: true`。使用 `kimi-k3` 和 `kimi-k3.1-pro` 时，扩展会省略 `thinking.keep`。
 - 使用 MiniMax 的分离推理模式时，扩展会发送 `reasoning_split: true`，并回传 `assistant.reasoning_details`。
 - 通过 Anthropic Messages 接入时，扩展会回传原有的推理内容块和对应的签名。上表中的两款 GLM 模型还支持回传普通回复的推理内容。其他支持回传的 Messages 模型按工具调用 ID 恢复推理内容。
+
+## 管理本地推理历史
+
+在命令面板中运行 **InfiniAI: 管理推理历史**，或点击**模型**视图中的历史记录图标。
+
+- 查看当前的保存方式、记录数、加密前的大小和保留期限。
+- 清除当前工作区中一个或全部模型的推理历史。未打开工作区的窗口共用另一份缓存。确认前请核对清理范围，清理会影响该范围内的所有账号。VS Code 聊天记录和服务端数据不受影响。
+- 切换为仅在内存中保存。此设置对所有工作区生效。扩展会删除已打开工作区的本地推理缓存。其他工作区在此模式下打开时也会清理。重载窗口后，内存中的推理历史会丢失。切回本地加密保存后，扩展会从后续回复开始重新积累推理历史。
+
+清除后，如果模型要求回传历史推理，请新建对话。
+
+## 查看本地用量
+
+在 **InfiniAI** 的**用量**视图中，展开对应的模型和协议，可查看缓存读取量、写入量和首个 Token 的延迟。
+
+**缓存读取比例**反映模型服务端复用了多少输入内容。扩展用缓存读取的 Token 总数除以输入 Token 总数。只有缓存数据完整的请求才计入这两项总数。破折号表示数据不可用。要查看本地推理历史是否已回传，请运行 `@infiniai /doctor`。
 
 ## 命令参考
 
@@ -259,7 +281,8 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 | **InfiniAI: Add Provider Group** | `infiniai.addProviderGroup` | 解释 Group Name 与安全命名，然后打开 Language Models。 |
 | **InfiniAI: Open VS Code Manage Models** | `infiniai.openManageModels` | 打开 VS Code Language Models，管理分组、秘密、可见性和逐模型控件。 |
 | **InfiniAI: Open InfiniAI Logs** | `infiniai.openLogs` | 打开 `InfiniAI` 输出通道。 |
-| **InfiniAI: Clear Thinking Replay Cache** | `infiniai.clearThinkingReplayCache` | 清除当前 preserved-thinking 回放存储；之后应开始新聊天。 |
+| **InfiniAI: 管理推理历史** | `infiniai.manageThinkingReplayCache` | 查看存储详情，更改保存方式，或清除一个或全部模型的推理历史。 |
+| **InfiniAI: 清除推理历史缓存** | `infiniai.clearThinkingReplayCache` | 确认后清除所示范围内全部模型的本地推理历史。 |
 
 聊天参与者命令：
 
