@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
 
+import type { ReplaySnapshot } from "./replayDiagnostics";
 import { InfiniAIChatModelProvider } from "./provider";
 import { getThinkingReplayStoreMode } from "./thinkingMode";
 import { thinkingReplayStore } from "./thinkingReplayStore";
@@ -23,6 +24,61 @@ function formatAge(ageMs: number | undefined): string {
 	return `${Math.round(seconds / 60)}m`;
 }
 
+function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
+	const coverage = {
+		complete: vscode.l10n.t("All eligible turns in the supplied history include reasoning."),
+		partial: vscode.l10n.t("Some turns have no matching reasoning. The original chat is unchanged."),
+		missing: vscode.l10n.t("No matching reasoning was found for these turns."),
+		unknown: vscode.l10n.t("Reasoning replay could not be verified for this model."),
+		none: vscode.l10n.t("No reasoning to replay in this request."),
+		conflict: vscode.l10n.t("Ambiguous history was skipped."),
+		reset: vscode.l10n.t("A gap required a reset. No historical reasoning was included."),
+		disabled: vscode.l10n.t("Reasoning replay is off for this request."),
+	};
+	const delivery = {
+		incomplete: vscode.l10n.t("The stream ended without a complete response."),
+		blocked: vscode.l10n.t("Not sent. Required reasoning is missing. Start a new chat."),
+		sending: vscode.l10n.t("In progress"),
+		failed: vscode.l10n.t("Request failed"),
+		cancelled: vscode.l10n.t("Cancelled"),
+		completed: vscode.l10n.t("Response completed"),
+	};
+	const known = snapshot.identified && snapshot.coverage === "complete";
+	const count = (n: ReplaySnapshot["tools"]) => (known ? n.included + "/" + n.eligible : String(n.included));
+	const blocked = snapshot.delivery === "blocked";
+	return [
+		"",
+		"### " + header,
+		"",
+		"- " + [snapshot.model, snapshot.protocol, new Date(snapshot.createdAt).toLocaleString()].join(" · "),
+		"- " + delivery[snapshot.delivery],
+		...(!snapshot.identified
+			? ["- " + vscode.l10n.t("Session identity unavailable. Cross-restart replay is disabled for this request.")]
+			: []),
+		...(blocked
+			? []
+			: [
+					"- " +
+						(snapshot.thinking === "off"
+							? vscode.l10n.t("Thinking disabled by request")
+							: snapshot.thinking === "on"
+								? vscode.l10n.t("Thinking requested")
+								: vscode.l10n.t("Model controls thinking")),
+					"- " + vscode.l10n.t("Reasoning in the request body"),
+					...(snapshot.ordinary
+						? ["  - " + vscode.l10n.t("Replies without tools: {0}", count(snapshot.ordinary))]
+						: []),
+					"  - " + vscode.l10n.t("Tool turns: {0}", count(snapshot.tools)),
+					...(snapshot.empty
+						? [
+								"  - " +
+									vscode.l10n.t("Turns with no reasoning in the original response (excluded): {0}", snapshot.empty),
+							]
+						: []),
+					...(snapshot.identified || snapshot.coverage !== "complete" ? ["- " + coverage[snapshot.coverage]] : []),
+				]),
+	];
+}
 export function registerInfiniAIChatParticipant(
 	provider: InfiniAIChatModelProvider,
 	output: InfiniAILogger,
@@ -34,6 +90,8 @@ export function registerInfiniAIChatParticipant(
 				const diagnostic = await provider.getDiagnostics(token);
 				const replayMode = getActiveReplayMode();
 				const replayStats = thinkingReplayStore.stats();
+				const latest = diagnostic.latestReplay;
+				const history = diagnostic.lastHistoryReplay;
 				const replayModeNote =
 					replayMode === "localEncrypted"
 						? vscode.l10n.t("Encrypted replay history is available for matching sessions after reload.")
@@ -71,6 +129,22 @@ export function registerInfiniAIChatParticipant(
 								)}${group.lastError ? `; ${vscode.l10n.t("error")}: ${sanitizeForLog(group.lastError, 160)}` : ""}`
 						),
 						"",
+						...(diagnostic.stale ? [vscode.l10n.t("Using cached model information")] : []),
+						...(latest
+							? replayLines(latest, vscode.l10n.t("Latest Chat Completions or Messages request in this window"))
+							: [vscode.l10n.t("No replay diagnostics yet in this window.")]),
+						...(history && history !== latest
+							? replayLines(history, vscode.l10n.t("Latest request with assistant history"))
+							: []),
+						"",
+						...(latest
+							? [
+									vscode.l10n.t(
+										"The counts describe the request body only. They do not confirm that the service used the reasoning."
+									),
+									"",
+								]
+							: []),
 						`### ${vscode.l10n.t("Thinking replay cache")}`,
 						"",
 						`- ${vscode.l10n.t("Mode")}: \`${replayMode}\` — ${replayModeNote}`,

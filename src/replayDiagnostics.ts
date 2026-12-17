@@ -1,0 +1,124 @@
+import type { ThinkingReplayPreflight, ThinkingReplayRequestDecision } from "./thinkingReplay";
+import type { ResolvedModelPolicy } from "./modelPolicy";
+
+type Delivery = "incomplete" | "blocked" | "sending" | "completed" | "failed" | "cancelled";
+type Coverage = "none" | "disabled" | "unknown" | "complete" | "partial" | "conflict" | "missing" | "reset";
+interface Counts {
+	included: number;
+	eligible: number;
+}
+
+export interface ReplaySnapshot {
+	readonly model: string;
+	readonly protocol: "Messages" | "Chat Completions";
+	readonly createdAt: number;
+	readonly delivery: Delivery;
+	readonly thinking: "on" | "off" | "automatic";
+	readonly coverage: Coverage;
+	readonly ordinary: Readonly<Counts> | undefined;
+	readonly tools: Readonly<Counts>;
+	readonly empty: number;
+	readonly identified: boolean;
+}
+
+function object(value: unknown): Record<string, unknown> {
+	return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+function present(value: unknown) {
+	return typeof value === "string" && value.length > 0;
+}
+
+/** Measure the final body, never a preflight lookup count. One turn may contain several calls.
+ * Retain no body, call IDs, scopes, endpoints, request options or error strings. */
+export function replaySnapshot(
+	policy: Pick<ResolvedModelPolicy, "id" | "route" | "profile">,
+	preflight: ThinkingReplayPreflight<unknown>,
+	decision: ThinkingReplayRequestDecision,
+	identified: boolean,
+	messages: unknown,
+	body?: unknown
+): ReplaySnapshot {
+	const control = object(object(body).thinking).type;
+	const flag = object(body).enable_thinking;
+	const anthropic = policy.route.transport === "anthropic";
+	const tools = { eligible: 0, included: 0 };
+	const ordinary = policy.profile.replayScope === "all-assistant-messages" ? { eligible: 0, included: 0 } : undefined;
+	const empty = new Set(preflight.emptyTurnIndexes);
+	const blocked = !!decision.failLocalReason;
+	const visible = Array.isArray(messages) ? messages : [];
+	let skipped = 0;
+	for (const [i, value] of visible.entries()) {
+		const m = object(value);
+		if (m.role !== "assistant") continue;
+		const blocks = Array.isArray(m.content) ? m.content.map(object) : [];
+		const tool = anthropic
+			? blocks.some((b) => b.type === "tool_use")
+			: Array.isArray(m.tool_calls) && m.tool_calls.length > 0;
+		const bucket = tool ? tools : ordinary;
+		if (!bucket) continue;
+		if (empty.has(i)) {
+			skipped++;
+			continue;
+		}
+		bucket.eligible++;
+		const included = anthropic
+			? blocks.some(
+					(b) => (b.type === "thinking" && present(b.thinking)) || (b.type === "redacted_thinking" && present(b.data))
+				)
+			: policy.profile.replayCarrier === "reasoning_details"
+				? Array.isArray(m.reasoning_details) && m.reasoning_details.length > 0
+				: present(m.reasoning_content);
+		if (!blocked && included) bucket.included++;
+	}
+	const expected = tools.eligible + (ordinary?.eligible ?? 0);
+	const included = tools.included + (ordinary?.included ?? 0);
+	const conflict = preflight.conflictingCallIds.length + preflight.conflictingAssistantMessageIndexes.length > 0;
+	const coverage: Coverage = conflict
+		? "conflict"
+		: decision.resetThinkingHistory
+			? "reset"
+			: policy.profile.replayRisk === "unknown"
+				? "unknown"
+				: !blocked && !decision.allowThinkingRoundTrip
+					? "disabled"
+					: !expected
+						? "none"
+						: included === expected
+							? "complete"
+							: included
+								? "partial"
+								: "missing";
+	return {
+		model: /^[a-zA-Z0-9_./:+-]{1,128}$/.test(policy.id) && !/^sk-/i.test(policy.id) ? policy.id : "…",
+		thinking:
+			control === "disabled" || flag === false
+				? "off"
+				: control === "enabled" || control === "adaptive" || flag === true
+					? "on"
+					: "automatic",
+		protocol: anthropic ? "Messages" : "Chat Completions",
+		createdAt: Date.now(),
+		delivery: blocked ? "blocked" : "sending",
+		coverage,
+		ordinary,
+		tools,
+		empty: skipped,
+		identified,
+	};
+}
+
+/** Keep only the latest dispatch. A slow request finishing later must not replace it. */
+export class ReplayDiagnostics {
+	latest?: ReplaySnapshot;
+	lastHistory?: ReplaySnapshot;
+	record(snapshot: ReplaySnapshot) {
+		this.latest = snapshot;
+		if (snapshot.tools.eligible || snapshot.ordinary?.eligible || snapshot.empty) this.lastHistory = snapshot;
+		return (delivery: "completed" | "incomplete" | "cancelled" | "failed") => {
+			if (snapshot.delivery !== "sending") return;
+			const finished = { ...snapshot, delivery };
+			if (this.lastHistory === snapshot) this.lastHistory = finished;
+			if (this.latest === snapshot) this.latest = finished;
+		};
+	}
+}

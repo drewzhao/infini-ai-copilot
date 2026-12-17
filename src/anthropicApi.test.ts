@@ -547,6 +547,7 @@ describe("Anthropic ordinary replies on stable VS Code", () => {
 		const route = { transport: "anthropic", baseUrl: "https://example.invalid" };
 		const sent: import("./anthropic/anthropicTypes").AnthropicRequestBody[] = [];
 		provider.fireUsage = () => {};
+		provider.replayStatus = new (require("./replayDiagnostics").ReplayDiagnostics)();
 		provider.postJsonWithRetry = (
 			_url: string,
 			_headers: unknown,

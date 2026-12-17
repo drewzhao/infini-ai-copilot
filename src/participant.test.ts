@@ -143,6 +143,48 @@ describe("chat participant", () => {
 		assert.doesNotMatch(out.chunks[0], /localEncrypted/);
 	});
 
+	it("describes the latest outgoing body separately from stream success and local storage", async () => {
+		const loaded = loadParticipant();
+		const last = {
+			model: "kimi-k3",
+			protocol: "Chat Completions",
+			delivery: "failed",
+			createdAt: 1,
+			identified: true,
+			coverage: "complete",
+			ordinary: { included: 2, eligible: 2 },
+			tools: { included: 1, eligible: 1 },
+			empty: 1,
+		};
+		loaded.module.registerInfiniAIChatParticipant(
+			{
+				getDiagnostics: async () => ({
+					groups: [],
+					latestReplay: {
+						...last,
+						delivery: "completed",
+						identified: false,
+						coverage: "none",
+						ordinary: undefined,
+						tools: { included: 0, eligible: 0 },
+					},
+					lastHistoryReplay: last,
+					stale: true,
+				}),
+			} as any,
+			{ appendLine() {} } as any
+		);
+		const out = stream();
+		await loaded.withMock(() => loaded.getHandler()({ command: "doctor", prompt: "" }, {}, out.stream, token()));
+		assert.match(out.chunks[0], /Session identity unavailable/);
+		assert.match(out.chunks[0], /Using cached model information/);
+		assert.match(
+			out.chunks[0],
+			/Latest request with assistant history[\s\S]*Request failed[\s\S]*Replies without tools: 2\/2[\s\S]*Tool turns: 1\/1/
+		);
+		assert.match(out.chunks[0], /original response .*: 1/);
+		assert.match(out.chunks[0], /do not confirm/);
+	});
 	it("refreshes and lists models", async () => {
 		const loaded = loadParticipant();
 		let refreshValue: boolean | undefined;

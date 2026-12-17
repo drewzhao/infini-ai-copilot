@@ -1,3 +1,4 @@
+import { ReplayDiagnostics, replaySnapshot, type ReplaySnapshot } from "./replayDiagnostics";
 import * as vscode from "vscode";
 import {
 	CancellationToken,
@@ -133,6 +134,9 @@ interface InfiniAITestModelPick extends vscode.QuickPickItem {
 }
 
 interface DiagnosticSnapshot {
+	readonly latestReplay?: ReplaySnapshot;
+	readonly lastHistoryReplay?: ReplaySnapshot;
+	readonly stale: boolean;
 	vscodeVersion: string;
 	providerGroupCount: number;
 	modelCount: number;
@@ -325,6 +329,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	readonly onDidConsumeUsage = this._onDidConsumeUsage.event;
 
 	private _lastRequestTime: number | null = null;
+	private readonly replayStatus = new ReplayDiagnostics();
 	private readonly displayedStale = new WeakSet<ModelCacheEntry>();
 	private readonly _cacheByKey = new Map<string, ModelCacheEntry>();
 	private readonly _lastGoodCacheByKey = new Map<string, ModelCacheEntry>();
@@ -348,7 +353,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		this._onDidConsumeUsage.dispose();
 	}
 
-	getProviderGroupDiagnostics(): readonly ProviderGroupDiagnostic[] {
+	getProviderGroupDiagnostics(categoriesOnly = false): readonly ProviderGroupDiagnostic[] {
 		return [...this._providerGroups.values()]
 			.sort((a, b) => a.name.localeCompare(b.name))
 			.map((group) => {
@@ -358,7 +363,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 					name: group.name,
 					modelCount: cache?.infos.length ?? 0,
 					cacheAgeMs: cache ? Date.now() - cache.fetchedAt : undefined,
-					lastError: failure?.error.message,
+					lastError: categoriesOnly ? failure?.category : failure?.error.message,
 					retryAt: failure && Number.isFinite(failure.retryAt) ? failure.retryAt : undefined,
 				};
 			});
@@ -563,7 +568,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		const routeCounts = countModelRouteOverrides(
 			vscode.workspace.getConfiguration("infiniai").get<unknown>("modelRoutes", [])
 		);
-		const groups = this.getProviderGroupDiagnostics();
+		const groups = this.getProviderGroupDiagnostics(true);
 		const caches = this.uniqueProviderGroupCaches();
 		const discoveryStats = this.sumDiscoveryStats(caches);
 		const cacheAges = caches.map((cache) => Date.now() - cache.fetchedAt);
@@ -572,14 +577,17 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			.find((failure) => failure !== undefined);
 		return {
 			vscodeVersion: vscode.version,
+			latestReplay: this.replayStatus.latest,
+			lastHistoryReplay: this.replayStatus.lastHistory,
+			stale: caches.some((entry) => this.staleModelInformation(entry)),
 			providerGroupCount: groups.length,
 			modelCount: groups.reduce((sum, group) => sum + group.modelCount, 0),
 			discoveryStats,
 			routeConfigCount: routeCounts.routeConfigCount,
 			exactModelRouteOverrideCount: routeCounts.exactModelRouteOverrideCount,
 			cacheAgeMs: cacheAges.length > 0 ? Math.max(...cacheAges) : undefined,
-			modelDiscoveryUrl: discoveryUrl,
-			lastError: firstFailure?.error.message,
+			modelDiscoveryUrl: safeEndpointLabel(discoveryUrl),
+			lastError: firstFailure?.category,
 			groups,
 		};
 	}
@@ -1091,7 +1099,12 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				carrier: replayCarrier,
 			},
 		});
+		const snapshot = (messages: unknown, body?: unknown) =>
+			this.replayStatus.record(
+				replaySnapshot(policy, replayPreflight, replayDecision, !!conversationId, messages, body)
+			);
 		if (replayDecision.failLocalReason) {
+			snapshot(replayPreflight.messages);
 			logWarn(this.output, sanitizeForLog(replayDecision.failLocalReason, 600));
 			throw new Error(replayDecision.failLocalReason);
 		}
@@ -1119,6 +1132,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			forceDisableThinking: effectiveForceDisableThinking,
 			allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
 		});
+		let finish: ReturnType<ReplayDiagnostics["record"]> | undefined;
 		const pendingThinkingTurn =
 			replayDecision.allowThinkingRoundTrip || captureDisabledThinkingObservation
 				? thinkingReplayStore.beginTurn({
@@ -1213,6 +1227,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			);
 			let response: Response;
 			try {
+				finish = snapshot(requestBody.messages, requestBody);
 				response = await this.postJsonWithRetry(
 					this.requestUrl(route, model.id),
 					this.requestHeaders(route, apiKey),
@@ -1234,6 +1249,10 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				throw new Error("No response body from InfiniAI API");
 			}
 			await openaiApi.processStreamingResponse(response.body, progress, token);
+			finish(token.isCancellationRequested ? "cancelled" : openaiApi.responseComplete ? "completed" : "incomplete");
+		} catch (error) {
+			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
+			throw error;
 		} finally {
 			// Also release a pending turn if request preparation, transport or body validation failed.
 			if (pendingThinkingTurn) thinkingReplayStore.abort(pendingThinkingTurn.turnId);
@@ -1318,11 +1337,17 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				carrier: replayCarrier,
 			},
 		});
+		const snapshot = (messages: unknown, body?: unknown) =>
+			this.replayStatus.record(
+				replaySnapshot(policy, replayPreflight, replayDecision, !!conversationId, messages, body)
+			);
 		if (replayDecision.failLocalReason) {
+			snapshot(replayPreflight.messages);
 			logWarn(this.output, sanitizeForLog(replayDecision.failLocalReason, 600));
 			throw new Error(replayDecision.failLocalReason);
 		}
 		const requestMessages = replayDecision.allowThinkingRoundTrip ? replayPreflight.messages : anthropicMessages;
+		let finish: ReturnType<ReplayDiagnostics["record"]> | undefined;
 		const pendingThinkingTurn = replayDecision.allowThinkingRoundTrip
 			? thinkingReplayStore.beginTurn({
 					modelId: model.id,
@@ -1411,6 +1436,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 					`assistantReasoning=${thinkingSummary.assistantReasoningCount} ` +
 					`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
 			);
+			finish = snapshot(requestBody.messages, requestBody);
 			const response = await this.postJsonWithRetry(
 				this.requestUrl(route, model.id),
 				this.requestHeaders(route, apiKey),
@@ -1421,6 +1447,10 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				throw new Error("No response body from Anthropic API");
 			}
 			await anthropicApi.processStreamingResponse(response.body, progress, token);
+			finish(token.isCancellationRequested ? "cancelled" : anthropicApi.responseComplete ? "completed" : "incomplete");
+		} catch (error) {
+			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
+			throw error;
 		} finally {
 			// Also release a pending turn if request preparation, transport or body validation failed.
 			if (pendingThinkingTurn) thinkingReplayStore.abort(pendingThinkingTurn.turnId);
