@@ -215,7 +215,7 @@ describe("AnthropicApi thinking replay streaming capture", () => {
 
 		await api.processStreamingResponse(
 			streamFromChunks([
-				'data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-opus-4-7","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":25,"output_tokens":1,"cache_read_input_tokens":7}}}\n\n',
+				'data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"model":"claude-opus-4-7","stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":25,"output_tokens":1,"cache_read_input_tokens":7,"cache_creation_input_tokens":3}}}\n\n',
 				'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
 				'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
 				'data: {"type":"content_block_stop","index":0}\n\n',
@@ -227,9 +227,10 @@ describe("AnthropicApi thinking replay streaming capture", () => {
 		);
 
 		assert.deepEqual(api.lastUsage, {
-			inputTokens: 25,
+			inputTokens: 35,
 			outputTokens: 15,
 			cachedTokens: 7,
+			cacheWriteTokens: 3,
 		});
 	});
 

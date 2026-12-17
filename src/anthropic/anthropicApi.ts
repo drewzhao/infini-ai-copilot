@@ -1,4 +1,5 @@
 import { testedProtocol } from "../verifiedReplay";
+import { messagesUsage } from "../usageMetrics";
 import * as vscode from "vscode";
 import {
 	CancellationToken,
@@ -418,6 +419,8 @@ export class AnthropicApi extends CommonApi {
 		}
 
 		if (chunk.type === "content_block_start" && chunk.content_block) {
+			const block = chunk.content_block;
+			if (block.thinking || block.text || block.type === "tool_use" || block.data) this.firstToken();
 			// Start of a content block
 			if (chunk.content_block.type === "thinking") {
 				// Start thinking block
@@ -439,6 +442,7 @@ export class AnthropicApi extends CommonApi {
 				this._hasEmittedAssistantText = true;
 			}
 		} else if (chunk.type === "content_block_delta" && chunk.delta) {
+			if (chunk.delta.text || chunk.delta.thinking || chunk.delta.partial_json) this.firstToken();
 			if (chunk.delta.type === "text_delta" && chunk.delta.text) {
 				// Emit text content
 				progress.report(new vscode.LanguageModelTextPart(chunk.delta.text));
@@ -556,17 +560,14 @@ export class AnthropicApi extends CommonApi {
 		}
 	}
 
+	private rawUsage: AnthropicUsage = {};
+
 	private mergeUsage(usage: AnthropicUsage | undefined): void {
 		if (!usage) {
 			return;
 		}
-		const prev = this.lastUsage;
-		const cachedTokens = usage.cache_read_input_tokens ?? prev?.cachedTokens;
-		this.lastUsage = {
-			inputTokens: usage.input_tokens ?? prev?.inputTokens ?? 0,
-			outputTokens: usage.output_tokens ?? prev?.outputTokens ?? 0,
-			...(cachedTokens !== undefined ? { cachedTokens } : {}),
-		};
+		this.rawUsage = { ...this.rawUsage, ...usage };
+		this.lastUsage = messagesUsage(this.rawUsage);
 	}
 
 	private async completeReplayTurn(): Promise<void> {

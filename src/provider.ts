@@ -315,6 +315,8 @@ export interface ChatUsageEvent {
 	readonly inputTokens: number;
 	readonly outputTokens: number;
 	readonly cachedTokens?: number;
+	readonly cacheWriteTokens?: number;
+	readonly ttftMs?: number;
 	readonly timestamp: number;
 }
 
@@ -1228,6 +1230,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			let response: Response;
 			try {
 				finish = snapshot(requestBody.messages, requestBody);
+				openaiApi.startTiming();
 				response = await this.postJsonWithRetry(
 					this.requestUrl(route, model.id),
 					this.requestHeaders(route, apiKey),
@@ -1437,6 +1440,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 					`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
 			);
 			finish = snapshot(requestBody.messages, requestBody);
+			anthropicApi.startTiming();
 			const response = await this.postJsonWithRetry(
 				this.requestUrl(route, model.id),
 				this.requestHeaders(route, apiKey),
@@ -1503,7 +1507,9 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	private fireUsage(
 		model: LanguageModelChatInformation,
 		route: ModelRoute,
-		usage: { inputTokens: number; outputTokens: number; cachedTokens?: number } | undefined
+		usage:
+			| { inputTokens: number; outputTokens: number; cachedTokens?: number; cacheWriteTokens?: number; ttftMs?: number }
+			| undefined
 	): void {
 		if (!usage) {
 			return;
@@ -1514,6 +1520,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			inputTokens: usage.inputTokens,
 			outputTokens: usage.outputTokens,
 			cachedTokens: usage.cachedTokens,
+			cacheWriteTokens: usage.cacheWriteTokens,
+			ttftMs: usage.ttftMs,
 			timestamp: Date.now(),
 		});
 	}

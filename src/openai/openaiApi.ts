@@ -1,4 +1,5 @@
 import { testedProtocol } from "../verifiedReplay";
+import { chatUsage } from "../usageMetrics";
 import * as vscode from "vscode";
 import {
 	CancellationToken,
@@ -400,6 +401,18 @@ export class OpenaiApi extends CommonApi {
 					if (parsed.error) throw new Error("Received a provider error event");
 					const finish = parsed.choices?.[0]?.finish_reason;
 					if (typeof finish === "string" && finish) finishReason = finish;
+					const first = parsed.choices?.[0];
+					const delta = first?.delta;
+					if (
+						delta?.content ||
+						delta?.reasoning_content ||
+						delta?.thinking ||
+						delta?.reasoning_details?.length ||
+						delta?.tool_calls?.length ||
+						first?.reasoning_content ||
+						first?.thinking
+					)
+						this.firstToken();
 					this.captureUsage(parsed);
 					this.captureResponseModel(parsed);
 					await this.processDelta(parsed, progress);
@@ -436,17 +449,7 @@ export class OpenaiApi extends CommonApi {
 		if (!usage) {
 			return;
 		}
-		const input = Number(usage.prompt_tokens ?? 0);
-		const output = Number(usage.completion_tokens ?? 0);
-		const details = usage.prompt_tokens_details as Record<string, unknown> | undefined;
-		const cached = details?.cached_tokens !== undefined ? Number(details.cached_tokens) : undefined;
-		if (Number.isFinite(input) || Number.isFinite(output)) {
-			this.lastUsage = {
-				inputTokens: Number.isFinite(input) ? input : 0,
-				outputTokens: Number.isFinite(output) ? output : 0,
-				cachedTokens: cached !== undefined && Number.isFinite(cached) ? cached : undefined,
-			};
-		}
+		this.lastUsage = chatUsage(usage) ?? this.lastUsage;
 	}
 
 	/**

@@ -14,19 +14,39 @@ import { InfiniAIModelInfo } from "./types";
 import { tryParseJSONObject } from "./utils";
 import { getThinkingPartCtor } from "./proposedApi";
 
-export interface ApiUsage {
-	readonly inputTokens: number;
-	readonly outputTokens: number;
-	readonly cachedTokens?: number;
-}
+import type { TokenUsage } from "./usageMetrics";
+
+export type ApiUsage = TokenUsage;
 
 export abstract class CommonApi {
 	/** Last usage reported by the model on this request, if any. */
-	public lastUsage?: ApiUsage;
+	private usage?: ApiUsage;
 	/** Transport outcome is independent of history coverage and cache availability. */
 	protected completed = false;
 	public get responseComplete() {
 		return this.completed;
+	}
+	private startedAt?: number;
+	private ttftMs?: number;
+
+	public startTiming(): void {
+		this.startedAt = performance.now();
+		this.ttftMs = undefined;
+	}
+
+	protected firstToken(): void {
+		if (this.startedAt !== undefined && this.ttftMs === undefined) {
+			this.ttftMs = Math.round(performance.now() - this.startedAt);
+		}
+	}
+
+	// Messages may report usage before the first token is streamed.
+	public get lastUsage(): ApiUsage | undefined {
+		return this.usage && this.ttftMs !== undefined ? { ...this.usage, ttftMs: this.ttftMs } : this.usage;
+	}
+
+	protected set lastUsage(value: ApiUsage | undefined) {
+		this.usage = value;
 	}
 
 	/**
