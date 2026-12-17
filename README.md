@@ -148,12 +148,14 @@ Common settings:
   live/catalog value remains authoritative unless this user setting overrides it. The Claude family default controls
   picker eligibility; it does not certify that every upstream InfiniAI Claude route is currently reachable.
 - `infiniai.disableToolCallingModels`: Force-disable tool calling and Agent eligibility. This list wins over `infiniai.toolCallingModels`. Models with no live, catalog, or user confirmation default to no tool calling instead of being advertised optimistically.
-- `infiniai.disableThinkingForModels`: Safety list. Thinking mode is disabled by default for matching model IDs to avoid known `reasoning_content` HTTP 400 errors. The built-in defaults include known Xiaomi MiMo V2 model IDs and the DeepSeek V4 family: `mimo-v2-pro`, `mimo-v2.5-pro`, `mimo-v2.5`, `mimo-v2-omni`, `mimo-v2-flash`, `deepseek-v4*`. See [Thinking mode](#thinking-mode) below.
-- `infiniai.enableThinkingRoundTripForModels`: Round-trip replay list. Kimi and DeepSeek V4 defaults use exact verified IDs—Kimi uses `kimi-k2-thinking`, `kimi-k2.5`, `kimi-k2.6`, `kimi-k2.7-code`, `kimi-k2.7-code-highspeed`, and `kimi-k3`; DeepSeek V4 uses `deepseek-v4-pro` and `deepseek-v4-flash`. Other defaults are `mimo-v2*`, exact `deepseek-r1`, exact `deepseek-v3.2-thinking`, `glm-5*`, `glm-4.7*`, and `minimax*`; user patterns extend the list but a model still needs a known replay profile. Known adapters preserve the provider-native shape: OpenAI `reasoning_content` for MiMo V2, DeepSeek V4, DeepSeek R1, GLM, Kimi, and Qwen profiles; OpenAI `reasoning_details` for MiniMax split mode; and Anthropic `thinking` blocks for Anthropic Messages routes that safely support them. Profiles that allow missing replay payloads (Kimi K2.6, K2.7
-  Code, and K3; GLM-5.2; GLM-5.3 and GLM-5.3-flash; deepseek-v4.1-flash) continue without `reasoning_content` and log
-  a warning when cached replay data is missing or expired, instead of failing the request locally. Other
-  replay-required profiles still fail locally when replay data is missing, conflicting, or unavailable. Supports `*` wildcards.
-- `infiniai.thinkingReplayStore`: Replay storage backend for profile-enabled or opted-in thinking replay. Defaults to `"localPlaintext"` for restart continuity; set `"memory"` to avoid writing replay data to disk and accept no restart continuity. The local plaintext backend persists as an append-only `thinking-replay-v2.jsonl` file (a legacy v1 JSON cache is migrated once), retains entries for 7 days, and caps the store at 2000 entries or 16 MB.
+- `infiniai.disableThinkingForModels` disables thinking for the models you list if they support this control.
+  An explicit pattern takes priority over the built-in replay settings. See [Thinking mode](#thinking-mode).
+- `infiniai.enableThinkingRoundTripForModels` enables reasoning replay for models with a supported protocol and
+  replay profile. Both settings accept case-insensitive `*` patterns. The default replay list includes
+  `kimi-k2-thinking`, `kimi-k2.5`, `kimi-k2.6`, `kimi-k2.7-code`, `kimi-k2.7-code-highspeed`, `kimi-k3`,
+  `kimi-k3.1-pro`, `deepseek-v4-pro`, `deepseek-v4-flash`, `deepseek-v4.1-flash-1214`, `deepseek-r1`,
+  `deepseek-v3.2-thinking`, `mimo-v2*`, `glm-5*`, `glm-4.7*`, and `minimax*`.
+- `infiniai.thinkingReplayStore` controls local reasoning history. The default `"localEncrypted"` encrypts each record in `thinking-replay-v3.jsonl` with AES-256-GCM using a key derived from a secret in VS Code SecretStorage. If key storage is unavailable, the extension uses memory only. The cache retains up to 2,000 entries or 16 MB for up to seven days. On upgrade, the extension removes old unencrypted caches in the active storage directory. Previous `"localPlaintext"` settings use encrypted storage.
 - `infiniai.retry`: Retry policy for retryable network and HTTP failures.
 - `infiniai.delay`: Fixed delay between requests, in milliseconds.
 
@@ -176,19 +178,21 @@ The extension exposes stable-safe model configuration through VS Code:
   Persisted values above a model's current advertised maximum are ignored rather than sent upstream.
 - **Prompt budget** is advertised separately from the provider's absolute max completion window. Long-context models keep a practical 16K output reserve for interactive chat, so Copilot Chat does not compact early just because a provider allows very large completions. The advertised and default-request output ceiling is additionally capped at a practical 32768 tokens even when a provider publishes an output limit equal to the whole context window; explicit per-model configuration can still select the provider's full output ceiling.
 - **Reasoning effort** appears in **Manage Models** and, for the selected model, in VS Code's inline **Thinking
-  Effort** control. It is offered only for profiles with a confirmed effort parameter. Kimi K3 offers `Low`, `High`,
-  and `Max` through top-level `reasoning_effort`, with `Max` as its automatic replay-safe default.
-  GLM-5.3 and GLM-5.3-flash likewise offer `Low`, `High`, and `Max` with a `Max` default;
-  deepseek-v4.1-flash, deepseek-v4-flash-0731, and deepseek-v4-pro-0813 offer `Low`, `High`, and `Max` with a
-  `High` default. OpenAI-compatible deepseek-v4-pro/v4-flash and GLM-5.2 offer only `High` and `Max`;
-  Anthropic-routed DeepSeek V3.2 profiles keep
-  `Low`, `Medium`, and `High`, mapping selected values to `output_config.effort`.
-- **Thinking mode** appears in **Manage Models** only and only for profiles with a confirmed current-turn thinking
-  control. Kimi K2.5 and K2.6 expose `Enabled`/`Disabled` through `thinking.type`; K2.7 Code and K3 expose no toggle
-  because thinking is mandatory. GLM-5.3 and GLM-5.3-flash are likewise forced-thinking and expose no toggle, while
-  deepseek-v4.1-flash defaults to thinking on and stays toggleable. Qwen maps to `enable_thinking`, OpenAI-compatible GLM/MiMo/DeepSeek V4 maps to
+  Effort** control. With Chat Completions, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214` offer `Low`, `Medium`,
+  `High`, and `Max`. Leave **Automatic** selected to let the service choose the effort. The extension omits
+  `reasoning_effort` for these two models in that case.
+  With the same protocol, `kimi-k3`, GLM-5.3, and GLM-5.3-flash offer `Low`, `High`, and `Max` with a `Max` default.
+  For `deepseek-v4.1-flash`, `deepseek-v4-flash-0731`, and `deepseek-v4-pro-0813`, the choices are `Low`, `High`,
+  and `Max`, with `High` as the default when thinking is enabled.
+  `deepseek-v4-pro`, `deepseek-v4-flash`, and GLM-5.2 offer `High` and `Max`.
+  DeepSeek V3.2 over Messages maps `Low`, `Medium`, and `High` to `output_config.effort`.
+- **Thinking mode** appears in **Manage Models** when the extension supports a toggle for that model and protocol.
+  Over Chat Completions, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214` have thinking on by default.
+  Like Kimi K2.5, Kimi K2.6 and `deepseek-v4.1-flash`, they support `Enabled` and `Disabled` through `thinking.type`.
+  Kimi K2.7 Code, `kimi-k3`, GLM-5.3, and GLM-5.3-flash have no toggle on this route.
+  Qwen maps to `enable_thinking`, OpenAI-compatible GLM/MiMo/DeepSeek V4 controls map to
   `thinking.type`, and Anthropic DeepSeek V3.2 maps to the Anthropic `thinking` object. Confirmed Claude Opus
-  4.6/4.7 and Sonnet 4.6 profiles map `Enabled` to adaptive thinking; `claude-sonnet-4-5-20250929` maps `Enabled` to
+  4.6/4.7 and Sonnet 4.6 profiles map `Enabled` to adaptive thinking. `claude-sonnet-4-5-20250929` maps `Enabled` to
   budgeted extended thinking.
 
 The stored value named `unset` is displayed as **Automatic**. Automatic does not always mean “send nothing”: a
@@ -224,22 +228,17 @@ not rewrite wildcard patterns because doing so could affect other models; edit w
 pattern controls the selected ID. Configuration changes rebuild cached metadata and notify VS Code without refetching
 the model catalog.
 
-In VS Code 1.130, the Agents-window BYOK bridge carries the model identity, context, vision, and request path, but not
-the per-model configuration schema. Consequently, InfiniAI controls do not render inside the Agents-window model
-picker. Values saved earlier through the normal **Manage Models** UI are still merged into requests for the original
-model. Configure the model there first when an Agents session needs non-automatic reasoning, thinking, or output
-settings.
-
-The same bridge uses `vendor/model` as its external selection key, so two InfiniAI provider groups that expose the same
-model ID are not reliably distinguishable in the Agents window. Use a single InfiniAI group for that model in Agent
-experiences; the standard VS Code model picker still preserves each provider group's credential binding.
+Use **Manage Models** to configure thinking mode, reasoning effort and output limits before opening an Agents session.
+VS Code 1.130 omits these controls in the Agents window and identifies models by `vendor/model`. On that version,
+keep only one InfiniAI group per model ID. The newer bridge in VS Code 1.151 can preserve the group name when
+available and forward the model's supported reasoning effort levels. It does not forward the full settings schema.
 
 ## Routing And Protocol Switching
 
 Routing precedence:
 
 1. User `infiniai.modelRoutes` pattern match.
-2. Provider-owned route preferences such as Kimi K2.x/K3 and DeepSeek V4 OpenAI-compatible defaults.
+2. Provider-owned route preferences such as the Chat Completions defaults for Kimi K2.x, `kimi-k3`, `kimi-k3.1-pro`, and DeepSeek V4.
 3. Explicit InfiniAI model metadata.
 4. Provider-owned catalog metadata.
 5. Conservative OpenAI-compatible fallback.
@@ -264,57 +263,53 @@ The Models tree tooltip shows the effective transport, route source (`user`, `me
 
 ## Thinking mode
 
-Some InfiniAI thinking models return provider-private reasoning in addition to the regular assistant text. Several
-provider APIs require that prior reasoning be echoed back in the same provider-native shape on subsequent turns.
-Some require it after tool calls; Kimi K2.7 Code and K3 require complete historical assistant messages in ordinary
-multi-turn conversations too. If required reasoning is missing, the upstream may return:
+The model can return reasoning alongside an answer or a tool call. The extension saves this information separately
+from the visible chat. When you continue the conversation, it matches each reply to the saved reasoning and sends it
+back in the format the model expects. This works with the stable VS Code API.
+
+| Model | Protocol | What the extension can replay |
+| --- | --- | --- |
+| `kimi-k3`, `kimi-k3.1-pro`, `deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` for ordinary replies and tool calls |
+| `glm-5.3`, `glm-5.4` | Anthropic Messages | Ordered `thinking` blocks and their signatures, when present, for ordinary replies and tool calls |
+
+With the default GenStudio endpoints, the two GLM models above use Anthropic Messages unless you or the catalog specify a different route. To change an existing override, use **InfiniAI: Switch Model Protocol**.
+Start a new conversation when changing protocols. An existing Chat Completions history cannot supply the
+signed blocks for Messages.
+
+The extension matches tool calls by ID and ordinary replies by their text and preceding messages. It skips
+ambiguous matches. If the model accepts incomplete history, the conversation can continue. Some models require
+reasoning alongside tool calls and may return an error like this when it is missing.
 
 ```
 HTTP 400 — reasoning_content is required when the previous assistant message contains tool calls
 ```
 
-The stable VS Code language-model API (`vscode.LanguageModelChatMessage`) has no public part type for thinking/reasoning content. The source keeps an optional runtime detector for `LanguageModelThinkingPart`, but the Marketplace build no longer declares `enabledApiProposals`; replay correctness is handled by the extension-owned replay store on both VS Code Stable and Insiders.
+If a required tool record is missing, the extension can also stop the request locally. Start a new conversation
+to rebuild the history. The extension cannot restore reasoning that was never saved.
 
-Replay is family-specific, not one flat `reasoning_content` switch:
+### Keeping the defaults
 
-- OpenAI-compatible MiMo V2, DeepSeek V4, DeepSeek R1, GLM, Kimi, and Qwen profiles replay `assistant.reasoning_content`.
-- GLM preservation adds `thinking.clear_thinking: false`; Kimi K2.6 preservation adds exactly `thinking: { "type": "enabled", "keep": "all" }`; Qwen preservation adds `preserve_thinking: true`.
-- Kimi K2.5 supports a thinking toggle but no `thinking.keep`. K2.7 Code always thinks and preserves history, normally omits `thinking`, and does not accept `reasoning_effort`. K3 always thinks, never accepts K2.x `thinking`, and uses top-level `reasoning_effort` with `low`, `high`, or `max`.
-- For K2.6 keep-all, K2.7 Code, and K3, ordinary assistant turns are correlated through deterministic transcript fingerprints. Ambiguous fingerprints fail locally instead of replaying the wrong hidden reasoning. Tool-call turns continue to use provider call IDs.
-- MiniMax split profiles always send `reasoning_split: true`, capture streamed `reasoning_details`, and replay `assistant.reasoning_details` when round-trip replay is enabled.
-- Anthropic Messages routes capture and replay `thinking` blocks, including signatures when present, before the prior `tool_use` block. Provider profiles can still disable this path when probes show thinking plus tools is unsafe.
+The built-in safety list covers `mimo-v2-pro`, `mimo-v2.5-pro`, `mimo-v2.5`, `mimo-v2-omni`, `mimo-v2-flash`, and
+`deepseek-v4*`. The extension disables thinking on these routes when the model lacks a supported replay configuration.
+For example, the default replay settings allow thinking for `deepseek-v4.1-flash-1214` over Chat Completions.
+DeepSeek V4 models still default to thinking off over Anthropic Messages.
 
-To avoid the 400 error out of the box, the extension still force-disables thinking mode for the known unsafe-by-default model IDs/families by injecting the profile-supported disable control into the request body. For the built-in MiMo V2 and DeepSeek V4 safety defaults, that is:
-
-```jsonc
-{
-	"thinking": { "type": "disabled" },
-}
-```
-
-Built-in safety defaults: `mimo-v2-pro`, `mimo-v2.5-pro`, `mimo-v2.5`, `mimo-v2-omni`, `mimo-v2-flash` (known Xiaomi MiMo V2 model IDs), and `deepseek-v4*` (any DeepSeek V4 variant). Anthropic-routed DeepSeek V4 is additionally safe-off by profile because live probes showed `thinking: enabled` plus tools can produce invalid Anthropic tool streams.
-
-**Trade-off**: chain-of-thought quality on these specific models. Tool-calling and regular replies still work normally; other models (Kimi K2 Thinking, DeepSeek R1, DeepSeek V3.x, Qwen, GLM, etc.) are not affected and keep their thinking mode.
-
-Configure the guard with these settings:
-
-- Add a pattern to `infiniai.disableThinkingForModels` (e.g. `"my-thinker-*"`) to extend the safety list. User patterns are additive; they do not remove the built-in safety defaults. Regular users should usually leave this setting unchanged.
-- `infiniai.enableThinkingRoundTripForModels` is pre-populated for verified replay-capable profiles. Kimi entries use the exact IDs listed in [Configuration](#configuration), including K3 and excluding unverified `-test` variants. The base `"deepseek-v3.2"` stays out of the default because it defaults to no thinking. Replay-required profiles continue only when preflight proves the required provider-native reasoning shape is available.
-- Keep `infiniai.thinkingReplayStore` at the default `"localPlaintext"` if you want replay-sensitive conversations to survive VS Code reload or restart while cache entries remain valid. Choose `"memory"` only if you do not want replay data written to disk and can tolerate losing restart continuity.
+- Leave `infiniai.disableThinkingForModels` unchanged unless you need to disable thinking for a specific model.
+  Adding `deepseek-v4*` yourself also disables thinking for `deepseek-v4.1-flash-1214`.
+- The default replay list in [Configuration](#configuration) covers the models in the table. Adding a new pattern
+  only enables replay if the extension already supports that model and protocol.
+- Keep `infiniai.thinkingReplayStore` set to `"localEncrypted"` to restore matching reasoning after a reload. Use the same workspace, API key, endpoint, model, protocol, and conversation. Requests without a usable conversation identifier cannot restore reasoning from disk. Switching to `"memory"` deletes the local replay file and keeps future reasoning in memory until reload. Run `@infiniai /doctor` to check the active mode.
 - Run `InfiniAI: Clear Thinking Replay Cache` to remove the active replay cache.
 
-Replay behavior is transport-aware:
+### Replay fields by protocol
 
-- OpenAI-compatible routes capture streamed `reasoning_content` and inject it into the prior assistant message before
-  replay-sensitive follow-up requests. Whole-history Kimi profiles also fingerprint ordinary assistant turns so their
-  reasoning can be restored when VS Code supplies only stable text/tool parts.
-- MiniMax OpenAI-compatible routes capture streamed `reasoning_details` and inject it into the prior assistant message as
-  `reasoning_details`.
-- Anthropic Messages routes capture streamed `thinking` blocks, including optional signatures when present, and inject a
-  matching `thinking` block before the prior assistant `tool_use` block.
-
-This means Claude-compatible InfiniAI models such as `mimo-v2.5-pro` can be switched between OpenAI Chat Completions and
-Anthropic Messages without losing the replay guard, as long as the required replay cache entry still exists.
+- Chat Completions uses `assistant.reasoning_content` for supported MiMo, DeepSeek, GLM, Kimi, and Qwen models.
+  Some profiles also send a preservation setting, such as `thinking.clear_thinking: false` for GLM,
+  `thinking.keep: "all"` for Kimi K2.6, or `preserve_thinking: true` for Qwen. The Kimi K3 and K3.1 Pro profiles
+  omit `thinking.keep`.
+- MiniMax split profiles use `reasoning_split: true` and replay `assistant.reasoning_details`.
+- Anthropic Messages uses the original thinking blocks and any matching signatures. The extension restores
+  ordinary replies on the two GLM models in the table. Other supported Messages profiles use tool call IDs.
 
 ## Common procedures
 
@@ -362,7 +357,7 @@ behavior.
 
 ### Clear preserved thinking
 
-Run **InfiniAI: Clear Thinking Replay Cache** to immediately clear the active memory or local-plaintext replay store.
+Run **InfiniAI: Clear Thinking Replay Cache** to clear the active replay cache from memory and disk.
 This cannot be undone. Start a new chat afterward: a follow-up in an existing replay-required conversation may fail
 locally (profiles that forbid unsafe requests) or continue without replayed reasoning and log a warning (profiles
 that allow missing replay payloads), depending on the model's replay profile.
@@ -415,8 +410,7 @@ The provider uses stable VS Code contribution points plus a small, audited stabl
 - Runtime request options `configuration` / `modelConfiguration` carry selected model controls back to the provider.
 
 These fields are centralized in `src/grayLanguageModelMetadata.ts` and covered by `npm run validate:stable-gray`.
-The same guard checks the VS Code 1.130 source bridge used by the Agents window; it currently documents and verifies
-the schema-transfer limitation described above. Revalidate this surface on every VS Code Stable update.
+The guard also checks model identity and reasoning effort support in the Agents window bridge when a local VS Code source checkout is available. Revalidate this surface on every VS Code Stable update.
 
 This extension intentionally avoids hard proposal-gated surfaces:
 

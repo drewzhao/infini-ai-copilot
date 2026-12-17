@@ -120,17 +120,12 @@ npm run build
   通配符可直接编辑此设置。Claude 系列默认值只控制选择器资格，不保证每条 InfiniAI 上游路由当前可用。
 - `infiniai.disableToolCallingModels`: 为匹配的模型 ID 强制禁用工具调用和 Agent 可用性，优先级高于
   `infiniai.toolCallingModels`。没有 API、扩展或用户确认的未知模型默认不会被标记为 Agent 可用。
-- `infiniai.disableThinkingForModels`: 安全列表。匹配的模型 ID 默认关闭思考模式，以避免已知的 `reasoning_content` HTTP 400 错误。内置默认值包含已知 Xiaomi MiMo V2 模型 ID 与 DeepSeek V4 系列：`mimo-v2-pro`、`mimo-v2.5-pro`、`mimo-v2.5`、`mimo-v2-omni`、`mimo-v2-flash`、`deepseek-v4*`。详见下方[为思考模型避免 HTTP 400](#为思考模型避免-http-400)。
-- `infiniai.enableThinkingRoundTripForModels`: round-trip 回放列表。Kimi 默认值使用精确的
-  `kimi-k2-thinking`、`kimi-k2.5`、`kimi-k2.6`、`kimi-k2.7-code`、`kimi-k2.7-code-highspeed` 和
-  `kimi-k3`；DeepSeek V4 使用精确的 `deepseek-v4-pro` 和 `deepseek-v4-flash`。其他默认值包括
-  `mimo-v2*`、精确 `deepseek-r1`、精确 `deepseek-v3.2-thinking`、`glm-5*`、`glm-4.7*` 和
-  `minimax*`。用户模式会扩展列表，但模型仍需具有已知回放 profile。已知适配器分别保留 OpenAI
-  `reasoning_content`、MiniMax `reasoning_details` 或 Anthropic `thinking` block。允许缺失回放数据的
-  profile（Kimi K2.6、K2.7 Code、K3，GLM-5.2，GLM-5.3/5.3-flash，deepseek-v4.1-flash）在缓存回放数据
-  缺失或过期时改为不带 `reasoning_content` 继续请求并记录告警日志，不再在本地失败；其他强制回放
-  profile 在数据缺失、冲突或不可用时仍会在本地失败。支持 `*` 通配符。
-- `infiniai.thinkingReplayStore`: profile 自动启用或显式启用后的思考回放存储后端。默认 `"localPlaintext"`，以支持重启后继续对话；设为 `"memory"` 则不把回放数据写入磁盘，但不支持重启后继续对话。本地明文后端以追加式 `thinking-replay-v2.jsonl` 文件持久化（旧版 v1 JSON 缓存会自动迁移一次），条目保留 7 天，总量上限为 2000 条或 16 MB。
+- `infiniai.disableThinkingForModels` 用于关闭指定模型的思考模式。模型需支持关闭思考。手动添加的规则优先于内置的回传设置，详见[为思考模型避免 HTTP 400](#为思考模型避免-http-400)。
+- `infiniai.enableThinkingRoundTripForModels` 用于指定需要回传历史推理的模型。扩展需支持该模型和协议的回传方式。以上两项设置都支持通配符 `*`，不区分大小写。默认回传列表包括
+  `kimi-k2-thinking`、`kimi-k2.5`、`kimi-k2.6`、`kimi-k2.7-code`、`kimi-k2.7-code-highspeed`、`kimi-k3`、
+  `kimi-k3.1-pro`、`deepseek-v4-pro`、`deepseek-v4-flash`、`deepseek-v4.1-flash-1214`、`deepseek-r1`、
+  `deepseek-v3.2-thinking`、`mimo-v2*`、`glm-5*`、`glm-4.7*` 和 `minimax*`。
+- `infiniai.thinkingReplayStore` 控制推理历史的保存方式。默认值为 `"localEncrypted"`。扩展使用 VS Code SecretStorage 中的密钥派生加密密钥，按条目使用 AES-256-GCM 加密后写入 `thinking-replay-v3.jsonl`。密钥存储不可用时，扩展仅在内存中保存推理历史。缓存最多保留 7 天，上限为 2,000 条或 16 MB。升级后，扩展会删除当前存储目录中旧版未加密的缓存。原来选择了 `"localPlaintext"` 的用户会改用加密存储。
 - `infiniai.retry`: 可重试网络错误和 HTTP 错误的重试策略。
 - `infiniai.delay`: 请求之间的固定延迟，单位毫秒。
 
@@ -144,15 +139,13 @@ npm run build
   实际输出预留，避免仅因提供方允许超大补全而导致 Copilot Chat 过早压缩。公告的以及默认请求的输出上限
   还会进一步封顶在实际值 32768 token，即使提供方发布的输出上限等于整个上下文窗口；显式的逐模型配置
   仍可选择提供方的完整输出上限。
-- **Reasoning effort** 只出现在确认支持 effort 参数的 profile 上。Kimi K3 提供 `Low`、`High` 和
-  `Max`，默认 `Max`；GLM-5.3 和 GLM-5.3-flash 同样提供 `Low`、`High`、`Max`（默认 `Max`）；
-  deepseek-v4.1-flash、deepseek-v4-flash-0731 和 deepseek-v4-pro-0813 提供 `Low`、`High`、`Max`
-  （默认 `High`）。OpenAI 兼容的 deepseek-v4-pro/v4-flash 与 GLM-5.2 只提供 `High` 和 `Max`；
-  Anthropic DeepSeek V3.2 保留 `Low`、`Medium` 和 `High`。
-- **Thinking mode** 只出现在确认支持当前轮 thinking 控制的 profile 上。Kimi K2.5/K2.6 提供
-  `Enabled`/`Disabled`；K2.7 Code 与 K3 因强制思考而不提供开关。GLM-5.3 和 GLM-5.3-flash 同样强制思考、
-  不提供开关；deepseek-v4.1-flash 默认开启思考且仍可切换。确认的 Claude Opus 4.6/4.7 和
-  Sonnet 4.6 使用 adaptive thinking；`claude-sonnet-4-5-20250929` 使用 budgeted extended thinking。
+- **Reasoning effort** 用于设置推理强度。通过 Chat Completions 使用 `kimi-k3.1-pro` 或 `deepseek-v4.1-flash-1214` 时，可选择 `Low`、`Medium`、`High` 或 `Max`。保留 **Automatic** 时，扩展会省略 `reasoning_effort`，由服务端决定推理强度。
+  使用同一协议时，`kimi-k3`、GLM-5.3 和 GLM-5.3-flash 提供 `Low`、`High` 和 `Max`，默认值为 `Max`。
+  `deepseek-v4.1-flash`、`deepseek-v4-flash-0731` 和 `deepseek-v4-pro-0813` 提供 `Low`、`High` 和 `Max`，开启思考后默认使用 `High`。
+  `deepseek-v4-pro`、`deepseek-v4-flash` 与 GLM-5.2 提供 `High` 和 `Max`。
+  通过 Messages 使用 DeepSeek V3.2 时，可选择 `Low`、`Medium` 或 `High`。
+- **Thinking mode** 用于开启或关闭思考模式。通过 Chat Completions 使用 `kimi-k3.1-pro` 或 `deepseek-v4.1-flash-1214` 时，默认开启思考。这两款模型和 Kimi K2.5、K2.6、`deepseek-v4.1-flash` 一样，可以在 **Manage Models** 中选择 `Enabled` 或 `Disabled`。使用同一协议时，Kimi K2.7 Code、`kimi-k3`、GLM-5.3 和 GLM-5.3-flash 不提供此开关。Claude Opus 4.6、4.7 和
+  Sonnet 4.6 使用 adaptive thinking。`claude-sonnet-4-5-20250929` 使用 budgeted extended thinking。
 
 VS Code 在模型发现返回配置 schema 后渲染这些控制项。修改后的值从下一次请求开始生效，不会追溯到
 已经发送的请求。Agents 窗口当前不会渲染该 schema；需要非自动值时，请先在普通 **Manage Models**
@@ -179,16 +172,14 @@ ID。未知模型保持不可用。
 unknown。覆盖对所有 InfiniAI 分组中的同一模型 ID 生效。命令不会静默改写通配符；如果通配符阻止所选
 结果，它会引导用户打开设置。能力更改只在本地重建缓存元数据，不会重新请求模型目录。
 
-VS Code 1.130 Agents-window BYOK bridge 不传递逐模型配置 schema，因此 Agents 选择器中不会显示
-InfiniAI 的 thinking、effort 或输出上限控件。它还使用 `vendor/model` 作为选择键，无法可靠区分两个
-InfiniAI 分组中的相同模型 ID；Agent 场景应只保留其中一个分组。
+打开 Agents 窗口前，可以在 **Manage Models** 中设置思考模式、推理强度和输出上限。VS Code 1.130 的 Agents 窗口不显示这些选项，还会用 `vendor/model` 标识模型。使用该版本时，请避免在多个 InfiniAI 分组中添加同一模型。VS Code 1.151 可以在模型标识中保留已有的分组名，也能传递模型支持的推理强度选项。其他模型设置仍请在 **Manage Models** 中配置。
 
 ## 路由与协议切换
 
 路由优先级：
 
 1. 用户配置的 `infiniai.modelRoutes` 模式匹配。
-2. 提供方维护的路由偏好，例如 Kimi K2 默认使用 OpenAI 兼容路由。
+2. 扩展为模型指定的默认协议。例如，Kimi K2 系列、`kimi-k3`、`kimi-k3.1-pro` 和 DeepSeek V4 系列默认使用 Chat Completions。
 3. InfiniAI 模型元数据中的显式信息。
 4. 提供方维护的模型目录元数据。
 5. 保守回退到 OpenAI 兼容路由。
@@ -213,59 +204,44 @@ InfiniAI 分组中的相同模型 ID；Agent 场景应只保留其中一个分�
 
 ## 为思考模型避免 HTTP 400
 
-当你使用思考模型进行工具调用对话时，先使用默认安全策略。只有在需要保留思考质量，并且能接受回放失败时本地中断的情况下，才把受保护或高级模型加入 `infiniai.enableThinkingRoundTripForModels`。
+模型在回答问题或请求调用工具时，可能会同时返回推理内容。扩展会单独保存这些内容。继续对话时，扩展会找出每条回复对应的推理内容，按模型要求的格式一并发回。使用 VS Code 稳定版即可。
 
-一些模型会在常规回复之外返回提供方私有的推理内容。只要对话中出现工具调用，后续轮次就必须按同一个提供方原生形态回传上一轮推理内容。如果缺失，上游可能返回：
+| 模型 | API 协议 | 普通回复和工具调用可回传的内容 |
+| --- | --- | --- |
+| `kimi-k3`、`kimi-k3.1-pro`、`deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` 中的推理正文 |
+| `glm-5.3`、`glm-5.4` | Anthropic Messages | 按原顺序排列的 `thinking` 内容块，以及模型返回的签名 |
+
+使用默认 GenStudio 地址时，上表中的两款 GLM 模型默认使用 Anthropic Messages。您或模型目录指定的协议优先。要更改已有的协议设置，请运行 **InfiniAI: Switch Model Protocol**。切换协议后，请新建会话。原来通过 Chat Completions 保存的推理正文无法用来还原 Messages 所需的签名。
+
+扩展会根据调用 ID 查找工具调用对应的推理内容，根据回复文字和此前的对话查找普通回复对应的推理内容。无法确认对应关系时，扩展会跳过这条记录。允许缺少历史推理的模型可以继续对话。部分模型要求在提交工具结果时带回此前的推理内容，缺少时可能会报以下错误。
 
 ```
 HTTP 400 — reasoning_content is required when the previous assistant message contains tool calls
 ```
 
-VS Code 稳定版语言模型 API (`vscode.LanguageModelChatMessage`) 没有公开的思考/推理内容 part 类型。扩展因此不能只依赖 VS Code 聊天历史来恢复推理上下文。Marketplace 构建不声明 `enabledApiProposals`；稳定版和 Insiders 上的回放正确性都由扩展自有 replay store 负责。
-
-回放是按模型族处理的，不是一个扁平的 `reasoning_content` 开关：
-
-- OpenAI 兼容的 MiMo V2、DeepSeek V4、DeepSeek R1、GLM、Kimi、Qwen profile 会回放 `assistant.reasoning_content`。
-- GLM 保持思考状态时会写入 `thinking.clear_thinking: false`，Kimi 会写入 `thinking.keep: true`，Qwen 会写入 `preserve_thinking: true`。GLM 5/4.7 在 VS Code compaction 之后采用 best-effort 回放：有缓存就回放 `reasoning_content`，如果 compact 生成的工具调用本身没有推理内容，也允许继续发送，因为 GLM 接受这种形态。
-- MiniMax split profile 会始终发送 `reasoning_split: true`，捕获流式 `reasoning_details`，并在启用 round-trip replay 后回放 `assistant.reasoning_details`。
-- Anthropic Messages 路由会捕获并回放 `thinking` block；如果上游返回 signature，也会一起保存和回放，并插入到上一条 assistant `tool_use` block 之前。若探针显示 thinking 与工具调用组合不安全，具体 profile 仍会禁用这一路径。
+如果缺少模型要求的工具调用推理记录，扩展也可能在发送请求前提示无法继续。请新建会话，重新积累推理历史。未保存的推理内容无法恢复。
 
 ### 保持默认安全策略
 
-默认情况下，扩展仍会对已知默认不安全的模型 ID/系列强制关闭思考模式，以避免开箱即遇到上述 400 错误。请求体会写入该 profile 支持的禁用参数。对于内置 MiMo V2 与 DeepSeek V4 安全默认值，请求体是：
+内置安全列表包括 `mimo-v2-pro`、`mimo-v2.5-pro`、`mimo-v2.5`、`mimo-v2-omni`、`mimo-v2-flash` 和 `deepseek-v4*`。如果模型在当前协议下没有可用的推理回传配置，扩展会关闭思考。
 
-```jsonc
-{
-  "thinking": { "type": "disabled" }
-}
-```
+例如，按默认设置使用 `deepseek-v4.1-flash-1214` 时，Chat Completions 支持回传历史推理，思考模式默认开启。通过 Anthropic Messages 接入 DeepSeek V4 系列模型时，思考模式仍然默认关闭。
 
-内置安全默认名单包括：`mimo-v2-pro`、`mimo-v2.5-pro`、`mimo-v2.5`、`mimo-v2-omni`、`mimo-v2-flash`（已知 Xiaomi MiMo V2 模型 ID），以及 `deepseek-v4*`（任意 DeepSeek V4 变体）。Anthropic 路由的 DeepSeek V4 还会按 profile 保持 safe-off，因为实测 `thinking: enabled` 加工具调用可能返回无效的 Anthropic 工具流。
-
-这会牺牲这些特定模型的思考质量，但工具调用与普通回复仍正常工作。其他模型（Kimi K2 Thinking、DeepSeek R1、DeepSeek V3.x、Qwen、GLM 等）不受影响，思考模式照常可用。
-
-普通用户通常不需要改动 `infiniai.disableThinkingForModels`。只有当另一个模型出现相同的 `reasoning_content` 400 问题时，才向该设置添加模式，例如 `"my-thinker-*"`。用户模式是追加项，不会移除内置安全默认值。
+通常无需修改 `infiniai.disableThinkingForModels`。如果手动添加 `deepseek-v4*`，扩展也会关闭 `deepseek-v4.1-flash-1214` 的思考模式。
 
 ### 为指定模型尝试思考回放
 
-`infiniai.enableThinkingRoundTripForModels` 已经为已验证的回放族预置：`"mimo-v2*"`、`"deepseek-v4*"`、`"deepseek-r1"`、`"deepseek-v3.2-thinking"`、`"glm-5*"`、`"glm-4.7*"`、`"kimi-k2*"` 和 `"minimax*"`。基础 `"deepseek-v3.2"` 默认不加入，因为它默认不思考；Kimi K2 与 DeepSeek V4 的默认回放只应用在 OpenAI 兼容路由，Anthropic 路由的 DeepSeek V4 会保持 safe-off。只有当另一个模型族已经有经过验证的回放适配器时，才向该设置添加模式：
+上表中的模型已列入[默认回传列表](#配置)。手动将其他模型添加到 `infiniai.enableThinkingRoundTripForModels` 前，请确认扩展已支持该模型在所选协议下的推理回传。
 
-- 如果回放预检确认所需提供方原生推理形态可用，扩展会保持思考开启并发送请求。
-- 强制要求回放的 profile 如果回放数据缺失、过期、冲突或不可用，扩展会在本地失败，不会发送可能触发上游 HTTP 400 的请求。允许缺失回放数据的 profile（见配置一节）则改为不带 `reasoning_content` 继续请求并记录告警。GLM 5/4.7 对 compact 后无推理内容的工具调用使用 best-effort 策略，仍会在有缓存时回放推理内容。
-
-如果希望已启用的思考工具调用对话在 VS Code 重载或重启后仍能继续，保持 `infiniai.thinkingReplayStore` 默认值 `"localPlaintext"`。只有在不希望回放数据写入磁盘，并且可以接受重启后不能继续这类对话时，才选择 `"memory"`。
+要在重载后恢复推理历史，请保留 `infiniai.thinkingReplayStore` 的默认值 `"localEncrypted"`，并在同一工作区使用相同的 API Key、服务地址、模型和协议继续原会话。无法识别会话的请求不能从磁盘恢复推理历史。切换到 `"memory"` 后，扩展会删除本地缓存，后续推理历史仅保存在内存中，重载后将丢失。运行 `@infiniai /doctor` 可查看当前使用的存储方式。
 
 运行 `InfiniAI: Clear Thinking Replay Cache` 可清除当前回放缓存。清除后，已有工具调用对话可能无法继续使用思考回放；新对话可以重新建立回放数据。
 
-回放逻辑会按实际传输协议处理：
+### 各协议使用的推理字段
 
-- OpenAI 兼容路由会捕获流式返回的 `reasoning_content`，并在后续敏感请求前注入到上一条 assistant 消息中。
-- MiniMax OpenAI 兼容路由会捕获流式返回的 `reasoning_details`，并在后续敏感请求前作为 `reasoning_details` 注入到上一条 assistant 消息中。
-- Anthropic Messages 路由会捕获流式返回的 `thinking` block，包括存在时的 signature，并在上一条 assistant
-  `tool_use` block 前注入匹配的 `thinking` block。
-
-因此，对于 `mimo-v2.5-pro` 这类 Claude 兼容 InfiniAI 模型，只要所需回放缓存仍存在，在 OpenAI Chat
-Completions 与 Anthropic Messages 之间切换也不会失去回放保护。
+- 通过 Chat Completions 接入支持回传的 MiMo、DeepSeek、GLM、Kimi 和 Qwen 模型时，扩展会回传 `assistant.reasoning_content`。部分模型还需要单独设置保留推理历史的参数，例如 GLM 的 `thinking.clear_thinking: false`、Kimi K2.6 的 `thinking.keep: "all"` 和 Qwen 的 `preserve_thinking: true`。使用 `kimi-k3` 和 `kimi-k3.1-pro` 时，扩展会省略 `thinking.keep`。
+- 使用 MiniMax 的分离推理模式时，扩展会发送 `reasoning_split: true`，并回传 `assistant.reasoning_details`。
+- 通过 Anthropic Messages 接入时，扩展会回传原有的推理内容块和对应的签名。上表中的两款 GLM 模型还支持回传普通回复的推理内容。其他支持回传的 Messages 模型按工具调用 ID 恢复推理内容。
 
 ## 命令参考
 
