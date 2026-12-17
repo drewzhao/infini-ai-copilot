@@ -57,6 +57,22 @@ describe("model configuration schema", () => {
 		assert.deepEqual(schema.properties.thinkingMode.enum, ["unset", "disabled", "enabled"]);
 	});
 
+	it("offers optional effort choices for K3.1 Pro and Flash 1214 without forcing an effort", () => {
+		for (const id of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
+			const schema = buildInfiniAIModelConfigurationSchema(modelInfo({ id }), 8192);
+			assert.deepEqual(schema.properties.thinkingMode.enum, ["unset", "disabled", "enabled"]);
+			assert.deepEqual(schema.properties.reasoningEffort.enum, ["unset", "low", "medium", "high", "max"]);
+			assert.equal(schema.properties.reasoningEffort.default, "unset");
+			const body: Record<string, unknown> = { model: id };
+			applyOpenAIModelConfiguration(body, { thinkingMode: "enabled" }, undefined, { useDefaultReasoningEffort: true });
+			assert.deepEqual({ ...body }, { model: id, thinking: { type: "enabled" } });
+			applyOpenAIModelConfiguration(body, { thinkingMode: "enabled", reasoningEffort: "high" });
+			assert.equal(body.reasoning_effort, "high");
+			applyOpenAIModelConfiguration(body, { thinkingMode: "disabled", reasoningEffort: "high" });
+			assert.deepEqual(body, { model: id, thinking: { type: "disabled" } });
+		}
+	});
+
 	it("uses DeepSeek V4 OpenAI-specific reasoning effort choices", () => {
 		const schema = buildInfiniAIModelConfigurationSchema(
 			modelInfo({

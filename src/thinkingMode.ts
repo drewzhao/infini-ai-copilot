@@ -21,6 +21,7 @@ export const DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS: readonly string[] = [
 	"mimo-v2*",
 	"deepseek-v4-pro",
 	"deepseek-v4-flash",
+	"deepseek-v4.1-flash-1214",
 	"deepseek-r1",
 	"deepseek-v3.2-thinking",
 	"glm-5*",
@@ -31,6 +32,7 @@ export const DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS: readonly string[] = [
 	"kimi-k2.7-code",
 	"kimi-k2.7-code-highspeed",
 	"kimi-k3",
+	"kimi-k3.1-pro",
 	"minimax*",
 ];
 

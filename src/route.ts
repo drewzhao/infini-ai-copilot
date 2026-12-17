@@ -179,7 +179,13 @@ function getCatalogPreferredTransport(model: InfiniAIModelInfo): ModelTransport 
 		const messages = defaultBaseUrl("anthropic").replace(/\/+$/, "");
 		if (chat === messages + "/v1") return "anthropic";
 	}
-	if (family === "kimi-k2" || family === "kimi-k3" || id.includes("kimi-k2") || id === "kimi-k3") {
+	if (
+		family === "kimi-k2" ||
+		family === "kimi-k3" ||
+		id.includes("kimi-k2") ||
+		id === "kimi-k3" ||
+		id === "kimi-k3.1-pro"
+	) {
 		return "openai";
 	}
 	if (family === "mimo" || family.startsWith("mimo-v2") || id.startsWith("mimo-v2")) {

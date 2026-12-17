@@ -336,6 +336,29 @@ function openAIProfile(modelId: string): ReasoningDialectProfile {
 		});
 	}
 
+	// Both exact Chat Completions endpoints accept explicit on/off, string required
+	// tool choice, and history with gaps. Keep effort server-selected by default.
+	if (modelId === "kimi-k3.1-pro" || modelId === "deepseek-v4.1-flash-1214") {
+		return profile({
+			id: `${modelId}-openai`,
+			transport: "openai",
+			family: modelId === "kimi-k3.1-pro" ? "kimi" : "deepseek",
+			defaultThinking: "on",
+			currentTurnControl: { kind: "thinking-type" },
+			replayCarrier: "reasoning_content",
+			preservationControl: { kind: "none" },
+			canDisableThinking: true,
+			canEnableThinking: true,
+			replayRisk: "reasoning-content-required-for-all-assistant-messages",
+			replayScope: "all-assistant-messages",
+			replayRequiredByDefault: true,
+			allowsMissingReplayPayload: true,
+			requiredToolChoiceControl: "required-string",
+			reasoningEffortControl: "openai-reasoning-effort",
+			reasoningEffortLevels: ["low", "medium", "high", "max"],
+		});
+	}
+
 	if (modelId === "kimi-k3") {
 		return profile({
 			id: "kimi-k3-forced-preserved",

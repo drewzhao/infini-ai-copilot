@@ -111,6 +111,17 @@ describe("model routing", () => {
 		assert.equal(result.source, "catalog");
 	});
 
+	it("uses Chat Completions for K3.1 Pro and Flash 1214 unless the user chose another protocol", () => {
+		const route = loadRoute({});
+		for (const id of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
+			const model = { id, object: "model", created: 1, owned_by: "infini", apiMode: "anthropic" } as const;
+			assert.equal(route.resolveModelRoute(model, []).endpointKind, "chat.completions");
+			const override = route.resolveModelRoute(model, [{ pattern: id, transport: "anthropic" }]);
+			assert.equal(override.transport, "anthropic");
+			assert.equal(override.source, "user");
+		}
+	});
+
 	it("prefers OpenAI-compatible routing for MiMo defaults even when catalog metadata says Anthropic", () => {
 		const route = loadRoute({
 			"infiniai.baseUrl": "https://openai.example/v1",

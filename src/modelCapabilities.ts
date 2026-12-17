@@ -73,6 +73,8 @@ export const VERIFIED_TOOL_CALLING_MODEL_PATTERNS = [
 	"kimi-k3",
 	"glm-5.3",
 	"glm-5.4",
+	"kimi-k3.1-pro",
+	"deepseek-v4.1-flash-1214",
 	"deepseek-v4-pro",
 	"deepseek-v4-flash",
 	"mimo-v2-pro",

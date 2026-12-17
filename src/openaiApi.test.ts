@@ -244,6 +244,37 @@ describe("OpenaiApi.prepareRequestBody thinking-mode guard", () => {
 		}
 	});
 
+	it("keeps the selected effort for verified replay and honors explicit pattern disables", () => {
+		for (const model of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
+			const prepare = (disableThinkingForModels: string[], replaySafe: boolean) => {
+				const { openai, withVscode } = loadOpenaiApi({ disableThinkingForModels });
+				return withVscode(() =>
+					new openai.OpenaiApi().prepareRequestBody(
+						{ model },
+						undefined,
+						{
+							modelConfiguration: { thinkingMode: "enabled", reasoningEffort: "high" },
+							toolMode: 1,
+							tools: [{ name: "read", inputSchema: { type: "object", properties: {} } }],
+						} as any,
+						replaySafe
+					)
+				);
+			};
+			const enabled = prepare([], true);
+			assert.deepEqual(enabled.thinking, { type: "enabled" }, model);
+			assert.equal(enabled.reasoning_effort, "high", model);
+			assert.equal(enabled.tool_choice, "required", model);
+			const disabled = prepare([model], true);
+			assert.deepEqual(disabled.thinking, { type: "disabled" }, model);
+			assert.equal(disabled.reasoning_effort, undefined, model);
+			if (model.startsWith("deepseek")) {
+				assert.deepEqual(prepare([], false).thinking, { type: "disabled" });
+				assert.deepEqual(prepare(["deepseek-v4*"], true).thinking, { type: "disabled" });
+			}
+		}
+	});
+
 	it("rejects required tool mode locally for Kimi K2.6 and K2.7", () => {
 		const { openai, withVscode } = loadOpenaiApi();
 

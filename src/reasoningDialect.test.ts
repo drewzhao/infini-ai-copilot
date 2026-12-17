@@ -125,6 +125,44 @@ describe("reasoning dialect profiles", () => {
 		}
 	});
 
+	it("keeps adjacent model versions and alternate transports on their previous replay policies", () => {
+		const profile = (modelId: string) => resolveReasoningDialectProfile({ modelId, transport: "openai" });
+		assert.equal(profile("deepseek-v4.1-flash-1017").defaultRequestThinkingMode, "disabled");
+		assert.equal(profile("kimi-k2.7-code").replayScope, "all-assistant-messages");
+		assert.equal(profile("minimax-m4").replayCarrier, "reasoning_details");
+		for (const modelId of ["glm-5.3", "glm-5.4"]) {
+			assert.equal(profile(modelId).replayScope, "tool-call-assistant-messages");
+			assert.equal(profile(modelId).replayCarrier, "reasoning_content");
+		}
+		assert.equal(
+			resolveReasoningDialectProfile({ modelId: "deepseek-v4.1-flash-1214", transport: "anthropic" })
+				.defaultRequestThinkingMode,
+			"disabled"
+		);
+	});
+
+	it("uses exact toggleable profiles for Kimi K3.1 Pro and DeepSeek Flash 1214", () => {
+		for (const modelId of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
+			const profile = resolveReasoningDialectProfile({ modelId, transport: "openai" });
+			assert.equal(profile.id, `${modelId}-openai`);
+			assert.equal(profile.defaultThinking, "on");
+			assert.equal(profile.canEnableThinking, true);
+			assert.equal(profile.canDisableThinking, true);
+			assert.equal(profile.replayCarrier, "reasoning_content");
+			assert.equal(profile.replayScope, "all-assistant-messages");
+			assert.equal(profile.allowsMissingReplayPayload, true);
+			assert.equal(profile.replayRequiredByDefault, true);
+			assert.equal(profile.requiredToolChoiceControl, "required-string");
+			assert.equal(profile.defaultReasoningEffort, undefined);
+			assert.equal(profile.preservationControl.kind, "none");
+		}
+		assert.equal(resolveReasoningDialectProfile({ modelId: "kimi-k3.1-pro-test", transport: "openai" }).id, "unknown");
+		assert.equal(
+			resolveReasoningDialectProfile({ modelId: "deepseek-v4.1-flash-1214-test", transport: "openai" }).id,
+			"deepseek-v4-openai-safe-off"
+		);
+	});
+
 	it("keeps unverified DeepSeek V4 OpenAI variants safe-off", () => {
 		const profile = resolveReasoningDialectProfile({
 			modelId: "deepseek-v4-experimental",
