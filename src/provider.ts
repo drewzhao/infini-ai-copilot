@@ -219,7 +219,7 @@ function resolveProviderMaxOutputTokens(
 
 /**
  * Compact per-message structural summary for diagnosing upstream request
- * rejections: role, content length, reasoning length, tool-call ids, and
+ * rejections: role, content length, reasoning length, tool-call count, and
  * tool_call_id linkage. Never includes message text.
  */
 function summarizeOpenAIRequestShapeForLog(messages: readonly OpenAIChatMessage[]): string {
@@ -232,11 +232,8 @@ function summarizeOpenAIRequestShapeForLog(messages: readonly OpenAIChatMessage[
 						? JSON.stringify(message.content).length
 						: -1;
 			const reasoning = typeof message.reasoning_content === "string" ? `+rc${message.reasoning_content.length}` : "";
-			const toolCalls =
-				message.tool_calls && message.tool_calls.length > 0
-					? `+tc[${message.tool_calls.map((toolCall) => toolCall.id || "<empty>").join(",")}]`
-					: "";
-			const toolCallId = message.tool_call_id !== undefined ? `@${message.tool_call_id || "<empty>"}` : "";
+			const toolCalls = message.tool_calls && message.tool_calls.length > 0 ? `+tc${message.tool_calls.length}` : "";
+			const toolCallId = message.tool_call_id !== undefined ? "@result" : "";
 			return `${message.role}:${contentChars}${reasoning}${toolCalls}${toolCallId}`;
 		})
 		.join(" ");
@@ -1070,7 +1067,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 						transport: reasoningProfile.transport,
 						carrier: replayCarrier,
 						replayScopeKey,
-						...(captureAssistantMessages || !conversationId ? openAIReplayPrefix(openaiMessages) : {}),
+						...openAIReplayPrefix(openaiMessages),
 						captureAssistantMessages,
 						allowsMissingReplayPayload:
 							reasoningProfile.allowsMissingReplayPayload || captureDisabledThinkingObservation,
@@ -1282,7 +1279,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 					profileId: reasoningProfile.id,
 					transport: reasoningProfile.transport,
 					replayScopeKey,
-					...(captureAssistantMessages || !conversationId ? anthropicReplayPrefix(anthropicMessages) : {}),
+					...anthropicReplayPrefix(anthropicMessages),
 					captureAssistantMessages,
 					carrier: replayCarrier,
 				})

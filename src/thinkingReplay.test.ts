@@ -783,7 +783,7 @@ describe("decideThinkingReplayRequest", () => {
 		assert.equal(decision.failLocalReason?.includes("model=glm-5.1"), true);
 		assert.equal(decision.failLocalReason?.includes("transport=openai"), true);
 		assert.equal(decision.failLocalReason?.includes("carrier=reasoning_content"), true);
-		assert.equal(decision.failLocalReason?.includes("missingToolCallIds=call_missing"), true);
+		assert.equal(decision.failLocalReason?.includes("missingToolCalls=1"), true);
 	});
 
 	it("fails locally for uncached ordinary history when missing assistant replay is not tolerated", async () => {
@@ -914,7 +914,7 @@ describe("decideThinkingReplayRequest", () => {
 		assert.equal(decision.failLocalReason?.includes("model=deepseek-r1"), true);
 		assert.equal(decision.failLocalReason?.includes("profile=deepseek-r1-forced-reasoning"), true);
 		assert.equal(decision.failLocalReason?.includes("carrier=reasoning_content"), true);
-		assert.equal(decision.failLocalReason?.includes("missingToolCallIds=call_missing"), true);
+		assert.equal(decision.failLocalReason?.includes("missingToolCalls=1"), true);
 	});
 
 	it("formats replay-miss diagnostics without dumping unlimited tool call ids", () => {
@@ -941,7 +941,8 @@ describe("decideThinkingReplayRequest", () => {
 
 		assert.match(error, /model=glm-5\.1/);
 		assert.match(error, /profile=glm-5-default-thinking/);
-		assert.match(error, /missingToolCallIds=call_1,call_2,call_3,call_4,call_5,\+1 more/);
+		assert.match(error, /missingToolCalls=6/);
+		assert.doesNotMatch(error, /call_1/);
 	});
 
 	it("allows automatic round-trip capture for replay-required new chats", async () => {

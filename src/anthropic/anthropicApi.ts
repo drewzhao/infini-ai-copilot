@@ -371,6 +371,7 @@ export class AnthropicApi extends CommonApi {
 			}
 			// EOF alone (including a cancelled reader) does not prove the signed response is complete.
 			if (messageStopped && !token.isCancellationRequested && this.openReplayBlocks.size === 0) {
+				this.completed = true;
 				await this.completeReplayTurn();
 			}
 		} finally {
@@ -424,12 +425,7 @@ export class AnthropicApi extends CommonApi {
 				}
 			} else if (chunk.content_block.type === "tool_use") {
 				// Start tool call block
-				// SSEProcessor-like: if first tool call appears after text, emit a whitespace
-				// to ensure any UI buffers/linkifiers are flushed without adding visible noise.
-				if (!this._emittedBeginToolCallsHint && this._hasEmittedAssistantText) {
-					progress.report(new vscode.LanguageModelTextPart(" "));
-					this._emittedBeginToolCallsHint = true;
-				}
+				// Preserve exactly the visible text recorded for this tool turn.
 				const idx = (chunk.index as number) ?? 0;
 				this._toolCallBuffers.set(idx, {
 					id: chunk.content_block.id,
@@ -460,13 +456,15 @@ export class AnthropicApi extends CommonApi {
 					);
 				}
 				buf.args += chunk.delta.partial_json;
-				this._toolCallBuffers.set(idx, buf);
-				// Try to emit if we have valid JSON
-				await this.tryEmitBufferedToolCall(idx, progress);
+				// Wait for this block to close. Valid JSON can be followed by
+				// whitespace in another delta or by a truncated stream.
 			}
 		} else if (chunk.type === "content_block_stop" || chunk.type === "message_stop") {
-			// End of message - ensure thinking is ended and flush all tool calls
-			await this.flushToolCallBuffers(progress, false);
+			await this.flushToolCallBuffers(
+				progress,
+				true,
+				chunk.type === "content_block_stop" ? (chunk.index ?? 0) : undefined
+			);
 			this.reportEndThinking();
 		}
 	}

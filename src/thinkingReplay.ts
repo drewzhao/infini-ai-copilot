@@ -3,6 +3,7 @@ import {
 	normalizeToolArguments,
 	openAIReplayPrefix,
 	type ReplayPrefix,
+	toolAssistantTextKey,
 	toolReplayId,
 } from "./replayFingerprint";
 import type { OpenAIChatMessage, ProviderReasoningDetail } from "./openai/openaiTypes";
@@ -19,6 +20,8 @@ export interface ThinkingReplayPreflight<TMessage = OpenAIChatMessage> {
 	readonly hasAssistantMessagesRequiringReplay: boolean;
 	readonly replayedCount: number;
 	readonly observedWithoutReplayPayloadCount: number;
+	/** Unlike the payload count, parallel calls belong to a single assistant turn. */
+	readonly emptyTurnIndexes?: readonly number[];
 	readonly missingCallIds: readonly string[];
 	readonly conflictingCallIds: readonly string[];
 	readonly missingAssistantMessageIndexes: readonly number[];
@@ -70,10 +73,10 @@ export function buildThinkingReplayMissError(
 		details.push(`carrier=${context.carrier}`);
 	}
 	if (preflight.missingCallIds.length > 0) {
-		details.push(`missingToolCallIds=${formatShortList(preflight.missingCallIds)}`);
+		details.push(`missingToolCalls=${preflight.missingCallIds.length}`);
 	}
 	if (preflight.conflictingCallIds.length > 0) {
-		details.push(`conflictingToolCallIds=${formatShortList(preflight.conflictingCallIds)}`);
+		details.push(`conflictingToolCalls=${preflight.conflictingCallIds.length}`);
 	}
 	if (preflight.missingAssistantMessageIndexes.length > 0) {
 		details.push(
@@ -123,6 +126,19 @@ function replayPayloadKey(entry: ThinkingReplayEntry, carrier: StoredReplayCarri
 	return entry.reasoningContent;
 }
 
+/** A parallel reply is indivisible. Do not move its reasoning to a subset,
+ * duplicate, or a mixture of calls from two regenerated replies. */
+function sameToolGroup(entry: ThinkingReplayEntry, keys: readonly (string | undefined)[], textKey: string): boolean {
+	const expected = entry.callIds ?? (entry.callId ? [entry.callId] : []);
+	return (
+		entry.toolAssistantTextKey === textKey &&
+		(entry.originalToolGroupSize ?? expected.length) === expected.length &&
+		expected.length === keys.length &&
+		new Set(keys).size === keys.length &&
+		keys.every((key, index) => !!key && expected[index] === key)
+	);
+}
+
 function messageHasReplayCarrier(message: OpenAIChatMessage, carrier: ReplayCarrier): boolean {
 	if (carrier === "reasoning_details") {
 		return Array.isArray(message.reasoning_details) && message.reasoning_details.length > 0;
@@ -149,6 +165,7 @@ export function applyThinkingReplay(input: {
 	let hasAssistantMessagesRequiringReplay = false;
 	let replayedCount = 0;
 	let observedWithoutReplayPayloadCount = 0;
+	const emptyTurnIndexes: number[] = [];
 	const carrier = resolveReplayCarrier(input.profile);
 	const replayAllAssistantMessages =
 		input.allowAssistantLookup !== false && input.profile?.replayScope === "all-assistant-messages";
@@ -178,20 +195,28 @@ export function applyThinkingReplay(input: {
 
 		if (hasToolCalls && message.tool_calls) {
 			const replayByCallId: Array<{ callId: string; entry: ThinkingReplayEntry; payloadKey: string }> = [];
-			for (const toolCall of message.tool_calls) {
+			const prefix = prefixes.get(messageIndex);
+			const textKey = toolAssistantTextKey(
+				typeof message.content === "string"
+					? message.content
+					: (message.content ?? []).map((part) => part.text ?? "").join("")
+			);
+			const keys = message.tool_calls.map((call) =>
+				toolReplayId(
+					input.replayScopeKey,
+					prefix?.historyKey,
+					call.id,
+					call.function.name,
+					normalizeToolArguments(call.function.arguments),
+					prefix?.toolHistoryKey
+				)
+			);
+			for (const [index, toolCall] of message.tool_calls.entries()) {
 				if (!toolCall.id) {
 					missingCallIds.push("<missing>");
 					continue;
 				}
-				const replayId = needsToolHistory(input.replayScopeKey)
-					? toolReplayId(
-							input.replayScopeKey,
-							prefixes.get(messageIndex)?.historyKey,
-							toolCall.id,
-							toolCall.function.name,
-							normalizeToolArguments(toolCall.function.arguments)
-						)
-					: toolCall.id;
+				const replayId = keys[index];
 				const entry = replayId
 					? lookupReplayEntry({
 							modelId: input.modelId,
@@ -202,7 +227,10 @@ export function applyThinkingReplay(input: {
 							replayScopeKey: input.replayScopeKey,
 						})
 					: undefined;
-				if (entry?.conflictingReplayPayload) {
+				if (
+					entry?.conflictingReplayPayload ||
+					(entry && needsToolHistory(input.replayScopeKey) && !sameToolGroup(entry, keys, textKey))
+				) {
 					conflictingCallIds.push(toolCall.id);
 					continue;
 				}
@@ -234,6 +262,7 @@ export function applyThinkingReplay(input: {
 				return { ...message };
 			}
 			if (first.entry.observedWithoutReplayPayload) {
+				emptyTurnIndexes.push(messageIndex);
 				return { ...message };
 			}
 
@@ -268,6 +297,7 @@ export function applyThinkingReplay(input: {
 			return { ...message };
 		}
 		if (entry.observedWithoutReplayPayload) {
+			emptyTurnIndexes.push(messageIndex);
 			observedWithoutReplayPayloadCount++;
 			return { ...message };
 		}
@@ -297,6 +327,7 @@ export function applyThinkingReplay(input: {
 		hasAssistantToolCalls,
 		hasAssistantMessagesRequiringReplay,
 		replayedCount,
+		emptyTurnIndexes,
 		observedWithoutReplayPayloadCount,
 		missingCallIds,
 		conflictingCallIds,
@@ -356,6 +387,7 @@ export function applyAnthropicThinkingReplay(input: {
 	let hasAssistantToolCalls = false;
 	let replayedCount = 0;
 	let observedWithoutReplayPayloadCount = 0;
+	const emptyTurnIndexes: number[] = [];
 	const prefixes = new Map<number, ReplayPrefix>();
 	const replayOrdinary =
 		input.allowAssistantLookup !== false && input.profile?.replayScope === "all-assistant-messages";
@@ -400,6 +432,7 @@ export function applyAnthropicThinkingReplay(input: {
 			} else if (entry.conflictingReplayPayload) {
 				conflictingAssistantMessageIndexes.push(messageIndex);
 			} else if (entry.observedWithoutReplayPayload) {
+				emptyTurnIndexes.push(messageIndex);
 				observedWithoutReplayPayloadCount++;
 			} else {
 				const restored = restoreAnthropicBlocks(content, anthropicReplayBlocks(entry, 0) ?? []);
@@ -414,25 +447,27 @@ export function applyAnthropicThinkingReplay(input: {
 
 		const firstToolIndex = content.findIndex(isAnthropicToolUseBlock);
 		const payloads: (readonly StoredAnthropicThinkingBlock[] | undefined)[] = [];
-		for (const tool of toolUses) {
+		const prefix = prefixes.get(messageIndex);
+		const textKey = toolAssistantTextKey(content.map((block) => (block.type === "text" ? block.text : "")).join(""));
+		const keys = toolUses.map((tool) =>
+			toolReplayId(input.replayScopeKey, prefix?.historyKey, tool.id, tool.name, tool.input, prefix?.toolHistoryKey)
+		);
+		for (const [index, tool] of toolUses.entries()) {
 			if (!tool.id) {
 				missingCallIds.push("<missing>");
 				continue;
 			}
-			const replayId = toolReplayId(
-				input.replayScopeKey,
-				prefixes.get(messageIndex)?.historyKey,
-				tool.id,
-				tool.name,
-				tool.input
-			);
+			const replayId = keys[index];
 			const entry = !replayId
 				? undefined
 				: input.profile || input.replayScopeKey
 					? input.store.lookup({ ...lookupScope, callId: replayId })
 					: input.store.lookup(input.modelId, tool.id);
 			const blocks = entry && anthropicReplayBlocks(entry, firstToolIndex);
-			if (entry?.conflictingReplayPayload) {
+			if (
+				entry?.conflictingReplayPayload ||
+				(entry && needsToolHistory(input.replayScopeKey) && !sameToolGroup(entry, keys, textKey))
+			) {
 				conflictingCallIds.push(tool.id);
 			} else if (entry?.observedWithoutReplayPayload) {
 				observedWithoutReplayPayloadCount++;
@@ -452,6 +487,7 @@ export function applyAnthropicThinkingReplay(input: {
 			return clonedMessage;
 		}
 		if (!first) {
+			emptyTurnIndexes.push(messageIndex);
 			return clonedMessage;
 		}
 		const restored = restoreAnthropicBlocks(content, first);
@@ -470,6 +506,7 @@ export function applyAnthropicThinkingReplay(input: {
 		hasAssistantToolCalls,
 		hasAssistantMessagesRequiringReplay: hasAssistantToolCalls,
 		replayedCount,
+		emptyTurnIndexes,
 		observedWithoutReplayPayloadCount,
 		missingCallIds,
 		conflictingCallIds,

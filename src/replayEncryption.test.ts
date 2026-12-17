@@ -60,6 +60,13 @@ describe("Encrypted thinking replay storage", () => {
 		warnings.push(message);
 	};
 
+	async function assertOnlyInvalidationMarker(memory: boolean): Promise<void> {
+		assert.deepEqual(await readdir(root), ["thinking-replay-v3.epoch"]);
+		const epoch = JSON.parse(await readFile(join(root, "thinking-replay-v3.epoch"), "utf8"));
+		assert.match(epoch.all, /^[a-f0-9-]{36}$/);
+		assert.deepEqual(epoch, { all: epoch.all, memory, models: {} });
+	}
+
 	it("persists authenticated, independently randomized records and reloads with the same secret", async () => {
 		const secrets = fakeSecrets();
 		const storage = await openReplayStorage(root, "localEncrypted", secrets, warn);
@@ -85,7 +92,7 @@ describe("Encrypted thinking replay storage", () => {
 		await reopened.save([first]);
 		assert.deepEqual(await reopened.load(), [first]);
 		await reopened.clear();
-		assert.deepEqual(await readdir(root), []);
+		await assertOnlyInvalidationMarker(false);
 		assert.deepEqual(warnings, []);
 	});
 
@@ -180,7 +187,7 @@ describe("Encrypted thinking replay storage", () => {
 		);
 		assert.ok(memory instanceof MemoryThinkingReplayStorage);
 		await memory.append([entry("one")]);
-		assert.deepEqual(await readdir(root), []);
+		await assertOnlyInvalidationMarker(true);
 		assert.deepEqual(warnings, []);
 	});
 
@@ -205,7 +212,7 @@ describe("Encrypted thinking replay storage", () => {
 		await writeFile(file, "old ciphertext");
 		const fallback = await openReplayStorage(root, "localEncrypted", fakeSecrets("invalid"), warn);
 		await fallback.clear();
-		assert.deepEqual(await readdir(root), []);
+		await assertOnlyInvalidationMarker(false);
 	});
 
 	it("a failed disk write does not fail the turn or retry in plaintext", async () => {

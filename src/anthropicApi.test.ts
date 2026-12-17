@@ -63,6 +63,7 @@ function loadAnthropicApi() {
 		"./modelConfiguration",
 		"./proposedApi",
 		"./commonApi",
+		"./sse",
 		"./thinkingReplayStore",
 		"./anthropic/anthropicApi",
 	]) {
@@ -380,6 +381,50 @@ describe("AnthropicApi thinking replay streaming capture", () => {
 		assert.equal(store.stats().entryCount, 0);
 	});
 
+	it("keeps parallel tool fragments separate until block stop and preserves exact reply text", async () => {
+		const { anthropic } = loadAnthropicApi();
+		const api = new anthropic.AnthropicApi();
+		const received: unknown[] = [];
+		const events = [
+			{ type: "content_block_start", index: 0, content_block: { type: "text", text: "read" } },
+			{ type: "content_block_stop", index: 0 },
+			...[1, 2].map((index) => ({
+				type: "content_block_start",
+				index,
+				content_block: { type: "tool_use", name: "read_file", id: "id_" + index, input: {} },
+			})),
+			{ type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: '{"b":' } },
+			{ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: '{"a":1}' } },
+			{ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: " " } },
+			{ type: "content_block_stop", index: 1 },
+			{ type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "2}" } },
+			{ type: "content_block_stop", index: 2 },
+			{ type: "message_stop" },
+		];
+		await api.processStreamingResponse(
+			streamFromChunks(events.map((event) => "data: " + JSON.stringify(event) + "\n\n")),
+			{
+				report(part) {
+					received.push("input" in part ? part.input : "value" in part ? part.value : undefined);
+				},
+			},
+			token() as any
+		);
+		assert.deepEqual(received, ["read", { a: 1 }, { b: 2 }]);
+		assert.equal(api.responseComplete, true);
+	});
+	it("does not treat a disconnected stream as a complete reply", async () => {
+		const { anthropic } = loadAnthropicApi();
+		const api = new anthropic.AnthropicApi();
+		await api.processStreamingResponse(
+			streamFromChunks([
+				'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"partial"}}\n\n',
+			]),
+			{ report() {} },
+			token() as any
+		);
+		assert.equal(api.responseComplete, false);
+	});
 	it("fails clearly when input_json_delta arrives without a matching tool_use block", async () => {
 		const { anthropic } = loadAnthropicApi();
 		const api = new anthropic.AnthropicApi();
@@ -557,6 +602,40 @@ describe("Anthropic ordinary replies on stable VS Code", () => {
 		assert.deepEqual(sent[3].messages[1].content, [text]);
 		assert.deepEqual(sent[4].messages[1].content, [text]);
 		assert.equal((sent[1].messages[0].content[0] as { text: string }).text, "start\nstep");
+	});
+
+	it("binds a streamed tool-only signature to both initial and delta text even without a host session id", async () => {
+		const { api, store, modelId, profile, replayScopeKey } = await setup(undefined, "unidentified:" + "b".repeat(64));
+		const tool = { type: "tool_use" as const, id: "toolu_eLw1rqY4wB7FRiwk", name: "read", input: { file: "doc" } };
+		await api.processStreamingResponse(
+			stream([
+				...events.slice(0, 5),
+				{ type: "content_block_delta", index: 1, delta: { type: "text_delta", text: " part" } },
+				{ type: "content_block_stop", index: 1 },
+				{ type: "content_block_start", index: 2, content_block: tool },
+				{ type: "content_block_stop", index: 2 },
+				{ type: "message_stop" },
+			]),
+			{ report() {} },
+			token() as any
+		);
+		const replay = (...parts: string[]) =>
+			applyAnthropicThinkingReplay({
+				store,
+				modelId,
+				profile,
+				replayScopeKey,
+				allowAssistantLookup: false,
+				messages: [
+					...history,
+					{ role: "assistant", content: [...parts.map((text) => ({ type: "text" as const, text })), tool] },
+				],
+			});
+		assert.equal(replay("first", " part").replayedCount, 1);
+		assert.equal(replay("first part").replayedCount, 1);
+		assert.equal(replay("first").replayedCount, 0);
+		assert.equal(replay("other part").replayedCount, 0);
+		assert.equal(replay().replayedCount, 0);
 	});
 
 	it("checks the tool name, arguments and history before restoring a signed call without a host session id", async () => {

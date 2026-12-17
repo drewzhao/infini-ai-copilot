@@ -9,6 +9,11 @@ function normalizeFingerprintText(input: string): string {
 	return input.replace(/\r\n?/g, "\n");
 }
 
+/** VS Code can coalesce streamed text parts or omit an all-whitespace part. */
+export function toolAssistantTextKey(text: string): string {
+	return digest(text.trim() ? normalizeFingerprintText(text) : "");
+}
+
 export function stableValue(value: unknown): unknown {
 	if (Array.isArray(value)) {
 		return value.map(stableValue);
@@ -67,6 +72,7 @@ export function buildOpenAIAssistantReplayKey(historyKey: string, assistantMessa
 export interface ReplayPrefix {
 	readonly historyKey: string;
 	readonly relocatedHistoryKey?: string;
+	readonly toolHistoryKey: string;
 }
 
 // Copilot can move this stand-alone tool inventory across assistant turns on
@@ -104,6 +110,10 @@ export function replayPrefixes<T extends { role: string }>(
 	const inventories = new Set(messages.filter((m) => m.role === "user" && isToolInventory(inventoryText(m))));
 	const inventory = [...inventories].at(-1);
 	const exact = createHash("sha256").update("exact-v3");
+	// A tool ID may be reused after undo. Bind it to the observable branch.
+	// Copilot repositions its standalone inventory on restart. Never discard
+	// other reminders, user messages, tool inputs or results.
+	const tools = createHash("sha256").update("tool-history-v1");
 	const moved = inventory
 		? createHash("sha256")
 				.update("relocated-v3")
@@ -111,13 +121,17 @@ export function replayPrefixes<T extends { role: string }>(
 		: undefined;
 	const prefix = (): ReplayPrefix => ({
 		historyKey: exact.copy().digest("hex"),
+		toolHistoryKey: tools.copy().digest("hex"),
 		relocatedHistoryKey: moved?.copy().digest("hex"),
 	});
 	for (const [index, message] of messages.entries()) {
 		if (prefixes && message.role === "assistant") prefixes.set(index, prefix());
 		const value = JSON.stringify(project(message));
 		exact.update(value);
-		if (!inventories.has(message)) moved?.update(value);
+		if (!inventories.has(message)) {
+			tools.update(value);
+			moved?.update(value);
+		}
 	}
 	return prefix();
 }
@@ -145,9 +159,9 @@ export function buildOpenAIReplayHistoryKey(messages: readonly OpenAIChatMessage
 	return openAIReplayPrefix(messages).historyKey;
 }
 
-/** Without a host session hint, a call id alone cannot identify a tool turn. */
+/** All scopes emitted by createReplayScope bind calls to their visible history. */
 export function needsToolHistory(scope: string | undefined): boolean {
-	return scope?.startsWith("unidentified:") === true;
+	return !!scope && /^(?:v3|memory|unidentified):[0-9a-f]{64}$/.test(scope);
 }
 
 export function toolReplayId(
@@ -155,10 +169,13 @@ export function toolReplayId(
 	historyKey: string | undefined,
 	id: string,
 	name?: string,
-	args?: unknown
+	args?: unknown,
+	toolHistoryKey?: string
 ): string | undefined {
 	if (!needsToolHistory(scope)) return id;
-	// Refuse short, predictable ids such as "call_1". Keep this fallback process-local.
-	if (!historyKey || !name || args === undefined || id.length < 16) return undefined;
-	return digest(JSON.stringify([historyKey, id, name, stableValue(args)]));
+	const anonymous = scope!.startsWith("unidentified:");
+	// Without a host hint require the exact prompt and a non-trivial ID.
+	const prefix = anonymous ? historyKey : (toolHistoryKey ?? historyKey);
+	if (!prefix || !id || !name || args === undefined || (anonymous && id.length < 16)) return undefined;
+	return digest(JSON.stringify([prefix, id, name, stableValue(args)]));
 }

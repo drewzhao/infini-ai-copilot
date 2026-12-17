@@ -30,8 +30,12 @@ const MODEL_VISIBILITY_CONFIGURATION_KEYS = [
 
 async function configureThinkingReplayStore(context: vscode.ExtensionContext, output: vscode.LogOutputChannel) {
 	const root = (context.storageUri ?? context.globalStorageUri).fsPath;
-	const storage = await openReplayStorage(root, getThinkingReplayStoreMode(), context.secrets, (message) =>
-		logWarn(output, message)
+	const storage = await openReplayStorage(
+		root,
+		getThinkingReplayStoreMode(),
+		context.secrets,
+		(message) => logWarn(output, message),
+		context.globalStorageUri.fsPath
 	);
 	await thinkingReplayStore.initialize(storage);
 	logInfo(

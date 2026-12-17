@@ -410,7 +410,8 @@ export class OpenaiApi extends CommonApi {
 			if (terminal) await this.flushToolCallBuffers(progress, true);
 			this.flushXmlThinkPending(progress);
 			this.reportNoVisibleResponseFallback(progress);
-			if (terminal && !token.isCancellationRequested) await this.completeReplayTurn();
+			this.completed = terminal && !token.isCancellationRequested;
+			if (this.completed) await this.completeReplayTurn();
 		} finally {
 			this.abortReplayTurn();
 			this.reportEndThinking();
@@ -554,13 +555,7 @@ export class OpenaiApi extends CommonApi {
 
 			const toolCalls = deltaObj.tool_calls as Array<Record<string, unknown>>;
 
-			// SSEProcessor-like: if first tool call appears after text, emit a whitespace
-			// to ensure any UI buffers/linkifiers are flushed without adding visible noise.
-			if (!this._emittedBeginToolCallsHint && this._hasEmittedAssistantText && toolCalls.length > 0) {
-				progress.report(new vscode.LanguageModelTextPart(" "));
-				this._emittedBeginToolCallsHint = true;
-			}
-
+			// Preserve exactly the visible text recorded for this tool turn.
 			for (const tc of toolCalls) {
 				const idx = (tc.index as number) ?? 0;
 				// Ignore any further deltas for an index we've already completed

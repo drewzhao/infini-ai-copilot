@@ -23,6 +23,11 @@ export interface ApiUsage {
 export abstract class CommonApi {
 	/** Last usage reported by the model on this request, if any. */
 	public lastUsage?: ApiUsage;
+	/** Transport outcome is independent of history coverage and cache availability. */
+	protected completed = false;
+	public get responseComplete() {
+		return this.completed;
+	}
 
 	/**
 	 * The `model` value reported inside the response body, if any. This is the
@@ -127,12 +132,14 @@ export abstract class CommonApi {
 	 */
 	protected async flushToolCallBuffers(
 		progress: Progress<vscode.LanguageModelResponsePart>,
-		throwOnInvalid: boolean
+		throwOnInvalid: boolean,
+		onlyIndex?: number
 	): Promise<void> {
 		if (this._toolCallBuffers.size === 0) {
 			return;
 		}
 		for (const [idx, buf] of Array.from(this._toolCallBuffers.entries())) {
+			if (onlyIndex !== undefined && idx !== onlyIndex) continue;
 			const parsed = tryParseJSONObject(buf.args);
 			const fallbackInput = buf.args.length === 0 && buf.startInput !== undefined ? buf.startInput : undefined;
 			if (!parsed.ok && fallbackInput === undefined) {

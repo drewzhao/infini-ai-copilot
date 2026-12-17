@@ -144,12 +144,12 @@ describe("Anthropic replay identities", () => {
 	it("restores signed reasoning once for parallel tool calls and fails closed on another scope", async () => {
 		const store = new ThinkingReplayStore();
 		await store.initialize(new MemoryThinkingReplayStorage());
-		const turn = store.beginTurn(options);
+		const turn = store.beginTurn({ ...options, ...anthropicReplayPrefix(history) });
 		const tools: AnthropicToolUseBlock[] = ["a", "b"].map((id) => ({ type: "tool_use", id, name: "read", input: {} }));
 		const block = { type: "thinking" as const, thinking: "go", signature: "one" };
 		store.appendAnthropicBlock(turn.turnId, { ...block, index: 0 });
 		for (const tool of tools) {
-			store.recordToolCall(turn.turnId, tool.id);
+			store.recordToolCall(turn.turnId, tool.id, tool.name, tool.input);
 		}
 		await store.commit(turn.turnId);
 		const request = {
@@ -157,9 +157,9 @@ describe("Anthropic replay identities", () => {
 			profile,
 			replayScopeKey,
 			store,
-			messages: [{ role: "assistant" as const, content: tools }],
+			messages: [...history, { role: "assistant" as const, content: tools }],
 		};
-		assert.deepEqual(applyAnthropicThinkingReplay(request).messages[0].content, [block, ...tools]);
+		assert.deepEqual(applyAnthropicThinkingReplay(request).messages[1].content, [block, ...tools]);
 		const wrongScope = applyAnthropicThinkingReplay({ ...request, replayScopeKey: "other" });
 		assert.deepEqual(wrongScope.missingCallIds, ["a", "b"]);
 		assert.equal(wrongScope.allRequiredReasoningReplayed, false);

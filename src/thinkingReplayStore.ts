@@ -3,7 +3,8 @@ import { appendFile, mkdir, readFile, rename, rm, writeFile } from "fs/promises"
 import { dirname } from "path";
 
 import { isStoredAnthropicThinkingBlock, type StoredAnthropicThinkingBlock } from "./anthropicReplay";
-import { buildOpenAIAssistantReplayKey, toolReplayId } from "./replayFingerprint";
+import { isPersistentReplayScope } from "./replayIdentity";
+import { buildOpenAIAssistantReplayKey, toolAssistantTextKey, toolReplayId } from "./replayFingerprint";
 export { buildOpenAIReplayHistoryKey, buildOpenAIAssistantReplayKey } from "./replayFingerprint";
 import type { ReplayCarrier } from "./reasoningDialect";
 import type { ModelTransport } from "./types";
@@ -21,6 +22,10 @@ export interface ThinkingReplayEntry {
 	 * entries persisted by older versions.
 	 */
 	readonly callIds?: readonly string[];
+	/** Original group size when a later turn superseded some call IDs. */
+	readonly originalToolGroupSize?: number;
+	/** Digest of visible assistant text accompanying this tool group, including an empty turn. */
+	readonly toolAssistantTextKey?: string;
 	readonly assistantMessageKey?: string;
 	readonly relocatedAssistantKey?: string;
 	readonly profileId?: string;
@@ -43,6 +48,7 @@ export interface PendingThinkingTurn {
 }
 
 export interface BeginThinkingReplayTurnInput {
+	readonly toolHistoryKey?: string;
 	readonly replayScopeKey?: string;
 	readonly modelId: string;
 	readonly profileId: string;
@@ -77,7 +83,22 @@ export interface ThinkingReplayStats {
 	readonly pendingCount: number;
 }
 
+export interface ReplayRefresh {
+	/** A changed on-disk snapshot. Leave process-only entries in memory. */
+	readonly entries?: readonly ThinkingReplayEntry[];
+	/** A different window cleared these models after our last request. */
+	readonly invalidated?: (modelId: string) => boolean;
+}
+
+export interface ReplayChange {
+	readonly kind: "save" | "append";
+	readonly entries: readonly ThinkingReplayEntry[];
+}
+
 export interface ThinkingReplayStorage {
+	/** Refresh and update under one cross-window lock to avoid lost writes. */
+	synchronize?(operation: (refresh: ReplayRefresh) => ReplayChange | undefined, initial?: boolean): Promise<void>;
+	clearModel?(modelId: string): Promise<void>;
 	load(): Promise<readonly ThinkingReplayEntry[]>;
 	save(entries: readonly ThinkingReplayEntry[]): Promise<void>;
 	/** Persist newly committed entries without rewriting the whole store. */
@@ -94,6 +115,7 @@ export interface ThinkingReplayStoreOptions {
 }
 
 interface PendingTurn {
+	readonly toolHistoryKey?: string;
 	readonly replayScopeKey?: string;
 	readonly modelId: string;
 	readonly profileId: string;
@@ -155,10 +177,16 @@ export function isReplayEntry(value: unknown): value is ThinkingReplayEntry {
 				v.anthropicBlocks.length > 0 &&
 				v.anthropicBlocks.every(isStoredAnthropicThinkingBlock))) &&
 		(v.callId === undefined || typeof v.callId === "string") &&
+		(v.toolAssistantTextKey === undefined ||
+			(typeof v.toolAssistantTextKey === "string" && /^[0-9a-f]{64}$/.test(v.toolAssistantTextKey))) &&
 		(v.callIds === undefined ||
 			(Array.isArray(v.callIds) &&
 				v.callIds.length > 0 &&
 				v.callIds.every((callId) => typeof callId === "string" && callId.length > 0))) &&
+		(v.originalToolGroupSize === undefined ||
+			(v.callIds !== undefined &&
+				Number.isSafeInteger(v.originalToolGroupSize) &&
+				v.originalToolGroupSize >= v.callIds.length)) &&
 		(v.assistantMessageKey === undefined || typeof v.assistantMessageKey === "string") &&
 		(v.profileId === undefined || typeof v.profileId === "string") &&
 		(v.transport === undefined ||
@@ -372,6 +400,11 @@ export class ThinkingReplayStore {
 	private readonly refreshedKeys = new Set<string>();
 	private storage: ThinkingReplayStorage = new MemoryThinkingReplayStorage();
 	private appendedSinceSave = 0;
+	// Count all payloads in the append log, including superseded entries.
+	// The live map alone cannot bound a log containing many repeated turns.
+	private journalPayloadBytes = 0;
+	private generation = 0;
+	private operations = Promise.resolve();
 
 	constructor(options: ThinkingReplayStoreOptions = {}) {
 		this.maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
@@ -381,14 +414,38 @@ export class ThinkingReplayStore {
 		this.now = options.now ?? (() => Date.now());
 	}
 
+	private enqueue(operation: () => Promise<void>): Promise<void> {
+		const result = this.operations.then(operation);
+		// A failed explicit clear is reported to the caller; it cannot poison subsequent operations.
+		this.operations = result.catch(() => {});
+		return result;
+	}
+
 	async initialize(storage: ThinkingReplayStorage): Promise<void> {
+		this.generation++;
 		this.storage = storage;
 		this.pending.clear();
 		this.refreshedKeys.clear();
 		this.entries.clear();
 		this.appendedSinceSave = 0;
-		const loaded = await storage.load();
+		this.journalPayloadBytes = 0;
+		await this.mutate(() => this.compact(this.now(), this.entries.size > 0), true);
+	}
+
+	private restore(loaded: readonly ThinkingReplayEntry[]): void {
+		// A foreign commit can land between an exact lookup and its next write.
+		// Carry a learned inventory position across the refresh only if the
+		// freshly loaded entry still has the same payload and timestamp.
+		const bindings = new Map<string, ThinkingReplayEntry>();
+		for (const [key, entry] of this.entries) {
+			if (!isPersistentReplayScope(entry.replayScopeKey)) continue;
+			if (this.refreshedKeys.delete(key)) bindings.set(key, entry);
+			this.entries.delete(key);
+		}
+		// Another window may have appended or compacted since our last turn.
+		this.journalPayloadBytes = 0;
 		for (const entry of loaded) {
+			this.journalPayloadBytes += entry.byteLength;
 			const normalized = normalizeReplayEntry(entry);
 			for (const callId of normalized.callIds ?? []) {
 				this.entries.set(callReplayKey(normalized.modelId, callId, normalized.replayScopeKey), normalized);
@@ -403,12 +460,34 @@ export class ThinkingReplayStore {
 				);
 			}
 		}
-		await this.prune();
-		if (loaded.length > 0) {
-			// Startup compaction: collapse appended history (and any legacy
-			// duplicates) back into one line per live entry.
-			await this.saveSnapshot();
+		for (const [key, previous] of bindings) {
+			const entry = this.entries.get(key);
+			if (
+				entry &&
+				entry.capturedAt === previous.capturedAt &&
+				replayPayloadIdentity(entry) === replayPayloadIdentity(previous)
+			) {
+				this.entries.set(key, previous);
+				this.refreshedKeys.add(key);
+			}
 		}
+	}
+
+	private mutate(change: () => ReplayChange | undefined, initial = false): Promise<void> {
+		const generation = this.generation;
+		const storage = this.storage;
+		return this.enqueue(async () => {
+			if (generation !== this.generation) return;
+			const update = ({ entries, invalidated }: ReplayRefresh) => {
+				if (generation !== this.generation) return;
+				if (invalidated) this.forget(invalidated);
+				if (entries) this.restore(entries);
+				return change();
+			};
+			if (storage.synchronize) return storage.synchronize(update, initial);
+			const delta = update(initial ? { entries: await storage.load() } : {});
+			if (delta) await storage[delta.kind](delta.entries);
+		});
 	}
 
 	beginTurn(modelId: string): PendingThinkingTurn;
@@ -431,6 +510,7 @@ export class ThinkingReplayStore {
 			modelId: config.modelId,
 			replayScopeKey: config.replayScopeKey,
 			relocatedHistoryKey: config.relocatedHistoryKey,
+			toolHistoryKey: config.toolHistoryKey,
 			anthropicBlocks: [],
 			profileId: config.profileId,
 			transport: config.transport,
@@ -476,7 +556,12 @@ export class ThinkingReplayStore {
 			return;
 		}
 		const pending = this.pending.get(turnId);
-		if (!pending || !pending.captureAssistantMessages) {
+		// Tool-only profiles also need the visible reply to bind a tool group.
+		if (
+			!pending ||
+			pending.invalid ||
+			(!pending.captureAssistantMessages && !pending.toolHistoryKey && !pending.historyKey)
+		) {
 			return;
 		}
 		pending.byteLength += byteLength(text);
@@ -563,7 +648,10 @@ export class ThinkingReplayStore {
 		if (!pending) {
 			return;
 		}
-		const key = toolReplayId(pending.replayScopeKey, pending.historyKey, callId, name, args);
+		const key =
+			pending.toolHistoryKey || pending.historyKey
+				? toolReplayId(pending.replayScopeKey, pending.historyKey, callId, name, args, pending.toolHistoryKey)
+				: callId;
 		if (!key) {
 			pending.invalid = true;
 			return;
@@ -572,6 +660,11 @@ export class ThinkingReplayStore {
 	}
 
 	async commit(turnId: string): Promise<void> {
+		if (!this.pending.has(turnId)) return;
+		await this.mutate(() => this.finish(turnId));
+	}
+
+	private finish(turnId: string): ReplayChange | undefined {
 		const pending = this.pending.get(turnId);
 		this.pending.delete(turnId);
 		if (!pending || pending.invalid) {
@@ -634,10 +727,15 @@ export class ThinkingReplayStore {
 			});
 			const shared: ThinkingReplayEntry = conflict
 				? { ...identity, callIds, conflictingReplayPayload: true, byteLength: 0 }
-				: { ...entry, callIds };
+				: {
+						...entry,
+						callIds,
+						...(pending.toolHistoryKey || pending.historyKey
+							? { toolAssistantTextKey: toolAssistantTextKey(pending.assistantContentChunks.join("")) }
+							: {}),
+					};
 			for (const key of keys) this.entries.set(key, shared);
-			await this.persistCommitted(shared);
-			return;
+			return this.persistCommitted(shared);
 		}
 
 		const content = pending.assistantContentChunks.join("");
@@ -654,7 +752,7 @@ export class ThinkingReplayStore {
 				? { ...identity, assistantMessageKey, relocatedAssistantKey, conflictingReplayPayload: true, byteLength: 0 }
 				: { ...entry, assistantMessageKey, relocatedAssistantKey };
 		this.entries.set(storageKey, saved);
-		await this.persistCommitted(saved);
+		return this.persistCommitted(saved);
 	}
 
 	abort(turnId: string): void {
@@ -730,6 +828,10 @@ export class ThinkingReplayStore {
 	}
 
 	async prune(now = this.now(), forceSave = false): Promise<void> {
+		await this.mutate(() => this.compact(now, forceSave));
+	}
+
+	private compact(now: number, forceSave: boolean): ReplayChange | undefined {
 		const before = this.uniqueEntryCount();
 		for (const [key, entry] of this.entries) {
 			if (!this.isFresh(entry, now)) {
@@ -739,17 +841,68 @@ export class ThinkingReplayStore {
 
 		this.pruneByCount();
 		this.pruneByBytes();
-		if (forceSave || this.uniqueEntryCount() !== before) {
-			await this.saveSnapshot();
+		if (forceSave || this.uniqueEntryCount() !== before) return this.saveSnapshot();
+	}
+
+	private forget(matches: (modelId: string) => boolean): void {
+		for (const [key, entry] of this.entries) {
+			if (!matches(entry.modelId)) continue;
+			this.entries.delete(key);
+			this.refreshedKeys.delete(key);
+		}
+		for (const [turnId, pending] of this.pending) {
+			if (matches(pending.modelId)) this.pending.delete(turnId);
 		}
 	}
 
 	async clear(): Promise<void> {
-		this.entries.clear();
-		this.pending.clear();
-		this.refreshedKeys.clear();
+		const storage = this.storage;
+		const generation = ++this.generation;
+		this.forget(() => true);
 		this.appendedSinceSave = 0;
-		await this.storage.clear();
+		this.journalPayloadBytes = 0;
+		await this.enqueue(async () => {
+			await storage.clear();
+			if (generation === this.generation) this.entries.clear();
+		});
+	}
+
+	async clearModel(modelId: string): Promise<void> {
+		if (!modelId) throw new Error("A model is required to clear its replay cache.");
+		const storage = this.storage;
+		const isSelected = (id: string) => id === modelId;
+		this.forget(isSelected);
+		await this.enqueue(async () => {
+			if (storage === this.storage) this.forget(isSelected);
+			if (storage.clearModel) return storage.clearModel(modelId);
+			const saved = await storage.load();
+			if (saved.some((entry) => isSelected(entry.modelId))) {
+				await storage.save(saved.filter((entry) => !isSelected(entry.modelId)));
+			}
+		});
+	}
+
+	limits(): { ttlMs: number; maxEntries: number; maxTotalBytes: number } {
+		return { ttlMs: this.ttlMs, maxEntries: this.maxEntries, maxTotalBytes: this.maxTotalBytes };
+	}
+
+	modelStats(): readonly (ThinkingReplayStats & { readonly modelId: string })[] {
+		const models = new Map<string, { modelId: string; entryCount: number; totalBytes: number; pendingCount: number }>();
+		function forModel(modelId: string) {
+			let row = models.get(modelId);
+			if (!row) {
+				row = { modelId, entryCount: 0, totalBytes: 0, pendingCount: 0 };
+				models.set(modelId, row);
+			}
+			return row;
+		}
+		for (const entry of new Set(this.entries.values())) {
+			const row = forModel(entry.modelId);
+			row.entryCount++;
+			row.totalBytes += entry.byteLength;
+		}
+		for (const turn of this.pending.values()) forModel(turn.modelId).pendingCount++;
+		return [...models.values()].sort((a, b) => a.modelId.localeCompare(b.modelId));
 	}
 
 	stats(): ThinkingReplayStats {
@@ -762,27 +915,31 @@ export class ThinkingReplayStore {
 	}
 
 	/** Append the committed entry and enforce caps; compact when due. */
-	private async persistCommitted(entry: ThinkingReplayEntry): Promise<void> {
+	private persistCommitted(entry: ThinkingReplayEntry): ReplayChange {
 		const changed = [entry];
 		for (const key of this.refreshedKeys) {
 			const previous = this.entries.get(key);
 			if (previous && previous !== entry && this.isFresh(previous, this.now())) changed.push(previous);
 		}
 		this.refreshedKeys.clear();
-		await this.storage.append(changed);
 		this.appendedSinceSave += changed.length;
-		const before = this.uniqueEntryCount();
-		this.pruneByCount();
-		this.pruneByBytes();
-		if (this.uniqueEntryCount() !== before || this.appendedSinceSave >= COMPACTION_APPEND_THRESHOLD) {
-			await this.saveSnapshot();
-		}
+		for (const record of changed) this.journalPayloadBytes += record.byteLength;
+		const compactLog =
+			this.appendedSinceSave >= COMPACTION_APPEND_THRESHOLD || this.journalPayloadBytes > this.maxTotalBytes;
+		return (
+			this.compact(this.now(), compactLog) ?? {
+				kind: "append",
+				entries: changed,
+			}
+		);
 	}
 
-	private async saveSnapshot(): Promise<void> {
+	private saveSnapshot(): ReplayChange {
 		this.refreshedKeys.clear();
-		await this.storage.save(this.snapshot());
 		this.appendedSinceSave = 0;
+		const entries = this.snapshot();
+		this.journalPayloadBytes = entries.reduce((sum, entry) => sum + entry.byteLength, 0);
+		return { kind: "save", entries };
 	}
 
 	private isFresh(entry: ThinkingReplayEntry, now: number): boolean {
@@ -836,7 +993,15 @@ export class ThinkingReplayStore {
 			const callIds = entry.callIds.filter(
 				(id) => this.entries.get(callReplayKey(entry.modelId, id, entry.replayScopeKey)) === entry
 			);
-			return callIds.length === entry.callIds.length ? entry : { ...entry, callIds };
+			// The remaining bindings still belong to the original parallel turn.
+			// Never reinterpret them as a complete smaller turn on restart.
+			return callIds.length === entry.callIds.length
+				? entry
+				: {
+						...entry,
+						callIds,
+						originalToolGroupSize: entry.originalToolGroupSize ?? entry.callIds.length,
+					};
 		});
 		return live.sort((a, b) => a.capturedAt - b.capturedAt);
 	}
