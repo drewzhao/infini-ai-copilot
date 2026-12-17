@@ -475,14 +475,15 @@
 					"description": "%configuration.enableThinkingRoundTripForModels.description%"
 				},
 				"infiniai.thinkingReplayStore": {
+					"scope": "application",
 					"type": "string",
-					"default": "localPlaintext",
+					"default": "localEncrypted",
 					"enum": [
-						"localPlaintext",
+						"localEncrypted",
 						"memory"
 					],
 					"enumDescriptions": [
-						"%configuration.thinkingReplayStore.enum.localPlaintext%",
+						"%configuration.thinkingReplayStore.enum.localEncrypted%",
 						"%configuration.thinkingReplayStore.enum.memory%"
 					],
 					"description": "%configuration.thinkingReplayStore.description%"

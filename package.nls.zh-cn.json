@@ -46,9 +46,9 @@
 	"configuration.disableImageInputModels.description": "为指定模型 ID 强制禁用图片输入。支持 '*' 通配符。",
 	"configuration.toolCallingModels.description": "为匹配的模型 ID 强制启用工具调用和 VS Code Agent 可用性。支持 '*' 通配符。精确的逐模型覆盖请优先使用“InfiniAI: 配置 Agent 可用性”。扩展已为通过工具调用与回放探测的模型内置基于证据的元数据,并默认将所有 'claude-*' 模型标记为可用于 Agent 模式;除非在此添加覆盖,明确的实时或目录元数据仍具权威性。",
 	"configuration.disableToolCallingModels.description": "为匹配的模型 ID 强制禁用工具调用和 VS Code Agent 可用性。支持 '*' 通配符,优先于 'infiniai.toolCallingModels'。未知模型默认禁用,除非元数据或启用覆盖明确确认支持。",
-	"configuration.disableThinkingForModels.description": "安全列表。匹配的模型 ID 会被强制关闭思考模式,以避免已知的 reasoning_content HTTP 400 错误。内置安全默认值始终包含已知 Xiaomi MiMo V2 模型 ID 与 DeepSeek V4 系列。通常保持不变;只有当其他模型出现相同问题时再添加模式。支持 '*' 通配符,匹配不区分大小写。",
-	"configuration.enableThinkingRoundTripForModels.description": "round-trip 回放列表。Kimi 和 DeepSeek V4 默认值使用经过验证的精确 ID:Kimi 使用 'kimi-k2-thinking'、'kimi-k2.5'、'kimi-k2.6'、'kimi-k2.7-code'、'kimi-k2.7-code-highspeed' 和 'kimi-k3';DeepSeek V4 使用 'deepseek-v4-pro' 和 'deepseek-v4-flash'。其他默认值包含 'mimo-v2*'、精确 'deepseek-r1'、精确 'deepseek-v3.2-thinking'、'glm-5*'、'glm-4.7*' 和 'minimax*'。已知适配器会保留提供方原生形态。Kimi K2.7 Code 和 K3 会回放每一条历史 assistant 消息,工具调用 profile 则使用 call ID。若回放预检无法证明所需上下文可用,扩展会在本地失败。支持 '*' 通配符,匹配不区分大小写。回放存储由 infiniai.thinkingReplayStore 控制。",
-	"configuration.thinkingReplayStore.description": "当模型 profile 或 infiniai.enableThinkingRoundTripForModels 启用 round-trip 时使用的思考回放存储后端。'localPlaintext' 会将回放数据以本地明文扩展存储文件保存,以支持重启后继续对话。'memory' 不会将回放数据写入磁盘,但 VS Code 重载或重启后无法继续需要回放的对话。",
-	"configuration.thinkingReplayStore.enum.localPlaintext": "默认值。将回放数据保存在本地明文扩展存储文件中,使需要回放的对话在缓存仍有效时可在 VS Code 重载或重启后继续。",
-	"configuration.thinkingReplayStore.enum.memory": "仅在进程内存中保存回放数据。不会写入回放缓存文件,但 VS Code 重载或重启后无法恢复需要回放的对话。"
+	"configuration.disableThinkingForModels.description": "添加模型 ID，关闭这些模型的推理功能。模型需支持关闭推理。手动填写的规则优先于推理回传设置。对于尚未验证的接入方式，扩展也会按内置规则关闭推理。支持通配符 *，不区分大小写。",
+	"configuration.enableThinkingRoundTripForModels.description": "添加模型 ID，在支持的 API 协议下回传历史推理。扩展已为通过验证的模型启用回传，包括通过 Chat Completions 接入的 kimi-k3.1-pro 和 deepseek-v4.1-flash-1214。支持通配符 *，不区分大小写。可在 infiniai.thinkingReplayStore 中设置本地存储方式。",
+	"configuration.thinkingReplayStore.description": "选择推理历史的保存方式。升级后，扩展会清除旧版未加密的缓存。",
+	"configuration.thinkingReplayStore.enum.localEncrypted": "在本机加密保存推理历史，以便重启 VS Code 后恢复。无法安全保存加密密钥时，扩展仅在内存中保存推理历史。",
+	"configuration.thinkingReplayStore.enum.memory": "仅在内存中保存推理历史。切换到此模式后，扩展会删除本地缓存。重启 VS Code 后，推理历史将丢失。"
 }

@@ -121,12 +121,26 @@ describe("chat participant", () => {
 		assert.equal(participant.id, "infiniai");
 		assert.equal(participant.iconPath.id, "sparkle");
 		assert.match(out.chunks[0], /InfiniAI Doctor/);
+		assert.match(out.chunks[0], /localEncrypted.*Encrypted replay history/);
 		assert.match(out.chunks[0], /Provider groups: 1/);
 		assert.match(out.chunks[0], /Discovery summary: 5 rows; 2 chat-eligible; 2 non-chat filtered/);
 		assert.match(out.chunks[0], /Route overrides: 3/);
 		assert.match(out.chunks[0], /Exact model route overrides: 2/);
 		assert.match(out.chunks[0], /\[REDACTED\]/);
 		assert.doesNotMatch(out.chunks[0], /secret-token/);
+	});
+
+	it("reports the active memory fallback when encrypted storage is unavailable", async () => {
+		const loaded = loadParticipant();
+		loaded.module.registerInfiniAIChatParticipant(
+			{ getDiagnostics: async () => ({ groups: [] }) } as any,
+			{ appendLine() {} } as any,
+			() => "memory"
+		);
+		const out = stream();
+		await loaded.withMock(() => loaded.getHandler()({ command: "doctor", prompt: "" }, {}, out.stream, token()));
+		assert.match(out.chunks[0], /memory.*lost on reload/);
+		assert.doesNotMatch(out.chunks[0], /localEncrypted/);
 	});
 
 	it("refreshes and lists models", async () => {

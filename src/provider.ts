@@ -37,13 +37,17 @@ import { hasThinkingPartApi } from "./proposedApi";
 import { resolveReasoningDialectProfile } from "./reasoningDialect";
 import { applyReasoningRequestControls, buildReplayPreservationRequestControls } from "./reasoningRequest";
 import { applyAnthropicThinkingReplay, applyThinkingReplay, decideThinkingReplayRequest } from "./thinkingReplay";
-import { buildOpenAIReplayHistoryKey, isStoredReplayCarrier, thinkingReplayStore } from "./thinkingReplayStore";
+import { createReplayScope, getConversationId } from "./replayIdentity";
+import { openAIReplayPrefix } from "./replayFingerprint";
+import { anthropicReplayPrefix } from "./anthropicReplay";
+import { isStoredReplayCarrier, thinkingReplayStore } from "./thinkingReplayStore";
 import { countModelRouteOverrides, resolveModelRoute } from "./route";
 import { updateContextStatusBar } from "./statusBar";
 import { getVisibleInfiniAITestModels } from "./testModelSelection";
 import { computeLanguageModelTokenBudget } from "./tokenBudget";
 import {
 	getDisableThinkingPatterns,
+	isThinkingExplicitlyDisabled,
 	getThinkingRoundTripPatterns,
 	shouldDisableThinking,
 	shouldEnableThinkingRoundTrip,
@@ -891,7 +895,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			model.context_length ? `Context: ${model.context_length.toLocaleString("en-US")} tokens` : undefined,
 			providerMaxOutput ? `Max output: ${providerMaxOutput.toLocaleString("en-US")} tokens` : undefined,
 			vscode.l10n.t(
-				'Thinking replay cache: stored as a local plaintext file by default; set infiniai.thinkingReplayStore to "memory" to keep it off disk.'
+				'Thinking replay cache is encrypted locally by default. Set infiniai.thinkingReplayStore to "memory" to keep it off disk.'
 			),
 		].filter((line): line is string => line !== undefined);
 		const defaultDetail = ["InfiniAI", modelTypeLabel, route.transport].filter(
@@ -974,6 +978,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		});
 		const profileDefaultDisablesThinking = defaultRequestThinkingMode === "disabled";
 		const userOptedIntoRoundTrip =
+			(!reasoningProfile.canDisableThinking || !isThinkingExplicitlyDisabled(model.id)) &&
 			shouldEnableThinkingRoundTrip(model.id, roundTripPatterns) &&
 			shouldHonorThinkingRoundTripForProfile({
 				profile: reasoningProfile,
@@ -986,12 +991,24 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			configuredThinkingMode: modelConfiguration.thinkingMode,
 			forceDisableThinking: effectiveForceDisableThinking,
 		});
+		const conversationId = getConversationId(options);
+		const replayScopeKey = createReplayScope({
+			apiKey,
+			endpoint: this.requestUrl(route, model.id),
+			modelId: model.id,
+			transport: route.transport,
+			profileId: reasoningProfile.id,
+			conversationId,
+		});
+		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
 		const replayPreflight = applyThinkingReplay({
 			modelId: model.id,
 			profile: reasoningProfile,
 			messages: openaiMessages,
 			store: thinkingReplayStore,
+			replayScopeKey,
+			allowAssistantLookup: !!conversationId,
 		});
 		const replayCarrier = isStoredReplayCarrier(reasoningProfile.replayCarrier)
 			? reasoningProfile.replayCarrier
@@ -1052,114 +1069,118 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 						profileId: reasoningProfile.id,
 						transport: reasoningProfile.transport,
 						carrier: replayCarrier,
-						historyKey:
-							reasoningProfile.replayScope === "all-assistant-messages"
-								? buildOpenAIReplayHistoryKey(openaiMessages)
-								: undefined,
-						captureAssistantMessages: reasoningProfile.replayScope === "all-assistant-messages",
+						replayScopeKey,
+						...(captureAssistantMessages || !conversationId ? openAIReplayPrefix(openaiMessages) : {}),
+						captureAssistantMessages,
 						allowsMissingReplayPayload:
 							reasoningProfile.allowsMissingReplayPayload || captureDisabledThinkingObservation,
 					})
 				: undefined;
-		const suppressResponseThinking =
-			(modelConfiguration.thinkingMode === "disabled" && reasoningProfile.canDisableThinking) ||
-			(effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip);
-		const openaiApi = new OpenaiApi({
-			thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
-			pendingThinkingTurn,
-			emitThinkingParts: !suppressResponseThinking,
-			replayCarrier,
-		});
-		let requestBody: Record<string, unknown> = {
-			model: model.id,
-			messages: requestMessages,
-			stream: true,
-			stream_options: { include_usage: true },
-		};
-		requestBody = openaiApi.prepareRequestBody(
-			requestBody,
-			infiniAIModel,
-			options,
-			replayDecision.allowThinkingRoundTrip,
-			model.maxOutputTokens
-		);
-		if (effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip) {
-			applyReasoningRequestControls(requestBody, reasoningProfile, { thinkingMode: "disabled" });
-		}
-		const replayPreservationControls = buildReplayPreservationRequestControls({
-			allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
-			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
-			resetThinkingHistory: replayDecision.resetThinkingHistory,
-		});
-		if (replayPreservationControls) {
-			applyReasoningRequestControls(requestBody, reasoningProfile, replayPreservationControls);
-		}
-		const thinkingSummary = summarizeThinkingMessages(requestMessages);
-		const requestInitiator = (options as { requestInitiator?: unknown }).requestInitiator;
-		const thinkingDisabled = requestBodyHasDisabledThinking(requestBody);
-		if (thinkingDisabled) {
-			const source =
-				modelConfiguration.thinkingMode === "disabled"
-					? "modelConfiguration"
-					: forceDisableThinking
-						? "safetyPattern"
-						: profileDefaultDisablesThinking
-							? "profileDefault"
-							: "requestBody";
-			logInfo(this.output, `Thinking disabled for request model=${sanitizeForLog(model.id, 120)} source=${source}`);
-		}
-		logDebug(
-			this.output,
-			`Thinking guard model=${sanitizeForLog(model.id, 120)} vscode=${sanitizeForLog(vscode.version, 40)} ` +
-				`app=${sanitizeForLog(vscode.env.appName, 80)} transport=OpenAI ` +
-				`requestInitiator=${sanitizeForLog(String(requestInitiator ?? ""), 120)} ` +
-				`hasThinkingPartApi=${hasThinkingPartApi()} ` +
-				`reasoningProfile=${sanitizeForLog(reasoningProfile.id, 120)} ` +
-				`reasoningDialect=${sanitizeForLog(reasoningProfile.currentTurnControl.kind, 120)} ` +
-				`replayCarrier=${sanitizeForLog(reasoningProfile.replayCarrier, 120)} ` +
-				`forceDisable=${forceDisableThinking} ` +
-				`profileDefaultThinkingMode=${sanitizeForLog(String(defaultRequestThinkingMode ?? ""), 40)} ` +
-				`roundTripOptIn=${userOptedIntoRoundTrip} ` +
-				`roundTripAllowed=${replayDecision.allowThinkingRoundTrip} ` +
-				`roundTripReplayed=${replayPreflight.replayedCount} ` +
-				`roundTripObservedEmpty=${replayPreflight.observedWithoutReplayPayloadCount} ` +
-				`roundTripMissing=${replayPreflight.missingCallIds.length} ` +
-				`roundTripConflicts=${replayPreflight.conflictingCallIds.length} ` +
-				`roundTripMissingAssistantMessages=${replayPreflight.missingAssistantMessageIndexes.length} ` +
-				`roundTripConflictingAssistantMessages=${replayPreflight.conflictingAssistantMessageIndexes.length} ` +
-				`roundTripReset=${replayDecision.resetThinkingHistory === true} ` +
-				`roundTripResetReason=${sanitizeForLog(replayDecision.resetReason ?? "none", 40)} ` +
-				`thinkingDisabled=${thinkingDisabled} ` +
-				`disablePatterns=${sanitizeForLog(disableThinkingPatterns.join(","), 300)} ` +
-				`roundTripPatterns=${sanitizeForLog(roundTripPatterns.join(","), 300)} ` +
-				`assistantToolCalls=${thinkingSummary.assistantToolCallCount} ` +
-				`assistantReasoning=${thinkingSummary.assistantReasoningCount} ` +
-				`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
-		);
-		let response: Response;
+		let openaiApi: OpenaiApi;
 		try {
-			response = await this.postJsonWithRetry(
-				this.requestUrl(route, model.id),
-				this.requestHeaders(route, apiKey),
+			const suppressResponseThinking =
+				(modelConfiguration.thinkingMode === "disabled" && reasoningProfile.canDisableThinking) ||
+				(effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip);
+			openaiApi = new OpenaiApi({
+				thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
+				pendingThinkingTurn,
+				emitThinkingParts: !suppressResponseThinking,
+				replayCarrier,
+			});
+			let requestBody: Record<string, unknown> = {
+				model: model.id,
+				messages: requestMessages,
+				stream: true,
+				stream_options: { include_usage: true },
+			};
+			requestBody = openaiApi.prepareRequestBody(
 				requestBody,
-				token
+				infiniAIModel,
+				options,
+				replayDecision.allowThinkingRoundTrip,
+				model.maxOutputTokens
 			);
-		} catch (err) {
-			if (err instanceof HttpError) {
-				logWarn(
-					this.output,
-					`InfiniAI request rejected status=${err.status} model=${sanitizeForLog(model.id, 120)} ` +
-						`messages=${requestMessages.length} tools=${Array.isArray(requestBody.tools) ? requestBody.tools.length : 0} ` +
-						`shape=${sanitizeForLog(summarizeOpenAIRequestShapeForLog(requestMessages), 4000)}`
-				);
+			if (effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip) {
+				applyReasoningRequestControls(requestBody, reasoningProfile, { thinkingMode: "disabled" });
 			}
-			throw err;
+			const replayPreservationControls = buildReplayPreservationRequestControls({
+				allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
+				profile: reasoningProfile,
+				configuredThinkingMode: modelConfiguration.thinkingMode,
+				resetThinkingHistory: replayDecision.resetThinkingHistory,
+			});
+			if (replayPreservationControls) {
+				applyReasoningRequestControls(requestBody, reasoningProfile, replayPreservationControls);
+			}
+			const thinkingSummary = summarizeThinkingMessages(requestMessages);
+			const requestInitiator = (options as { requestInitiator?: unknown }).requestInitiator;
+			const thinkingDisabled = requestBodyHasDisabledThinking(requestBody);
+			if (thinkingDisabled) {
+				const source =
+					modelConfiguration.thinkingMode === "disabled"
+						? "modelConfiguration"
+						: forceDisableThinking
+							? "safetyPattern"
+							: profileDefaultDisablesThinking
+								? "profileDefault"
+								: "requestBody";
+				logInfo(this.output, `Thinking disabled for request model=${sanitizeForLog(model.id, 120)} source=${source}`);
+			}
+			logDebug(
+				this.output,
+				`Thinking guard model=${sanitizeForLog(model.id, 120)} vscode=${sanitizeForLog(vscode.version, 40)} ` +
+					`app=${sanitizeForLog(vscode.env.appName, 80)} transport=OpenAI ` +
+					`requestInitiator=${sanitizeForLog(String(requestInitiator ?? ""), 120)} ` +
+					`hasThinkingPartApi=${hasThinkingPartApi()} ` +
+					`reasoningProfile=${sanitizeForLog(reasoningProfile.id, 120)} ` +
+					`reasoningDialect=${sanitizeForLog(reasoningProfile.currentTurnControl.kind, 120)} ` +
+					`replayCarrier=${sanitizeForLog(reasoningProfile.replayCarrier, 120)} ` +
+					`forceDisable=${forceDisableThinking} ` +
+					`profileDefaultThinkingMode=${sanitizeForLog(String(defaultRequestThinkingMode ?? ""), 40)} ` +
+					`roundTripOptIn=${userOptedIntoRoundTrip} ` +
+					`roundTripAllowed=${replayDecision.allowThinkingRoundTrip} ` +
+					`roundTripReplayed=${replayPreflight.replayedCount} ` +
+					`roundTripObservedEmpty=${replayPreflight.observedWithoutReplayPayloadCount} ` +
+					`roundTripMissing=${replayPreflight.missingCallIds.length} ` +
+					`roundTripConflicts=${replayPreflight.conflictingCallIds.length} ` +
+					`roundTripMissingAssistantMessages=${replayPreflight.missingAssistantMessageIndexes.length} ` +
+					`roundTripConflictingAssistantMessages=${replayPreflight.conflictingAssistantMessageIndexes.length} ` +
+					`roundTripReset=${replayDecision.resetThinkingHistory === true} ` +
+					`roundTripResetReason=${sanitizeForLog(replayDecision.resetReason ?? "none", 40)} ` +
+					`thinkingDisabled=${thinkingDisabled} ` +
+					`disablePatterns=${sanitizeForLog(disableThinkingPatterns.join(","), 300)} ` +
+					`roundTripPatterns=${sanitizeForLog(roundTripPatterns.join(","), 300)} ` +
+					`assistantToolCalls=${thinkingSummary.assistantToolCallCount} ` +
+					`assistantReasoning=${thinkingSummary.assistantReasoningCount} ` +
+					`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
+			);
+			let response: Response;
+			try {
+				response = await this.postJsonWithRetry(
+					this.requestUrl(route, model.id),
+					this.requestHeaders(route, apiKey),
+					requestBody,
+					token
+				);
+			} catch (err) {
+				if (err instanceof HttpError) {
+					logWarn(
+						this.output,
+						`InfiniAI request rejected status=${err.status} model=${sanitizeForLog(model.id, 120)} ` +
+							`messages=${requestMessages.length} tools=${Array.isArray(requestBody.tools) ? requestBody.tools.length : 0} ` +
+							`shape=${sanitizeForLog(summarizeOpenAIRequestShapeForLog(requestMessages), 4000)}`
+					);
+				}
+				throw err;
+			}
+			if (!response.body) {
+				throw new Error("No response body from InfiniAI API");
+			}
+			await openaiApi.processStreamingResponse(response.body, progress, token);
+		} finally {
+			// Also release a pending turn if request preparation, transport or body validation failed.
+			if (pendingThinkingTurn) thinkingReplayStore.abort(pendingThinkingTurn.turnId);
 		}
-		if (!response.body) {
-			throw new Error("No response body from InfiniAI API");
-		}
-		await openaiApi.processStreamingResponse(response.body, progress, token);
 		// Info level so users can self-serve which backing deployment answered:
 		// this is the model value from the RESPONSE body, not the request.
 		logInfo(
@@ -1180,19 +1201,20 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		infiniAIModel: InfiniAIModelInfo | undefined,
 		route: ModelRoute
 	): Promise<void> {
+		const reasoningProfile = resolveReasoningDialectProfile({
+			modelId: model.id,
+			transport: route.transport,
+		});
 		const converter = new AnthropicApi();
 		const anthropicMessages = converter.convertMessages(messages, {
 			includeReasoningInRequest: false,
 			supportParameters: "",
+			joinAssistantFragments: reasoningProfile.replayScope === "all-assistant-messages",
 		});
 		const disableThinkingPatterns = getDisableThinkingPatterns();
 		const roundTripPatterns = getThinkingRoundTripPatterns();
 		const modelConfiguration = resolveInfiniAIModelConfiguration(options, {
 			maxOutputTokens: resolveProviderMaxOutputTokens(infiniAIModel, model.maxOutputTokens),
-		});
-		const reasoningProfile = resolveReasoningDialectProfile({
-			modelId: model.id,
-			transport: route.transport,
 		});
 		const defaultRequestThinkingMode = getDefaultRequestThinkingMode({
 			profile: reasoningProfile,
@@ -1212,12 +1234,24 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			configuredThinkingMode: modelConfiguration.thinkingMode,
 			forceDisableThinking: effectiveForceDisableThinking,
 		});
+		const conversationId = getConversationId(options);
+		const replayScopeKey = createReplayScope({
+			apiKey,
+			endpoint: this.requestUrl(route, model.id),
+			modelId: model.id,
+			transport: route.transport,
+			profileId: reasoningProfile.id,
+			conversationId,
+		});
+		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
 		const replayPreflight = applyAnthropicThinkingReplay({
 			modelId: model.id,
 			profile: reasoningProfile,
 			messages: anthropicMessages,
 			store: thinkingReplayStore,
+			replayScopeKey,
+			allowAssistantLookup: !!conversationId,
 		});
 		const replayCarrier = isStoredReplayCarrier(reasoningProfile.replayCarrier)
 			? reasoningProfile.replayCarrier
@@ -1247,87 +1281,98 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 					modelId: model.id,
 					profileId: reasoningProfile.id,
 					transport: reasoningProfile.transport,
+					replayScopeKey,
+					...(captureAssistantMessages || !conversationId ? anthropicReplayPrefix(anthropicMessages) : {}),
+					captureAssistantMessages,
 					carrier: replayCarrier,
 				})
 			: undefined;
-		const suppressResponseThinking =
-			(modelConfiguration.thinkingMode === "disabled" && reasoningProfile.canDisableThinking) ||
-			(effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip);
-		const anthropicApi = new AnthropicApi({
-			thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
-			pendingThinkingTurn,
-			emitThinkingParts: !suppressResponseThinking,
-		});
-		let requestBody: AnthropicRequestBody = {
-			model: model.id,
-			messages: requestMessages,
-			stream: true,
-			max_tokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
-		};
-		requestBody = anthropicApi.prepareRequestBody(requestBody, infiniAIModel, options, model.maxOutputTokens);
-		if (suppressResponseThinking) {
-			applyReasoningRequestControls(requestBody as unknown as Record<string, unknown>, reasoningProfile, {
-				thinkingMode: "disabled",
+		let anthropicApi: AnthropicApi;
+		try {
+			const suppressResponseThinking =
+				(modelConfiguration.thinkingMode === "disabled" && reasoningProfile.canDisableThinking) ||
+				(effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip);
+			anthropicApi = new AnthropicApi({
+				thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
+				pendingThinkingTurn,
+				emitThinkingParts: !suppressResponseThinking,
 			});
-		}
-		const replayPreservationControls = buildReplayPreservationRequestControls({
-			allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
-			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
-		});
-		if (replayPreservationControls) {
-			applyReasoningRequestControls(requestBody as unknown as Record<string, unknown>, reasoningProfile, {
-				...replayPreservationControls,
+			let requestBody: AnthropicRequestBody = {
+				model: model.id,
+				messages: requestMessages,
+				stream: true,
+				max_tokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
+			};
+			requestBody = anthropicApi.prepareRequestBody(requestBody, infiniAIModel, options, model.maxOutputTokens);
+			if (suppressResponseThinking) {
+				applyReasoningRequestControls(requestBody as unknown as Record<string, unknown>, reasoningProfile, {
+					thinkingMode: "disabled",
+				});
+			}
+			const replayPreservationControls = buildReplayPreservationRequestControls({
+				allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
+				profile: reasoningProfile,
+				configuredThinkingMode: modelConfiguration.thinkingMode,
 			});
+			if (replayPreservationControls) {
+				applyReasoningRequestControls(requestBody as unknown as Record<string, unknown>, reasoningProfile, {
+					...replayPreservationControls,
+				});
+			}
+			const thinkingSummary = summarizeAnthropicThinkingMessages(requestMessages);
+			const requestInitiator = (options as { requestInitiator?: unknown }).requestInitiator;
+			const thinkingDisabled = requestBodyHasDisabledThinking(requestBody as unknown as Record<string, unknown>);
+			if (thinkingDisabled) {
+				const source =
+					modelConfiguration.thinkingMode === "disabled"
+						? "modelConfiguration"
+						: forceDisableThinking
+							? "safetyPattern"
+							: profileDefaultDisablesThinking
+								? "profileDefault"
+								: "requestBody";
+				logInfo(this.output, `Thinking disabled for request model=${sanitizeForLog(model.id, 120)} source=${source}`);
+			}
+			logDebug(
+				this.output,
+				`Thinking guard model=${sanitizeForLog(model.id, 120)} vscode=${sanitizeForLog(vscode.version, 40)} ` +
+					`app=${sanitizeForLog(vscode.env.appName, 80)} transport=Anthropic ` +
+					`requestInitiator=${sanitizeForLog(String(requestInitiator ?? ""), 120)} ` +
+					`hasThinkingPartApi=${hasThinkingPartApi()} ` +
+					`reasoningProfile=${sanitizeForLog(reasoningProfile.id, 120)} ` +
+					`reasoningDialect=${sanitizeForLog(reasoningProfile.currentTurnControl.kind, 120)} ` +
+					`replayCarrier=${sanitizeForLog(reasoningProfile.replayCarrier, 120)} ` +
+					`forceDisable=${forceDisableThinking} ` +
+					`profileDefaultThinkingMode=${sanitizeForLog(String(defaultRequestThinkingMode ?? ""), 40)} ` +
+					`roundTripOptIn=${userOptedIntoRoundTrip} ` +
+					`roundTripAllowed=${replayDecision.allowThinkingRoundTrip} ` +
+					`roundTripReplayed=${replayPreflight.replayedCount} ` +
+					`roundTripObservedEmpty=${replayPreflight.observedWithoutReplayPayloadCount} ` +
+					`roundTripMissing=${replayPreflight.missingCallIds.length} ` +
+					`roundTripConflicts=${replayPreflight.conflictingCallIds.length} ` +
+					`roundTripMissingAssistantMessages=${replayPreflight.missingAssistantMessageIndexes.length} ` +
+					`roundTripConflictingAssistantMessages=${replayPreflight.conflictingAssistantMessageIndexes.length} ` +
+					`thinkingDisabled=${thinkingDisabled} ` +
+					`disablePatterns=${sanitizeForLog(disableThinkingPatterns.join(","), 300)} ` +
+					`roundTripPatterns=${sanitizeForLog(roundTripPatterns.join(","), 300)} ` +
+					`assistantToolCalls=${thinkingSummary.assistantToolCallCount} ` +
+					`assistantReasoning=${thinkingSummary.assistantReasoningCount} ` +
+					`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
+			);
+			const response = await this.postJsonWithRetry(
+				this.requestUrl(route, model.id),
+				this.requestHeaders(route, apiKey),
+				requestBody,
+				token
+			);
+			if (!response.body) {
+				throw new Error("No response body from Anthropic API");
+			}
+			await anthropicApi.processStreamingResponse(response.body, progress, token);
+		} finally {
+			// Also release a pending turn if request preparation, transport or body validation failed.
+			if (pendingThinkingTurn) thinkingReplayStore.abort(pendingThinkingTurn.turnId);
 		}
-		const thinkingSummary = summarizeAnthropicThinkingMessages(requestMessages);
-		const requestInitiator = (options as { requestInitiator?: unknown }).requestInitiator;
-		const thinkingDisabled = requestBodyHasDisabledThinking(requestBody as unknown as Record<string, unknown>);
-		if (thinkingDisabled) {
-			const source =
-				modelConfiguration.thinkingMode === "disabled"
-					? "modelConfiguration"
-					: forceDisableThinking
-						? "safetyPattern"
-						: profileDefaultDisablesThinking
-							? "profileDefault"
-							: "requestBody";
-			logInfo(this.output, `Thinking disabled for request model=${sanitizeForLog(model.id, 120)} source=${source}`);
-		}
-		logDebug(
-			this.output,
-			`Thinking guard model=${sanitizeForLog(model.id, 120)} vscode=${sanitizeForLog(vscode.version, 40)} ` +
-				`app=${sanitizeForLog(vscode.env.appName, 80)} transport=Anthropic ` +
-				`requestInitiator=${sanitizeForLog(String(requestInitiator ?? ""), 120)} ` +
-				`hasThinkingPartApi=${hasThinkingPartApi()} ` +
-				`reasoningProfile=${sanitizeForLog(reasoningProfile.id, 120)} ` +
-				`reasoningDialect=${sanitizeForLog(reasoningProfile.currentTurnControl.kind, 120)} ` +
-				`replayCarrier=${sanitizeForLog(reasoningProfile.replayCarrier, 120)} ` +
-				`forceDisable=${forceDisableThinking} ` +
-				`profileDefaultThinkingMode=${sanitizeForLog(String(defaultRequestThinkingMode ?? ""), 40)} ` +
-				`roundTripOptIn=${userOptedIntoRoundTrip} ` +
-				`roundTripAllowed=${replayDecision.allowThinkingRoundTrip} ` +
-				`roundTripReplayed=${replayPreflight.replayedCount} ` +
-				`roundTripObservedEmpty=${replayPreflight.observedWithoutReplayPayloadCount} ` +
-				`roundTripMissing=${replayPreflight.missingCallIds.length} ` +
-				`roundTripConflicts=${replayPreflight.conflictingCallIds.length} ` +
-				`thinkingDisabled=${thinkingDisabled} ` +
-				`disablePatterns=${sanitizeForLog(disableThinkingPatterns.join(","), 300)} ` +
-				`roundTripPatterns=${sanitizeForLog(roundTripPatterns.join(","), 300)} ` +
-				`assistantToolCalls=${thinkingSummary.assistantToolCallCount} ` +
-				`assistantReasoning=${thinkingSummary.assistantReasoningCount} ` +
-				`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
-		);
-		const response = await this.postJsonWithRetry(
-			this.requestUrl(route, model.id),
-			this.requestHeaders(route, apiKey),
-			requestBody,
-			token
-		);
-		if (!response.body) {
-			throw new Error("No response body from Anthropic API");
-		}
-		await anthropicApi.processStreamingResponse(response.body, progress, token);
 		logInfo(
 			this.output,
 			`Response body model=${sanitizeForLog(anthropicApi.lastResponseModel ?? "<absent>", 120)} ` +

@@ -28,6 +28,7 @@ import { applyReasoningRequestControls } from "../reasoningRequest";
 import { readSseEvents } from "../sse";
 import { ProviderProtocolError, StreamParseError, sanitizeForLog } from "../utils";
 import type { PendingThinkingTurn, ThinkingReplayStore } from "../thinkingReplayStore";
+import type { StoredAnthropicThinkingBlock } from "../anthropicReplay";
 import { sanitizeKimiOpenAITools } from "../kimiToolSchema";
 import { getDefaultRequestThinkingMode } from "../thinkingPolicy";
 
@@ -43,6 +44,9 @@ export class AnthropicApi extends CommonApi {
 	private readonly pendingThinkingTurn?: PendingThinkingTurn;
 	private readonly emitThinkingParts: boolean;
 	private thinkingReplayTerminal = false;
+	private readonly openReplayBlocks = new Map<number, StoredAnthropicThinkingBlock | "text" | "tool_use">();
+	private replayBytes = 0;
+	private visibleTextLength = 0;
 
 	constructor(options: AnthropicApiOptions = {}) {
 		super();
@@ -59,13 +63,16 @@ export class AnthropicApi extends CommonApi {
 	 */
 	convertMessages(
 		messages: readonly LanguageModelChatRequestMessage[],
-		modelConfig: { includeReasoningInRequest: boolean; supportParameters: string }
+		modelConfig: { includeReasoningInRequest: boolean; supportParameters: string; joinAssistantFragments?: boolean }
 	): AnthropicMessage[] {
 		const out: AnthropicMessage[] = [];
-		const ThinkingPartCtor = getThinkingPartCtor();
+		const ThinkingPartCtor = modelConfig.includeReasoningInRequest ? getThinkingPartCtor() : undefined;
 
 		for (const m of messages) {
 			const role = mapRole(m);
+			// Stable hosts can return one text part per streamed delta. Preserve the exact
+			// assistant text used as the replay key, including whitespace-only deltas.
+			const joinFragments = role === "assistant" && modelConfig.joinAssistantFragments;
 			const textParts: string[] = [];
 			const imageParts: vscode.LanguageModelDataPart[] = [];
 			const toolCalls: AnthropicToolUseBlock[] = [];
@@ -74,7 +81,7 @@ export class AnthropicApi extends CommonApi {
 
 			for (const part of m.content ?? []) {
 				if (part instanceof vscode.LanguageModelTextPart) {
-					if (part.value.trim().length === 0) {
+					if (!joinFragments && part.value.trim().length === 0) {
 						continue;
 					}
 					textParts.push(part.value);
@@ -113,12 +120,9 @@ export class AnthropicApi extends CommonApi {
 			// Build content blocks for user/assistant messages
 			const contentBlocks: AnthropicContentBlock[] = [];
 
-			// Add text content
-			if (textParts.length > 0) {
-				contentBlocks.push({
-					type: "text",
-					text: textParts.join("\n"),
-				});
+			const text = textParts.join(joinFragments ? "" : "\n");
+			if (text.trim()) {
+				contentBlocks.push({ type: "text", text });
 			}
 
 			// Add image content
@@ -335,7 +339,7 @@ export class AnthropicApi extends CommonApi {
 		progress: Progress<vscode.LanguageModelResponsePart>,
 		token: CancellationToken
 	): Promise<void> {
-		let completed = false;
+		let messageStopped = false;
 		try {
 			for await (const event of readSseEvents(responseBody, token)) {
 				const data = event.data.trim();
@@ -348,7 +352,14 @@ export class AnthropicApi extends CommonApi {
 				}
 				try {
 					const chunk: AnthropicStreamChunk = JSON.parse(data);
+					if (messageStopped && chunk.type !== "ping") {
+						this.abortReplayTurn();
+					}
+					this.captureReplayChunk(chunk);
 					await this.processAnthropicChunk(chunk, progress);
+					if (chunk.type === "message_stop") {
+						messageStopped = true;
+					}
 				} catch (err) {
 					if (err instanceof ProviderProtocolError) {
 						throw err;
@@ -358,19 +369,14 @@ export class AnthropicApi extends CommonApi {
 					);
 				}
 			}
-			completed = true;
-		} catch (err) {
-			this.abortReplayTurn();
-			throw err;
-		} finally {
-			await this.flushToolCallBuffers(progress, /*throwOnInvalid*/ false);
-			// If there's an active thinking sequence, end it first
-			this.reportEndThinking();
-			if (completed) {
+			// EOF alone (including a cancelled reader) does not prove the signed response is complete.
+			if (messageStopped && !token.isCancellationRequested && this.openReplayBlocks.size === 0) {
 				await this.completeReplayTurn();
-			} else {
-				this.abortReplayTurn();
 			}
+		} finally {
+			this.abortReplayTurn();
+			this.openReplayBlocks.clear();
+			this.reportEndThinking();
 		}
 	}
 
@@ -414,12 +420,7 @@ export class AnthropicApi extends CommonApi {
 			if (chunk.content_block.type === "thinking") {
 				// Start thinking block
 				if (chunk.content_block.thinking) {
-					this.captureReplayReasoning(chunk.content_block.thinking);
 					this.bufferThinkingContent(chunk.content_block.thinking, progress);
-				}
-			} else if (chunk.content_block.type === "redacted_thinking") {
-				if (chunk.content_block.data) {
-					this.captureReplayRedactedThinking(chunk.content_block.data);
 				}
 			} else if (chunk.content_block.type === "tool_use") {
 				// Start tool call block
@@ -436,9 +437,9 @@ export class AnthropicApi extends CommonApi {
 					args: "",
 					startInput: chunk.content_block.input,
 				});
-			} else if (chunk.content_block.type === "text") {
-				// Text block start - nothing special to do
-				// The text content will come via content_block_delta events
+			} else if (chunk.content_block.type === "text" && chunk.content_block.text) {
+				progress.report(new vscode.LanguageModelTextPart(chunk.content_block.text));
+				this._hasEmittedAssistantText = true;
 			}
 		} else if (chunk.type === "content_block_delta" && chunk.delta) {
 			if (chunk.delta.type === "text_delta" && chunk.delta.text) {
@@ -447,7 +448,6 @@ export class AnthropicApi extends CommonApi {
 				this._hasEmittedAssistantText = true;
 			} else if (chunk.delta.type === "thinking_delta" && chunk.delta.thinking) {
 				// Buffer thinking content
-				this.captureReplayReasoning(chunk.delta.thinking);
 				this.bufferThinkingContent(chunk.delta.thinking, progress);
 			} else if (chunk.delta.type === "input_json_delta" && chunk.delta.partial_json) {
 				// Handle tool call argument streaming
@@ -463,8 +463,6 @@ export class AnthropicApi extends CommonApi {
 				this._toolCallBuffers.set(idx, buf);
 				// Try to emit if we have valid JSON
 				await this.tryEmitBufferedToolCall(idx, progress);
-			} else if (chunk.delta.type === "signature_delta" && chunk.delta.signature) {
-				this.captureReplaySignature(chunk.delta.signature);
 			}
 		} else if (chunk.type === "content_block_stop" || chunk.type === "message_stop") {
 			// End of message - ensure thinking is ended and flush all tool calls
@@ -473,36 +471,90 @@ export class AnthropicApi extends CommonApi {
 		}
 	}
 
-	protected override onToolCallEmitted(callId: string): void {
+	protected override onToolCallEmitted(callId: string, name: string, args: unknown): void {
 		if (!this.thinkingReplayStore || !this.pendingThinkingTurn) {
 			return;
 		}
-		this.thinkingReplayStore.recordToolCall(this.pendingThinkingTurn.turnId, callId);
+		this.thinkingReplayStore.recordToolCall(this.pendingThinkingTurn.turnId, callId, name, args);
 	}
 
 	protected override bufferThinkingContent(text: string, progress?: Progress<vscode.LanguageModelResponsePart>): void {
 		super.bufferThinkingContent(text, this.emitThinkingParts ? progress : undefined);
 	}
 
-	private captureReplayReasoning(text: string): void {
-		if (!this.thinkingReplayStore || !this.pendingThinkingTurn) {
+	/** Capture the wire format independently of the optional VS Code thinking UI. */
+	private captureReplayChunk(chunk: AnthropicStreamChunk): void {
+		if (this.thinkingReplayTerminal || !this.thinkingReplayStore || !this.pendingThinkingTurn) {
 			return;
 		}
-		this.thinkingReplayStore.appendReasoning(this.pendingThinkingTurn.turnId, text);
-	}
+		const { turnId } = this.pendingThinkingTurn;
+		const index = chunk.index ?? 0;
+		const open = this.openReplayBlocks.get(index);
+		const { content_block: block, delta } = chunk;
 
-	private captureReplaySignature(signature: string): void {
-		if (!this.thinkingReplayStore || !this.pendingThinkingTurn) {
+		// Bound in-flight data too. The store checks serialized size once each block closes.
+		if (chunk.type === "content_block_start" && block) {
+			this.replayBytes +=
+				1 +
+				Buffer.byteLength(block.thinking ?? "") +
+				Buffer.byteLength(block.signature ?? "") +
+				Buffer.byteLength(block.data ?? "");
+		} else if (chunk.type === "content_block_delta" && delta) {
+			this.replayBytes += Buffer.byteLength(delta.thinking ?? "") + Buffer.byteLength(delta.signature ?? "");
+		}
+		if (this.replayBytes > this.thinkingReplayStore.maxPendingTurnBytes) {
+			this.abortReplayTurn();
 			return;
 		}
-		this.thinkingReplayStore.appendReasoningSignature(this.pendingThinkingTurn.turnId, signature);
-	}
 
-	private captureReplayRedactedThinking(data: string): void {
-		if (!this.thinkingReplayStore || !this.pendingThinkingTurn) {
-			return;
+		if (chunk.type === "content_block_start" && block) {
+			if (open !== undefined || !Number.isSafeInteger(index) || index < 0) {
+				this.abortReplayTurn();
+				return;
+			}
+			const textOffset = this.visibleTextLength;
+			if (block.type === "thinking") {
+				this.openReplayBlocks.set(index, {
+					type: "thinking",
+					index,
+					textOffset,
+					thinking: block.thinking ?? "",
+					signature: block.signature,
+				});
+			} else if (block.type === "redacted_thinking") {
+				this.openReplayBlocks.set(index, { type: "redacted_thinking", index, textOffset, data: block.data ?? "" });
+			} else {
+				this.openReplayBlocks.set(index, block.type);
+				if (block.type === "text" && block.text) {
+					this.visibleTextLength += block.text.length;
+					this.thinkingReplayStore.appendAssistantContent(turnId, block.text);
+				}
+			}
+		} else if (chunk.type === "content_block_delta" && delta) {
+			if (delta.type === "text_delta" && delta.text) {
+				if (open !== "text") {
+					this.abortReplayTurn();
+					return;
+				}
+				this.visibleTextLength += delta.text.length;
+				this.thinkingReplayStore.appendAssistantContent(turnId, delta.text);
+			} else if (delta.type === "thinking_delta" || delta.type === "signature_delta") {
+				if (typeof open !== "object" || open.type !== "thinking") {
+					this.abortReplayTurn();
+				} else if (delta.type === "thinking_delta") {
+					open.thinking += delta.thinking ?? "";
+				} else {
+					open.signature = (open.signature ?? "") + (delta.signature ?? "");
+				}
+			}
+		} else if (chunk.type === "content_block_stop") {
+			this.openReplayBlocks.delete(index);
+			if (open === undefined) {
+				this.abortReplayTurn();
+			} else if (typeof open === "object" && (open.type === "redacted_thinking" || open.thinking || open.signature)) {
+				this.thinkingReplayStore.appendAnthropicBlock(turnId, open);
+			}
 		}
-		this.thinkingReplayStore.appendRedactedThinkingData(this.pendingThinkingTurn.turnId, data);
 	}
 
 	private mergeUsage(usage: AnthropicUsage | undefined): void {
@@ -531,6 +583,7 @@ export class AnthropicApi extends CommonApi {
 			return;
 		}
 		this.thinkingReplayTerminal = true;
+		this.openReplayBlocks.clear();
 		this.thinkingReplayStore.abort(this.pendingThinkingTurn.turnId);
 	}
 }

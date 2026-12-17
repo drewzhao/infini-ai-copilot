@@ -5,6 +5,7 @@ const Module = require("module") as any;
 function withVscodeMock<T>(configValues: Record<string, unknown>, fn: (vscodeMock: any) => T): T {
 	const originalLoad = Module._load;
 	const vscodeMock = {
+		CancellationError: class CancellationError extends Error {},
 		workspace: {
 			getConfiguration: () => ({
 				get: (key: string, defaultValue?: unknown) => configValues[key] ?? defaultValue,
@@ -50,6 +51,7 @@ function withVscodeMock<T>(configValues: Record<string, unknown>, fn: (vscodeMoc
 function loadOpenaiApi(configValues: Record<string, unknown> = {}) {
 	for (const id of [
 		"./utils",
+		"./sse",
 		"./thinkingMode",
 		"./proposedApi",
 		"./commonApi",
@@ -389,6 +391,99 @@ describe("OpenaiApi.prepareRequestBody thinking-mode guard", () => {
 		);
 
 		assert.equal(rb.max_tokens, undefined);
+	});
+});
+
+describe("OpenaiApi replay terminal conditions", () => {
+	const reasoning = 'data: {"choices":[{"delta":{"reasoning_content":"private"}}]}\n\n';
+	const text = 'data: {"choices":[{"delta":{"content":"Answer"}}]}\n\n';
+	const tool =
+		'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{}"}}]}}]}\n\n';
+	const done = "data: [DONE]\n\n";
+
+	async function setup() {
+		const { openai, replayStore, vscode } = loadOpenaiApi();
+		const store = new replayStore.ThinkingReplayStore();
+		const storage = new replayStore.MemoryThinkingReplayStorage();
+		let persisted = 0;
+		storage.append = storage.save = async (records) => {
+			persisted += records.length;
+		};
+		await store.initialize(storage);
+		const pendingThinkingTurn = store.beginTurn({
+			modelId: "kimi-k3.1-pro",
+			profileId: "kimi-k3.1-pro-openai",
+			transport: "openai",
+			carrier: "reasoning_content",
+			replayScopeKey: "session",
+			historyKey: replayStore.buildOpenAIReplayHistoryKey([{ role: "user", content: "Question" }]),
+			captureAssistantMessages: true,
+		});
+		const api = new openai.OpenaiApi({ thinkingReplayStore: store, pendingThinkingTurn, emitThinkingParts: false });
+		return {
+			api,
+			vscode,
+			check: (expected: number) => {
+				assert.equal(store.stats().pendingCount, 0);
+				assert.equal(store.stats().entryCount, expected);
+				assert.equal(persisted, expected);
+			},
+		};
+	}
+
+	for (const [name, delta] of [
+		["ordinary reply", text],
+		["tool call", tool],
+	]) {
+		it(`discards a truncated ${name} without finish_reason or [DONE]`, async () => {
+			const { api, check } = await setup();
+			await api.processStreamingResponse(streamFromChunks([reasoning, delta]), { report() {} }, token());
+			check(0);
+		});
+	}
+
+	for (const reason of ["length", "content_filter", "not_a_valid_reason"]) {
+		it(`discards finish_reason=${reason} even if [DONE] follows`, async () => {
+			const { api, check } = await setup();
+			const terminal = `data: {"choices":[{"delta":{},"finish_reason":"${reason}"}]}\n\n`;
+			await api.processStreamingResponse(streamFromChunks([reasoning, text, terminal, done]), { report() {} }, token());
+			check(0);
+		});
+	}
+
+	it("discards a cancellation after visible text even with a queued success marker", async () => {
+		const { api, check, vscode } = await setup();
+		const controller = new AbortController();
+		const signal = controller.signal;
+		const cancellation = {
+			get isCancellationRequested() {
+				return signal.aborted;
+			},
+			onCancellationRequested(listener: (event: Event) => void) {
+				signal.addEventListener("abort", listener);
+				return { dispose: () => signal.removeEventListener("abort", listener) };
+			},
+		};
+		await assert.rejects(
+			api.processStreamingResponse(
+				streamFromChunks([reasoning, text + done]),
+				{
+					report() {
+						controller.abort();
+					},
+				},
+				cancellation
+			),
+			vscode.CancellationError
+		);
+		check(0);
+	});
+
+	it("commits a complete reply with finish_reason=stop even if [DONE] is absent", async () => {
+		const { api, check } = await setup();
+		const stop = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n';
+		await api.processStreamingResponse(streamFromChunks([reasoning, text, stop]), { report() {} }, token());
+		check(1);
 	});
 });
 

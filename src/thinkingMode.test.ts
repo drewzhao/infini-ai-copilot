@@ -26,6 +26,7 @@ function withVscodeMock<T>(configValues: Record<string, unknown>, fn: () => T): 
 	const vscodeMock = {
 		workspace: {
 			getConfiguration: () => ({
+				inspect: (key: string) => configValues[key + ".inspect"],
 				get: (key: string, defaultValue?: unknown) => configValues[key] ?? defaultValue,
 			}),
 		},
@@ -103,6 +104,26 @@ describe("getDisableThinkingPatterns", () => {
 	});
 });
 
+describe("isThinkingExplicitlyDisabled", () => {
+	const id = "deepseek-v4.1-flash-1214";
+	const { isThinkingExplicitlyDisabled } = loadThinkingMode();
+	const check = (overrides: Record<string, unknown>) =>
+		withVscodeMock(
+			{
+				disableThinkingForModels: ["deepseek-v4*"],
+				"disableThinkingForModels.inspect": { defaultValue: ["deepseek-v4*"], ...overrides },
+			},
+			() => isThinkingExplicitlyDisabled(id)
+		);
+
+	it("distinguishes configured patterns from identical built-in safety defaults", () => {
+		assert.equal(check({}), false);
+		assert.equal(check({ globalValue: ["deepseek-v4*"] }), true);
+		assert.equal(check({ globalValue: [id], workspaceValue: [] }), false);
+		assert.equal(check({ workspaceValue: [], workspaceFolderValue: [id.toUpperCase()] }), true);
+	});
+});
+
 describe("getThinkingRoundTripPatterns", () => {
 	it("includes built-in replay-capable model defaults", () => {
 		const { DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS, getThinkingRoundTripPatterns, shouldEnableThinkingRoundTrip } =
@@ -163,23 +184,27 @@ describe("getThinkingRoundTripPatterns", () => {
 });
 
 describe("getThinkingReplayStoreMode", () => {
-	it("defaults to localPlaintext", () => {
+	it("defaults to localEncrypted", () => {
 		const { getThinkingReplayStoreMode } = loadThinkingMode();
 
 		const mode = withVscodeMock({}, getThinkingReplayStoreMode);
 
-		assert.equal(mode, "localPlaintext");
+		assert.equal(mode, "localEncrypted");
 	});
 
-	it("accepts only localPlaintext or memory", () => {
+	it("keeps memory opt-in and upgrades legacy preferences to localEncrypted", () => {
 		const { getThinkingReplayStoreMode } = loadThinkingMode();
 
 		assert.equal(withVscodeMock({ thinkingReplayStore: "memory" }, getThinkingReplayStoreMode), "memory");
 		assert.equal(
-			withVscodeMock({ thinkingReplayStore: "localPlaintext" }, getThinkingReplayStoreMode),
-			"localPlaintext"
+			withVscodeMock({ thinkingReplayStore: "localEncrypted" }, getThinkingReplayStoreMode),
+			"localEncrypted"
 		);
-		assert.equal(withVscodeMock({ thinkingReplayStore: "other" }, getThinkingReplayStoreMode), "localPlaintext");
+		assert.equal(
+			withVscodeMock({ thinkingReplayStore: "localPlaintext" }, getThinkingReplayStoreMode),
+			"localEncrypted"
+		);
+		assert.equal(withVscodeMock({ thinkingReplayStore: "other" }, getThinkingReplayStoreMode), "localEncrypted");
 	});
 });
 

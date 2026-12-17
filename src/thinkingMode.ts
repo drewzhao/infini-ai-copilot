@@ -1,18 +1,7 @@
 /**
- * Default model-id patterns whose APIs require disabling thinking mode
- * because their `reasoning_content` cannot yet be round-tripped through all
- * VS Code/Copilot Chat request paths.
- *
- * - Known Xiaomi MiMo V2 model IDs: require `reasoning_content` to be
- *   echoed back on subsequent turns when the conversation contains tool
- *   calls, otherwise the API returns HTTP 400.
- * - DeepSeek V4 family: same requirement, same 400 error string.
- *
- * Both can be neutralized by never enabling thinking mode in the first
- * place. The trade-off is loss of chain-of-thought quality on these
- * models; agentic tool-call loops will still function correctly.
- *
- * Patterns support `*` as a wildcard. Comparisons are case-insensitive.
+ * Conservative guard for request paths that cannot safely replay tool history.
+ * A verified profile with its own replay preflight can override this fallback.
+ * Explicit user and workspace overrides continue to apply.
  */
 export const DEFAULT_DISABLE_THINKING_PATTERNS: readonly string[] = [
 	"mimo-v2-pro",
@@ -45,13 +34,11 @@ export const DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS: readonly string[] = [
 	"minimax*",
 ];
 
-export type ThinkingReplayStoreMode = "localPlaintext" | "memory";
+export type ThinkingReplayStoreMode = "localEncrypted" | "memory";
 
-export const DEFAULT_THINKING_REPLAY_STORE_MODE: ThinkingReplayStoreMode = "localPlaintext";
+export const DEFAULT_THINKING_REPLAY_STORE_MODE: ThinkingReplayStoreMode = "localEncrypted";
 
-type InfiniAIConfiguration = {
-	get<T>(key: string, defaultValue: T): T;
-};
+type InfiniAIConfiguration = Pick<import("vscode").WorkspaceConfiguration, "get" | "inspect">;
 
 function getInfiniAIConfiguration(): InfiniAIConfiguration {
 	// Delay the `vscode` require so pure unit tests for pattern matching can run
@@ -103,6 +90,19 @@ export function shouldDisableThinking(modelId: string, patterns: readonly string
 	return false;
 }
 
+/** A user or workspace override takes precedence even when replay is available.
+ * get() alone also returns the manifest safety defaults, which a verified replay
+ * path may override. inspect() distinguishes those from an explicit pattern. */
+export function isThinkingExplicitlyDisabled(modelId: string): boolean {
+	const cfg = getInfiniAIConfiguration();
+	const setting = "disableThinkingForModels";
+	const values = cfg.inspect?.<unknown>(setting);
+	const patterns = values
+		? (values.workspaceFolderValue ?? values.workspaceValue ?? values.globalValue)
+		: cfg.get<unknown>(setting, []);
+	return shouldDisableThinking(modelId, asPatternList(patterns));
+}
+
 /**
  * Read the effective disable-thinking pattern list from VS Code settings. User
  * patterns are additions to the built-in safety defaults, not replacements.
@@ -137,15 +137,11 @@ export function shouldEnableThinkingRoundTrip(modelId: string, patterns: readonl
 	return shouldDisableThinking(modelId, patterns);
 }
 
-/**
- * Read the replay backend selection. `localPlaintext` is the normal product
- * default; `memory` is an explicit opt-in for users who do not want replay
- * data written to disk and accept losing restart continuity.
- */
+/** Existing localPlaintext preferences upgrade to encrypted storage. */
 export function getThinkingReplayStoreMode(): ThinkingReplayStoreMode {
 	const cfg = getInfiniAIConfiguration();
 	const configured = cfg.get<unknown>("thinkingReplayStore", DEFAULT_THINKING_REPLAY_STORE_MODE);
-	return configured === "memory" || configured === "localPlaintext" ? configured : DEFAULT_THINKING_REPLAY_STORE_MODE;
+	return configured === "memory" ? "memory" : DEFAULT_THINKING_REPLAY_STORE_MODE;
 }
 
 /**

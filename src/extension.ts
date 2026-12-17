@@ -2,16 +2,13 @@ import * as vscode from "vscode";
 import { InfiniAIChatModelProvider } from "./provider";
 import { initStatusBar } from "./statusBar";
 import { registerInfiniAIChatParticipant } from "./participant";
-import { logInfo } from "./utils";
+import { logInfo, logWarn } from "./utils";
 import { registerInfiniAIModelsTreeView } from "./views/modelsView";
 import { registerInfiniAIUsageDashboard } from "./views/usageDashboard";
 import { registerInfiniAILanguageStatus } from "./views/languageStatusItem";
 import { getThinkingReplayStoreMode } from "./thinkingMode";
-import {
-	LocalJsonlThinkingReplayStorage,
-	MemoryThinkingReplayStorage,
-	thinkingReplayStore,
-} from "./thinkingReplayStore";
+import { thinkingReplayStore } from "./thinkingReplayStore";
+import { openReplayStorage } from "./replayEncryption";
 
 const DISCOVERY_CONFIGURATION_KEYS = ["infiniai.modelDiscoveryUrl", "infiniai.modelDiscoveryTimeoutMs"] as const;
 
@@ -31,29 +28,17 @@ const MODEL_VISIBILITY_CONFIGURATION_KEYS = [
 	"infiniai.visibleModels",
 ] as const;
 
-async function configureThinkingReplayStore(
-	context: vscode.ExtensionContext,
-	output: vscode.LogOutputChannel
-): Promise<void> {
-	const mode = getThinkingReplayStoreMode();
-	const storageRoot = context.storageUri ?? context.globalStorageUri;
-	const storageFile = vscode.Uri.joinPath(storageRoot, "thinking-replay-v2.jsonl");
-	const legacyStorageFile = vscode.Uri.joinPath(storageRoot, "thinking-replay-v1.json");
-	const storage = new LocalJsonlThinkingReplayStorage(storageFile.fsPath, {
-		legacyJsonFile: legacyStorageFile.fsPath,
-	});
-	if (mode === "memory") {
-		await storage.clear();
-		await thinkingReplayStore.initialize(new MemoryThinkingReplayStorage());
-		logInfo(output, "Thinking replay store initialized mode=memory");
-		return;
-	}
-
+async function configureThinkingReplayStore(context: vscode.ExtensionContext, output: vscode.LogOutputChannel) {
+	const root = (context.storageUri ?? context.globalStorageUri).fsPath;
+	const storage = await openReplayStorage(root, getThinkingReplayStoreMode(), context.secrets, (message) =>
+		logWarn(output, message)
+	);
 	await thinkingReplayStore.initialize(storage);
 	logInfo(
 		output,
-		`Thinking replay store initialized mode=localJsonl entries=${thinkingReplayStore.stats().entryCount}`
+		`Thinking replay store initialized mode=${storage.mode} entries=${thinkingReplayStore.stats().entryCount}`
 	);
+	return storage;
 }
 
 export async function activate(context: vscode.ExtensionContext) {
@@ -68,14 +53,15 @@ export async function activate(context: vscode.ExtensionContext) {
 	// Create an output channel for logging and add it to subscriptions so it is disposed with the extension
 	const output = vscode.window.createOutputChannel("InfiniAI", { log: true });
 	context.subscriptions.push(output);
-	await configureThinkingReplayStore(context, output);
+	let replayStorage = await configureThinkingReplayStore(context, output);
+	let replaySetup = Promise.resolve();
 
 	const provider = new InfiniAIChatModelProvider(ua, tokenCountStatusBarItem, output);
 	// Register the InfiniAI provider under the vendor id used in package.json
 	context.subscriptions.push(
 		provider,
 		vscode.lm.registerLanguageModelChatProvider("infiniai", provider),
-		registerInfiniAIChatParticipant(provider, output),
+		registerInfiniAIChatParticipant(provider, output, () => replayStorage.mode),
 		registerInfiniAIModelsTreeView(provider, output),
 		registerInfiniAIUsageDashboard(context, provider),
 		registerInfiniAILanguageStatus(provider),
@@ -88,12 +74,19 @@ export async function activate(context: vscode.ExtensionContext) {
 				provider.notifyModelVisibilityChanged();
 			}
 			if (event.affectsConfiguration("infiniai.thinkingReplayStore")) {
-				void configureThinkingReplayStore(context, output).catch((err) => {
-					logInfo(
-						output,
-						`Thinking replay store reconfiguration failed: ${err instanceof Error ? err.message : String(err)}`
-					);
-				});
+				replaySetup = replaySetup
+					.then(async () => {
+						if (getThinkingReplayStoreMode() === "memory") {
+							// Drain queued writes before the in-memory backend removes the old cache.
+							await thinkingReplayStore
+								.clear()
+								.catch(() => logWarn(output, "Could not clear the previous replay cache."));
+						}
+						replayStorage = await configureThinkingReplayStore(context, output);
+					})
+					.catch(() => {
+						logWarn(output, "Thinking replay store reconfiguration failed.");
+					});
 			}
 		})
 	);
@@ -102,6 +95,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
 	context.subscriptions.push(
 		vscode.commands.registerCommand("infiniai.clearThinkingReplayCache", async () => {
+			await replaySetup;
 			await thinkingReplayStore.clear();
 			vscode.window.showInformationMessage(vscode.l10n.t("InfiniAI thinking replay cache cleared."));
 		})

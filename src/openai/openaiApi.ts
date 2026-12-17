@@ -32,12 +32,7 @@ import { resolveReasoningDialectProfile } from "../reasoningDialect";
 import { applyReasoningRequestControls } from "../reasoningRequest";
 import { readSseEvents } from "../sse";
 import { StreamParseError, sanitizeForLog } from "../utils";
-import {
-	getDisableThinkingPatterns,
-	getThinkingRoundTripPatterns,
-	shouldEnableThinkingRoundTrip,
-	shouldDisableThinking,
-} from "../thinkingMode";
+import { getDisableThinkingPatterns, isThinkingExplicitlyDisabled, shouldDisableThinking } from "../thinkingMode";
 import { sanitizeKimiOpenAITools } from "../kimiToolSchema";
 import { getThinkingPartCtor } from "../proposedApi";
 import type { PendingThinkingTurn, StoredReplayCarrier, ThinkingReplayStore } from "../thinkingReplayStore";
@@ -78,10 +73,10 @@ export class OpenaiApi extends CommonApi {
 	 */
 	convertMessages(
 		messages: readonly LanguageModelChatRequestMessage[],
-		_modelConfig: { includeReasoningInRequest: boolean }
+		modelConfig: { includeReasoningInRequest: boolean }
 	): OpenAIChatMessage[] {
 		const out: OpenAIChatMessage[] = [];
-		const ThinkingPartCtor = getThinkingPartCtor();
+		const ThinkingPartCtor = modelConfig.includeReasoningInRequest ? getThinkingPartCtor() : undefined;
 		for (const m of messages) {
 			const role = mapRole(m);
 			const textParts: string[] = [];
@@ -359,17 +354,13 @@ export class OpenaiApi extends CommonApi {
 		// 	}
 		// }
 
-		// Force-disable thinking mode for models whose `reasoning_content`
-		// cannot yet be proven to round-trip through the active VS Code/Copilot
-		// Chat request path (known Xiaomi MiMo V2 model IDs, DeepSeek V4 family,
-		// plus user additions). Constructor availability alone is not a replay
-		// guarantee, so the safety list wins on stable and Insiders unless a
-		// future verified backend explicitly opts this request in.
-		const forceDisableThinking = shouldDisableThinking(modelId, getDisableThinkingPatterns());
-		const userOptedIntoRoundTrip = shouldEnableThinkingRoundTrip(modelId, getThinkingRoundTripPatterns());
-		const allowThinkingRoundTrip = userOptedIntoRoundTrip && replayPreflightSafe;
-
-		if (forceDisableThinking && !allowThinkingRoundTrip) {
+		// The provider already applied the model policy and checked the history.
+		// A caller without a verified replay path still gets the safety defaults.
+		const guarded = shouldDisableThinking(modelId, getDisableThinkingPatterns());
+		if (
+			guarded &&
+			(!replayPreflightSafe || reasoningProfile.replayRisk === "none" || isThinkingExplicitlyDisabled(modelId))
+		) {
 			applyReasoningRequestControls(orb, reasoningProfile, { thinkingMode: "disabled" });
 		}
 
@@ -387,7 +378,8 @@ export class OpenaiApi extends CommonApi {
 		progress: Progress<vscode.LanguageModelResponsePart>,
 		token: CancellationToken
 	): Promise<void> {
-		let completed = false;
+		let sawDone = false;
+		let finishReason: string | undefined;
 		try {
 			for await (const event of readSseEvents(responseBody, token)) {
 				const data = event.data.trim();
@@ -395,11 +387,14 @@ export class OpenaiApi extends CommonApi {
 					continue;
 				}
 				if (data === "[DONE]") {
-					await this.flushToolCallBuffers(progress, /*throwOnInvalid*/ false);
+					sawDone = true;
 					continue;
 				}
 				try {
 					const parsed = JSON.parse(data);
+					if (parsed.error) throw new Error("Received a provider error event");
+					const finish = parsed.choices?.[0]?.finish_reason;
+					if (typeof finish === "string" && finish) finishReason = finish;
 					this.captureUsage(parsed);
 					this.captureResponseModel(parsed);
 					await this.processDelta(parsed, progress);
@@ -409,20 +404,15 @@ export class OpenaiApi extends CommonApi {
 					);
 				}
 			}
-			completed = true;
-		} catch (err) {
-			this.abortReplayTurn();
-			throw err;
-		} finally {
-			await this.flushToolCallBuffers(progress, /*throwOnInvalid*/ false);
+			if (token.isCancellationRequested) throw new vscode.CancellationError();
+			// A clean EOF alone cannot distinguish a complete reply from a broken stream.
+			const terminal = finishReason ? finishReason === "stop" || finishReason === "tool_calls" : sawDone;
+			if (terminal) await this.flushToolCallBuffers(progress, true);
 			this.flushXmlThinkPending(progress);
-			if (completed) {
-				this.reportNoVisibleResponseFallback(progress);
-				await this.completeReplayTurn();
-			} else {
-				this.abortReplayTurn();
-			}
-			// If there's an active thinking sequence, end it first
+			this.reportNoVisibleResponseFallback(progress);
+			if (terminal && !token.isCancellationRequested) await this.completeReplayTurn();
+		} finally {
+			this.abortReplayTurn();
 			this.reportEndThinking();
 		}
 	}
@@ -603,11 +593,11 @@ export class OpenaiApi extends CommonApi {
 		return emitted;
 	}
 
-	protected override onToolCallEmitted(callId: string): void {
+	protected override onToolCallEmitted(callId: string, name: string, args: unknown): void {
 		if (!this.thinkingReplayStore || !this.pendingThinkingTurn) {
 			return;
 		}
-		this.thinkingReplayStore.recordToolCall(this.pendingThinkingTurn.turnId, callId);
+		this.thinkingReplayStore.recordToolCall(this.pendingThinkingTurn.turnId, callId, name, args);
 	}
 
 	protected override bufferThinkingContent(text: string, progress?: Progress<vscode.LanguageModelResponsePart>): void {

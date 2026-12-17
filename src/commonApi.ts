@@ -115,7 +115,7 @@ export abstract class CommonApi {
 		const id = buf.id ?? `call_${Math.random().toString(36).slice(2, 10)}`;
 		const parameters = canParse.value;
 		progress.report(new LanguageModelToolCallPart(id, buf.name, parameters));
-		this.onToolCallEmitted(id);
+		this.onToolCallEmitted(id, buf.name, parameters);
 		this._toolCallBuffers.delete(index);
 		this._completedToolCallIndices.add(index);
 	}
@@ -152,13 +152,13 @@ export abstract class CommonApi {
 						? parsed.value
 						: {};
 			progress.report(new LanguageModelToolCallPart(id, name, parameters));
-			this.onToolCallEmitted(id);
+			this.onToolCallEmitted(id, name, parameters);
 			this._toolCallBuffers.delete(idx);
 			this._completedToolCallIndices.add(idx);
 		}
 	}
 
-	protected onToolCallEmitted(_callId: string): void {}
+	protected onToolCallEmitted(_callId: string, _name: string, _args: unknown): void {}
 
 	/**
 	 * Report to VS Code for ending thinking

@@ -126,6 +126,26 @@ describe("Stable API guardrails", () => {
 		}
 	});
 
+	it("keeps replay independent of proposed thinking parts and Copilot resume flags", () => {
+		for (const file of walkFiles(RUNTIME_SOURCE_ROOT)) {
+			const content = readFileSync(file, "utf8");
+			assert.doesNotMatch(content, /COPILOT_STRIP_REASONING_ON_RESUME/, file);
+			if (/replay/i.test(path.basename(file))) {
+				assert.doesNotMatch(content, /proposedApi|LanguageModelThinkingPart|vscode\.proposed/, file);
+			}
+		}
+	});
+
+	it("keeps replay persistence a user choice that workspace settings cannot override", () => {
+		const settings = readPackageJson().contributes.configuration;
+		const replay = (Array.isArray(settings) ? settings : [settings])
+			.map((section) => section.properties?.["infiniai.thinkingReplayStore"])
+			.find(Boolean);
+		assert.equal(replay?.scope, "application");
+		assert.equal(replay?.default, "localEncrypted");
+		assert.deepEqual(replay?.enum, ["localEncrypted", "memory"]);
+	});
+
 	it("does not ship hard-gated language model metadata fields", () => {
 		for (const field of HARD_GATED_METADATA_FIELDS) {
 			const paths = findObjectPathsWithKey(BUILT_IN_INFINIAI_MODEL_METADATA, field);

@@ -140,6 +140,7 @@ export interface AnthropicStreamChunk {
 		type: "text" | "thinking" | "redacted_thinking" | "tool_use";
 		text?: string;
 		thinking?: string;
+		signature?: string;
 		data?: string;
 		id?: string;
 		name?: string;

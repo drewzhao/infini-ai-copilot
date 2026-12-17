@@ -25,20 +25,19 @@ function formatAge(ageMs: number | undefined): string {
 
 export function registerInfiniAIChatParticipant(
 	provider: InfiniAIChatModelProvider,
-	output: InfiniAILogger
+	output: InfiniAILogger,
+	getActiveReplayMode = getThinkingReplayStoreMode
 ): vscode.Disposable {
 	const participant = vscode.chat.createChatParticipant("infiniai", async (request, _context, stream, token) => {
 		try {
 			if (request.command === "doctor") {
 				const diagnostic = await provider.getDiagnostics(token);
-				const replayMode = getThinkingReplayStoreMode();
+				const replayMode = getActiveReplayMode();
 				const replayStats = thinkingReplayStore.stats();
 				const replayModeNote =
-					replayMode === "localPlaintext"
-						? vscode.l10n.t(
-								"reasoning text is persisted unencrypted in extension storage so replay survives reloads"
-							)
-						: vscode.l10n.t("nothing is written to disk; replay does not survive a reload");
+					replayMode === "localEncrypted"
+						? vscode.l10n.t("Encrypted replay history is available for matching sessions after reload.")
+						: vscode.l10n.t("Replay history stays in memory and is lost on reload.");
 				stream.markdown(
 					[
 						`## ${vscode.l10n.t("InfiniAI Doctor")}`,
@@ -69,11 +68,7 @@ export function registerInfiniAIChatParticipant(
 							(group) =>
 								`- ${vscode.l10n.t("Provider group")} \`${group.name}\`: ${group.modelCount} ${vscode.l10n.t(
 									"cached models"
-								)}${
-									group.lastError
-										? `; ${vscode.l10n.t("error")}: ${sanitizeForLog(group.lastError, 160)}`
-										: ""
-								}`
+								)}${group.lastError ? `; ${vscode.l10n.t("error")}: ${sanitizeForLog(group.lastError, 160)}` : ""}`
 						),
 						"",
 						`### ${vscode.l10n.t("Thinking replay cache")}`,
@@ -95,7 +90,9 @@ export function registerInfiniAIChatParticipant(
 				const models = await provider.getModelDescriptions(refresh, token);
 				if (models.length === 0) {
 					stream.markdown(
-						vscode.l10n.t("No InfiniAI models are cached. Add a provider group in VS Code Manage Models or retry discovery.")
+						vscode.l10n.t(
+							"No InfiniAI models are cached. Add a provider group in VS Code Manage Models or retry discovery."
+						)
 					);
 					return;
 				}
