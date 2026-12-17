@@ -39,6 +39,7 @@
 	},
 	"license": "MIT",
 	"activationEvents": [
+		"onCommand:infiniai.manageThinkingReplayCache",
 		"onCommand:infiniai.clearThinkingReplayCache",
 		"onCommand:infiniai.configureAgentEligibility",
 		"onView:infiniai.modelsView",
@@ -124,6 +125,12 @@
 				"title": "%command.openLogs.title%",
 				"category": "InfiniAI",
 				"icon": "$(output)"
+			},
+			{
+				"command": "infiniai.manageThinkingReplayCache",
+				"title": "%command.manageThinkingReplayCache.title%",
+				"category": "InfiniAI",
+				"icon": "$(history)"
 			},
 			{
 				"command": "infiniai.clearThinkingReplayCache",
@@ -215,6 +222,11 @@
 					"command": "infiniai.openSettings",
 					"when": "view == infiniai.modelsView",
 					"group": "navigation@6"
+				},
+				{
+					"command": "infiniai.manageThinkingReplayCache",
+					"when": "view == infiniai.modelsView",
+					"group": "navigation@7"
 				}
 			],
 			"view/item/context": [

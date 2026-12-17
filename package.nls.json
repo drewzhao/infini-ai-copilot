@@ -11,6 +11,7 @@
 	"command.addProviderGroup.title": "Add Provider Group",
 	"command.openManageModels.title": "Open VS Code Manage Models",
 	"command.openLogs.title": "Open InfiniAI Logs",
+	"command.manageThinkingReplayCache.title": "Manage Thinking Replay Cache",
 	"command.clearThinkingReplayCache.title": "Clear Thinking Replay Cache",
 	"provider.configuration.apiKey.title": "API Key",
 	"provider.configuration.apiKey.description": "Enter the InfiniAI API key for the Group Name you just chose. VS Code stores the key securely and keeps it associated with that provider group.",

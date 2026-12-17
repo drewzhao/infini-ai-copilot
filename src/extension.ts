@@ -4,6 +4,7 @@ import { initStatusBar } from "./statusBar";
 import { registerInfiniAIChatParticipant } from "./participant";
 import { logInfo, logWarn } from "./utils";
 import { registerInfiniAIModelsTreeView } from "./views/modelsView";
+import { registerReplayCacheCommands } from "./views/replayCache";
 import { registerInfiniAIUsageDashboard } from "./views/usageDashboard";
 import { registerInfiniAILanguageStatus } from "./views/languageStatusItem";
 import { getThinkingReplayStoreMode } from "./thinkingMode";
@@ -69,6 +70,10 @@ export async function activate(context: vscode.ExtensionContext) {
 		vscode.lm.registerLanguageModelChatProvider("infiniai", provider),
 		registerInfiniAIChatParticipant(provider, output, () => replayStorage.mode),
 		registerInfiniAIModelsTreeView(provider, output),
+		registerReplayCacheCommands(thinkingReplayStore, !!context.storageUri, async () => {
+			await replaySetup;
+			return replayStorage;
+		}),
 		registerInfiniAIUsageDashboard(context, provider),
 		registerInfiniAILanguageStatus(provider),
 		vscode.workspace.onDidChangeConfiguration((event) => {
@@ -98,14 +103,6 @@ export async function activate(context: vscode.ExtensionContext) {
 	);
 
 	logInfo(output, "InfiniAI Chat Model Provider activated.");
-
-	context.subscriptions.push(
-		vscode.commands.registerCommand("infiniai.clearThinkingReplayCache", async () => {
-			await replaySetup;
-			await thinkingReplayStore.clear();
-			vscode.window.showInformationMessage(vscode.l10n.t("InfiniAI thinking replay cache cleared."));
-		})
-	);
 }
 
 export function deactivate() {}
