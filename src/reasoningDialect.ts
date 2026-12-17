@@ -221,6 +221,8 @@ function anthropicProfile(modelId: string): ReasoningDialectProfile {
 	const isGlmDefaultThinking = /^glm-(5|4\.7)(\.|$|-)/.test(modelId) || modelId === "glm-5" || modelId === "glm-4.7";
 	return profile({
 		id: isGlmDefaultThinking ? "glm-5-default-thinking" : "anthropic-messages-compatible",
+		replayScope:
+			modelId === "glm-5.3" || modelId === "glm-5.4" ? "all-assistant-messages" : "tool-call-assistant-messages",
 		transport: "anthropic",
 		family: modelId.split(/[-_.]/)[0] || "anthropic",
 		defaultThinking: isGlmDefaultThinking ? "on" : "unknown",

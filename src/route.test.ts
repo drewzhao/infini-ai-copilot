@@ -27,6 +27,18 @@ function loadRoute(configValues: Record<string, unknown>) {
 }
 
 describe("model routing", () => {
+	it("prefers Messages for verified GLM IDs without overriding user routes or crossing gateways", () => {
+		const route = loadRoute({});
+		const split = loadRoute({ "infiniai.baseUrl": "https://example.org/v1" });
+		for (const id of ["glm-5.3", "glm-5.4"]) {
+			const model = { id, object: "model", created: 1, owned_by: "infini" };
+			assert.equal(route.resolveModelRoute(model, []).transport, "anthropic");
+			assert.equal(route.resolveModelRoute(model, [{ pattern: id, transport: "openai" }]).transport, "openai");
+			assert.equal(route.resolveModelRoute({ ...model, apiMode: "openai" }, []).transport, "openai");
+			assert.equal(split.resolveModelRoute(model, []).transport, "openai");
+			assert.equal(route.resolveModelRoute({ ...model, id: id + "-preview" }, []).transport, "openai");
+		}
+	});
 	it("prefers OpenAI-compatible routing for DeepSeek V4 defaults even when catalog metadata says Anthropic", () => {
 		const route = loadRoute({
 			"infiniai.baseUrl": "https://openai.example/v1",

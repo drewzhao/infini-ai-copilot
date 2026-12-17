@@ -172,6 +172,13 @@ function inferTransport(model: InfiniAIModelInfo): ModelTransport {
 function getCatalogPreferredTransport(model: InfiniAIModelInfo): ModelTransport | undefined {
 	const id = model.id.toLowerCase();
 	const family = model.family?.toLowerCase() ?? "";
+	// Prefer signed Messages replay only for the matching GenStudio endpoints.
+	// Never redirect credentials from a custom Chat endpoint to another host.
+	if ((id === "glm-5.3" || id === "glm-5.4") && !model.apiMode && !model.baseUrl && !model.endpointKind) {
+		const chat = defaultBaseUrl("openai").replace(/\/+$/, "");
+		const messages = defaultBaseUrl("anthropic").replace(/\/+$/, "");
+		if (chat === messages + "/v1") return "anthropic";
+	}
 	if (family === "kimi-k2" || family === "kimi-k3" || id.includes("kimi-k2") || id === "kimi-k3") {
 		return "openai";
 	}

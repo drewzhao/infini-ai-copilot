@@ -153,6 +153,15 @@ describe("resolveToolCallingCapability", () => {
 		}
 	});
 
+	it("limits newly verified tool support to exact models and respects catalog exclusions", () => {
+		const config = { verifiedPatterns: VERIFIED_TOOL_CALLING_MODEL_PATTERNS };
+		for (const id of ["glm-5.3", "glm-5.4"]) {
+			assert.equal(resolveToolCallingCapability({ id }, config), true);
+			assert.equal(resolveToolCallingCapability({ id: id + "-test" }, config), false);
+			assert.equal(resolveToolCallingCapability({ id, capabilities: { toolCalling: false } }, config), false);
+		}
+	});
+
 	it("applies the Claude family Agent policy without overriding stronger signals", () => {
 		const config = { verifiedPatterns: DEFAULT_TOOL_CALLING_MODEL_PATTERNS };
 

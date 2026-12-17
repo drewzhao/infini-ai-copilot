@@ -111,6 +111,20 @@ describe("reasoning dialect profiles", () => {
 		}
 	});
 
+	it("enables whole-history Messages replay only on the verified GLM models", () => {
+		for (const modelId of ["glm-5.3", "glm-5.4"]) {
+			const profile = resolveReasoningDialectProfile({ modelId, transport: "anthropic" });
+			assert.equal(profile.replayCarrier, "anthropic_thinking_block");
+			assert.equal(profile.replayScope, "all-assistant-messages");
+			assert.equal(profile.replayRisk, "reasoning-content-required-after-tool-call");
+			assert.equal(profile.allowsMissingReplayPayload, false);
+		}
+		for (const modelId of ["glm-5.2", "glm-5.3-flash", "glm-5.4-test", "kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
+			const profile = resolveReasoningDialectProfile({ modelId, transport: "anthropic" });
+			assert.equal(profile.replayScope, "tool-call-assistant-messages", modelId);
+		}
+	});
+
 	it("keeps unverified DeepSeek V4 OpenAI variants safe-off", () => {
 		const profile = resolveReasoningDialectProfile({
 			modelId: "deepseek-v4-experimental",
