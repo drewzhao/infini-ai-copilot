@@ -68,7 +68,34 @@ describe("Outgoing reasoning diagnostics", () => {
 		const snap = replaySnapshot(sample(true), preflight, decision, false, wire);
 		assert.equal(snap.identified, false);
 		assert.equal(snap.tools.included, 1);
+		assert.deepEqual(snap.signedThinkingBlocks, { included: 1, eligible: 1 });
 		assert.doesNotMatch(JSON.stringify(snap), /raw-|private/);
+	});
+	it("counts signed Messages thinking blocks independently from turns and never stores their contents", () => {
+		const wire = [
+			{ role: "user", content: [{ type: "thinking", thinking: "private", signature: "private" }] },
+			{
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "private thought 1", signature: "private signature 1" },
+					{ type: "thinking", thinking: "private thought 2", signature: "private signature 2" },
+					{ type: "thinking", thinking: "private thought 3" },
+					{ type: "thinking", thinking: "", signature: "private signature 4" },
+					{ type: "redacted_thinking", data: "private data" },
+					{ type: "tool_use", id: "private tool ID" },
+				],
+			},
+		];
+		const snap = replaySnapshot(sample(true), preflight, decision, true, wire);
+		assert.deepEqual(snap.signedThinkingBlocks, { included: 2, eligible: 4 });
+		assert.deepEqual(snap.tools, { included: 1, eligible: 1 });
+		assert.doesNotMatch(JSON.stringify(snap), /private/);
+		assert.equal(replaySnapshot(sample(), preflight, decision, true, wire).signedThinkingBlocks, undefined);
+		assert.equal(
+			replaySnapshot(sample(true), preflight, { ...decision, failLocalReason: "blocked" }, true, wire)
+				.signedThinkingBlocks,
+			undefined
+		);
 	});
 	it("separates identity, local rejection, history reset, conflicts and response status", () => {
 		const blocked = replaySnapshot(sample(), preflight, { ...decision, failLocalReason: "secret" }, true, [reply]);

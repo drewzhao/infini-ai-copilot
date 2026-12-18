@@ -224,14 +224,14 @@ model picker → "Manage Models" → "Add Models" → "GenStudio" → enter API 
 
 Features that landed via PR #5 (commit f58cce1) but were not anticipated by this document:
 
-### `@infiniai` chat participant — `/doctor`, `/models`, `/test`
+### Diagnostics, model discovery and connection testing
 
-- **File.** `src/participant.ts` + `chatParticipants` contribution in `package.json`.
-- **Why it stays.** Native to in-chat focus, and `/test` (a one-shot ping that exercises the configured route end-to-end) is **net-new functionality** not covered by any tree, status item, or settings page.
-- **Relationship to backlogged items.**
-  - **#8 (TreeView):** complementary — the tree is the always-visible glanceable surface; the participant is the in-chat surface. `/models` and the tree's Models node should not duplicate output verbatim; defer detailed per-model dumps to `/models`.
-  - **#14 (dependency detection):** does **not** replace the activate-time toast — `/doctor` is unreachable when Copilot Chat is missing.
-  - **#17 (commands):** `infiniai.refreshModels` is still worth shipping for non-chat surfaces (tree title-bar action, command palette); keep it alongside `/models refresh`.
+The original chat commands have moved to the Command Palette and the GenStudio **Models** view.
+These checks work without opening a chat.
+
+- **Show Diagnostics** (`src/diagnostics.ts`) opens a read-only snapshot of local discovery, storage and replay state.
+- **Refresh Models** (`genstudio.refreshModels`) updates the list. Hover over a model in **Models** to inspect its group, protocol and capabilities.
+- **Test Model Connection** (`src/testConnection.ts`) uses the selected model's group and protocol. It requires confirmation for each potentially billable request.
 
 ### Provider modernization (cache TTL, in-flight dedupe, last-good fallback, route metadata, typed errors, redacted logging)
 

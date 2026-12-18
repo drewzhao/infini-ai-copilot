@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import { canonicalResponsesMessage } from "./responses/codec";
 import { defaultProfile, isCloudProfile, type ProviderProfile } from "./providerProfile";
 import { sameDeployment, type Deployments } from "./deployments";
@@ -71,6 +72,7 @@ import {
 	executeWithRetry,
 	fetchModels,
 	fetchWithCancellation,
+	fetchWithCancellationAndTimeout,
 	formatGatewayTraceContext,
 	HttpError,
 	GenStudioLogger,
@@ -141,10 +143,6 @@ interface ModelDiscoveryStats {
 	liveOutputLimitCount: number;
 }
 
-interface GenStudioTestModelPick extends vscode.QuickPickItem {
-	readonly info: LanguageModelChatInformation;
-}
-
 interface DiagnosticSnapshot {
 	readonly latestReplay?: ReplaySnapshot;
 	readonly lastHistoryReplay?: ReplaySnapshot;
@@ -171,6 +169,8 @@ export interface ProviderGroupDiagnostic {
 }
 
 export interface GenStudioModelDescription {
+	/** Opaque handle for this discovery snapshot. Never expose a credential-derived cache key. */
+	readonly connectionId: string;
 	supportedTransports?: readonly ModelRoute["transport"][];
 	deploymentId?: string;
 	deploymentRoutes?: ProviderProfile["routes"];
@@ -374,6 +374,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	private readonly _modelDiscoveryRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private readonly _modelCredentials = new WeakMap<LanguageModelChatInformation, ModelCredentialBinding>();
 	private readonly _providerGroups = new Map<string, ProviderGroupState>();
+	private readonly _connectionIds = new WeakMap<ModelCacheEntry, string>();
 	private readonly _resolvedCacheKeysByBase = new Map<string, Map<string, string>>();
 	private _cacheGeneration = 0;
 
@@ -691,7 +692,11 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		if (!this.deployments) throw new Error("No deployment store configured.");
 		await this.deployments.switchProtocol(id, model, transport);
 	}
-	async getModelDescriptions(refresh: boolean, token: CancellationToken): Promise<GenStudioModelDescription[]> {
+	async getModelDescriptions(
+		refresh: boolean,
+		token: CancellationToken,
+		visibleOnly = false
+	): Promise<GenStudioModelDescription[]> {
 		if (refresh) {
 			await this.refreshProviderGroups(token);
 		}
@@ -701,7 +706,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			if (!entry) {
 				continue;
 			}
-			for (const info of entry.infos) {
+			const connectionId = this._connectionIds.get(entry) ?? randomUUID();
+			this._connectionIds.set(entry, connectionId);
+			const infos = visibleOnly ? getVisibleGenStudioTestModels(entry.infos, entry.models, isModelHidden) : entry.infos;
+			for (const info of infos) {
 				const model = entry.models.find((candidate) => candidate.id === info.id);
 				const current = this.toModelInfo(info, model);
 				const policy =
@@ -716,6 +724,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				const defaultRoute = resolveModelRoute(current, [], group.profile);
 				const toolCallingDecision = policy.tools;
 				descriptions.push({
+					connectionId,
 					id: info.id,
 					group: group.name,
 					supportedTransports: policy.supportedTransports,
@@ -740,59 +749,40 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		return descriptions;
 	}
 
-	async testRoute(prompt: string, token: CancellationToken): Promise<string> {
-		const group = await this.pickProviderGroup(token);
-		const entry = await this.getModelCache(group.apiKey, false, token, false, false, group.profile);
-		const candidates = getVisibleGenStudioTestModels(entry.infos, entry.models, isModelHidden);
-		if (candidates.length === 0) {
-			throw new Error("No visible GenStudio chat-capable models are available");
-		}
-		const selected = await this.pickGenStudioTestModel(entry, candidates, token);
-		const model = entry.models.find((m) => m.id === selected.id);
-		const route =
-			entry.policies?.get(selected.id)?.route ??
-			resolveModelRoute(this.toModelInfo(selected, model), this.getRouteConfigs(group.profile), group.profile);
-		const body = this.createTestRequestBody(selected.id, prompt || "Reply with OK.", route.transport);
-		const response = await this.postJsonWithRetry(
-			this.requestUrl(route, selected.id),
-			this.requestHeaders(route, group.apiKey),
-			body,
-			token
-		);
-		await response.body?.cancel();
-		return `OK: ${selected.id} via ${route.transport} in ${group.name} (${response.status})`;
-	}
-
-	private async pickGenStudioTestModel(
-		entry: ModelCacheEntry,
-		candidates: readonly LanguageModelChatInformation[],
+	/** Return undefined if discovery or settings changed while the user was confirming the test. */
+	async testRoute(
+		target: Pick<GenStudioModelDescription, "connectionId" | "group" | "id" | "transport">,
 		token: CancellationToken
-	): Promise<LanguageModelChatInformation> {
-		if (candidates.length === 1) {
-			return candidates[0];
-		}
-		const routeConfigs = this.getRouteConfigs();
-		const picks = candidates.map<GenStudioTestModelPick>((info) => {
-			const model = entry.models.find((candidate) => candidate.id === info.id);
+	): Promise<number | undefined> {
+		for (const group of this._providerGroups.values()) {
+			const entry = this._lastGoodCacheByKey.get(group.cacheKey);
+			if (!entry || group.name !== target.group || this._connectionIds.get(entry) !== target.connectionId) continue;
+			if (this.resolveCacheKey(group.apiKey, group.profile) !== group.cacheKey) return;
+			const info = entry.infos.find((item) => item.id === target.id);
+			const model = entry.models.find((item) => item.id === target.id);
+			if (!info || !model) return;
 			const route =
-				entry.policies?.get(info.id)?.route ?? resolveModelRoute(this.toModelInfo(info, model), routeConfigs);
-			return {
-				label: info.id,
-				description: route.transport,
-				detail: `${route.source} - ${route.endpointKind} - ${info.maxInputTokens.toLocaleString()}/${info.maxOutputTokens.toLocaleString()}`,
-				info,
-			};
-		});
-		const pick = await vscode.window.showQuickPick(picks, {
-			placeHolder: vscode.l10n.t("Select a GenStudio model to test"),
-			matchOnDescription: true,
-			matchOnDetail: true,
-			ignoreFocusOut: true,
-		});
-		if (!pick || token.isCancellationRequested) {
-			throw new vscode.CancellationError();
+				entry.policies?.get(info.id)?.route ??
+				resolveModelRoute(this.toModelInfo(info, model), this.getRouteConfigs(group.profile), group.profile);
+			if (route.transport !== target.transport) return;
+
+			// One approved request, without retries, conversation state or logging of response data.
+			return fetchWithCancellationAndTimeout(
+				this.requestUrl(route, info.id),
+				{
+					method: "POST",
+					redirect: "error",
+					headers: this.requestHeaders(route, group.apiKey),
+					body: JSON.stringify(this.createTestRequestBody(info.id, route.transport)),
+				},
+				token,
+				30_000,
+				async (response) => {
+					await response.body?.cancel().catch(() => {});
+					return response.status;
+				}
+			);
 		}
-		return pick.info;
 	}
 
 	private createTrackingProgress(
@@ -1813,7 +1803,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		);
 	}
 
-	private createTestRequestBody(modelId: string, prompt: string, transport: string): unknown {
+	private createTestRequestBody(modelId: string, transport: ModelRoute["transport"]): unknown {
+		const prompt = "Reply with OK.";
 		if (transport === "responses")
 			return { model: modelId, input: prompt, store: false, stream: true, max_output_tokens: 128 };
 		if (transport === "anthropic") {
@@ -2115,34 +2106,6 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			}
 		}
 		return total;
-	}
-
-	private async pickProviderGroup(token: CancellationToken): Promise<ProviderGroupState> {
-		const groups = [...this._providerGroups.values()].sort((a, b) => a.name.localeCompare(b.name));
-		if (groups.length === 0) {
-			throw new Error("No GenStudio provider group is available. Add one in VS Code Manage Models.");
-		}
-		if (groups.length === 1) {
-			return groups[0];
-		}
-		const pick = await vscode.window.showQuickPick(
-			groups.map((group) => ({
-				label: group.name,
-				description: vscode.l10n.t(
-					"{0} cached models",
-					this._lastGoodCacheByKey.get(group.cacheKey)?.infos.length ?? 0
-				),
-				group,
-			})),
-			{
-				placeHolder: vscode.l10n.t("Select a GenStudio provider group"),
-				ignoreFocusOut: true,
-			}
-		);
-		if (!pick || token.isCancellationRequested) {
-			throw new vscode.CancellationError();
-		}
-		return pick.group;
 	}
 
 	private resolveCacheKey(apiKey: string, profile?: ProviderProfile): string {

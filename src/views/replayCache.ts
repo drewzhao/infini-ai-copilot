@@ -57,7 +57,9 @@ async function switchMode(target: ThinkingReplayStoreMode, ready: () => Promise<
 		);
 	} else if (active.mode !== target) {
 		void vscode.window.showWarningMessage(
-			vscode.l10n.t("The requested storage mode is not active. Run @genstudio /doctor to check the current mode.")
+			vscode.l10n.t(
+				"The requested storage mode is not active. Run GenStudio: Show Diagnostics to check the current mode."
+			)
 		);
 	} else {
 		void vscode.window.showInformationMessage(
@@ -134,7 +136,7 @@ export function registerReplayCacheCommands(
 						summary,
 						pending,
 						vscode.l10n.t(
-							"Sizes count reasoning data before encryption. Run @genstudio /doctor in chat to check replay."
+							"Sizes count reasoning data before encryption. Run GenStudio: Show Diagnostics to check replay."
 						),
 						active.cleanupFailed
 							? vscode.l10n.t(

@@ -373,6 +373,7 @@ describe("GenStudioChatModelProvider resolved model policy", () => {
 			settings.hiddenModels = [model.id];
 			provider.notifyModelVisibilityChanged();
 			assert.deepEqual(await visible(), []);
+			assert.deepEqual(await provider.getModelDescriptions(false, token, true), []);
 			const [view] = await provider.getModelDescriptions(false, token);
 			assert.equal(view.id, model.id);
 			assert.equal(view.toolCalling, true);

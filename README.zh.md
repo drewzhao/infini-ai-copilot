@@ -18,6 +18,7 @@
 - [模型控制项与 Agents](#模型选择器控制项)
 - [路由与协议切换](#路由与协议切换)
 - [思考与回放](#为思考模型避免-http-400)
+- [检查配置和测试模型连接](#检查配置和测试模型连接)
 - [管理本地推理历史](#管理本地推理历史)
 - [查看本地用量](#查看本地用量)
 - [命令参考](#命令参考)
@@ -31,7 +32,7 @@
 4. 只使用一个 API Key 时，保留默认的 **Group Name** `GenStudio`。使用多个 API Key 时，按用途为分组命名，例如 `Work` 或 `Personal`。在下一个提示框中输入 GenStudio API Key。
 5. 返回 Chat，从模型选择器中选择一个 GenStudio 模型，发送一条消息。例如，请模型解释当前文件中的一个函数。
 
-使用[内置推理回传设置的模型](#为思考模型避免-http-400)时，保留默认的协议和推理设置即可。如果没有看到模型，请在 Chat 中运行 `@genstudio /doctor`，检查分组和模型列表。
+使用[内置推理回传设置的模型](#为思考模型避免-http-400)时，保留默认的协议和推理设置即可。如果没有看到模型，请[检查分组并刷新模型列表](#没有模型出现)。
 
 如果还要连接另一个网关，请[添加部署](#添加部署或账号)，为它单独设置 API Key。扩展会先显示缓存中的模型，再在后台更新列表。要手动重试，请运行 **GenStudio: 刷新模型列表**。
 
@@ -75,8 +76,7 @@ API 字段，不会发送给 GenStudio，也不会影响请求或 API Key 是否
 - **GenStudio** 活动栏的 **模型** 树用于查看分组状态、刷新模型、控制提供方可见性、配置逐模型 Agent
   可用性和切换协议。
 - **本地用量** 面板根据流式响应在本地记录请求用量，支持导出 CSV，并通过 VS Code 原生确认框清空记录。
-- `@genstudio /doctor`、`@genstudio /models`、`@genstudio /models refresh` 和 `@genstudio /test` 用于诊断、
-  模型清单和最小连通性测试，不会替代通用聊天助手。
+- 在**模型**视图中展开**操作**，可以[检查配置和测试模型连接](#检查配置和测试模型连接)。也可以从命令面板运行这些命令。
 
 ## 使用前提
 
@@ -106,12 +106,11 @@ npm run build
 
 1. 使用 VS Code `1.130+` 打开本仓库。
 2. 按 `F5` 启动 Extension Development Host。
-3. 在开发主机中通过模型选择器添加 GenStudio 模型，或运行 `@genstudio /doctor`。
+3. 在开发主机中通过模型选择器添加 GenStudio 模型，或运行 **GenStudio: 查看诊断信息**。
 
 ## 激活与日志
 
-扩展保持懒加载。VS Code 会在稳定语言模型提供方、聊天参与者贡献点被使用时，或打开 GenStudio
-视图和命令时自动激活扩展。
+使用 GenStudio 模型、打开 GenStudio 视图或运行 GenStudio 命令时，VS Code 会自动激活扩展。
 
 日志写入名为 `GenStudio` 的 VS Code `LogOutputChannel`。扩展会脱敏 API Key、认证头、提示词、工具结果、图片数据和完整响应体。
 
@@ -137,9 +136,7 @@ npm run build
 - `genstudio.modelRoutes` 为默认分组指定模型使用的协议。扩展使用第一条匹配模型 ID 的 `pattern` 规则中的 `transport` 值。详见[路由与协议切换](#路由与协议切换)。
 - `genstudio.imageInputModels`: 为匹配的模型 ID 强制启用图片输入能力。支持 `*` 通配符。
 - `genstudio.disableImageInputModels`: 为匹配的模型 ID 强制禁用图片输入能力。支持 `*` 通配符。
-- `genstudio.toolCallingModels`: 为匹配的模型 ID 强制启用工具调用和 VS Code Agent 可用性。当 API 未声明工具调用能力时，扩展按模型 ID 和协议查询内置配置，并默认将所有
-  `claude-*` 模型标记为 Agent 可用。精确覆盖建议使用 **GenStudio: 配置 Agent 可用性**；高级
-  通配符可直接编辑此设置。Claude 系列默认值只控制选择器资格，不保证每条 GenStudio 上游路由当前可用。
+- `genstudio.toolCallingModels` 为指定模型启用工具调用，允许在 Agent 中选择该模型。建议通过 **GenStudio: 配置 Agent 可用性** 选择单个模型。需要使用 `*` 通配符时，再直接编辑此设置。
 - `genstudio.disableToolCallingModels`: 为匹配的模型 ID 强制禁用工具调用和 Agent 可用性，优先级高于
   `genstudio.toolCallingModels`。没有 API、扩展或用户确认的未知模型默认不会被标记为 Agent 可用。
 - `genstudio.disableThinkingForModels` 用于关闭指定模型的思考模式。所选模型和协议需支持关闭思考。手动添加的禁用规则优先于内置和自定义的回传规则，详见[为思考模型避免 HTTP 400](#为思考模型避免-http-400)。
@@ -184,18 +181,18 @@ Vertex 路由会把最大输出 token 映射到 `generationConfig.maxOutputToken
 
 ### Agents 窗口
 
-模型只有在 API 元数据、扩展默认值或用户覆盖确认工具调用能力后，才会被导出到 VS Code Agents 窗口。
-API 未声明能力时，扩展默认允许所有 `claude-*` 模型，以及通过工具调用与工具结果回放探测的精确模型
-ID。未知模型保持不可用。
+扩展会根据当前协议判断模型能否调用工具。将鼠标指针移到 **GenStudio** > **模型** 中的模型上，可以查看所用协议和判断依据。
+
+在 GenStudio 公有云上，如果服务没有说明工具调用能力，扩展优先使用该模型的内置配置，再参考模型系列的默认设置。例如，`deepseek-v4.1-flash-1017` 默认使用 Messages，`deepseek-v4.1-flash-1214` 默认使用 Chat Completions。切换协议后，扩展会重新判断。能否在重启后回传推理内容，还取决于所选模型和协议的回传设置。
 
 从命令面板、模型树工具栏或模型行上下文菜单运行 **GenStudio: 配置 Agent 可用性**：
 
-- **Automatic (Recommended)** 使用 API 与扩展元数据，包括 `claude-*` 系列策略。
+- **Automatic (Recommended)** 按当前协议自动判断。无法确认工具调用能力时，模型仍可用于普通聊天。
 - **Enable for Agent** 为一个精确模型 ID 添加用户启用覆盖。它只能修改声明元数据，不能给上游模型增加
   工具能力。
 - **Disable for Agent** 阻止该模型 ID 出现在 Agent 选择器中。
 
-将鼠标指针移到模型上，可以查看 Agent 工具是否可用及原因。手动更改 Agent 可用性会影响所有分组和部署中相同 ID 的模型。命令不会静默改写通配符；如果通配符阻止所选
+手动更改 Agent 可用性会影响所有分组和部署中相同 ID 的模型。命令不会静默改写通配符；如果通配符阻止所选
 结果，它会引导用户打开设置。能力更改只在本地重建缓存元数据，不会重新请求模型目录。
 
 打开 Agents 窗口前，可以在 **Manage Models** 中设置思考模式、推理强度和输出上限。VS Code 1.130 的 Agents 窗口不显示这些选项，还会用 `vendor/model` 标识模型。使用该版本时，请避免在多个 GenStudio 分组中添加同一模型。VS Code 1.151 可以在模型标识中保留已有的分组名，也能传递模型支持的推理强度选项。其他模型设置仍请在 **Manage Models** 中配置。
@@ -203,6 +200,8 @@ ID。未知模型保持不可用。
 ## 路由与协议切换
 
 扩展通过 `/v1/models` 获取当前密钥可用的模型列表。在 **GenStudio** 的**模型**视图中，将鼠标指针移到模型上，可以查看所用协议、工具调用和图片输入能力，以及上下文长度和输出上限的来源。使用公有云时，扩展会根据内置的模型配置补充接口未提供的信息。工具调用成功，只能说明该模型能调用工具。重启后能否回传历史推理，需要单独验证。
+
+在 GenStudio 公有云上，扩展会为部分 GPT 模型自动选择 Responses 并启用工具。使用 Agent 时，建议保留 Responses。切换到 Chat Completions 后，调用工具可能失败，也无法回传此前通过 Responses 收到的加密推理内容。您手动选择的协议和工具开关仍然优先生效。
 
 | API 协议 | `transport` 值 | 网关根地址后的路径 |
 | --- | --- | --- |
@@ -219,7 +218,7 @@ ID。未知模型保持不可用。
 
 1. 运行 **GenStudio: 切换模型协议**，根据部署名或分组名选中对应的模型。
 2. 选择 **OpenAI Chat Completions**、**Anthropic Messages** 或 **OpenAI Responses**。要撤销这次选择，请选择 **重置精确覆盖**，让其他匹配的规则或默认设置生效。Vertex 可由扩展自动选择，也可在默认分组的 `genstudio.modelRoutes` 中指定 `vertex`。
-3. 新建对话，运行 `@genstudio /models` 核对所用协议。
+3. 在 GenStudio 的**模型**视图中，将鼠标指针移到模型名称上，核对协议后新建对话。
 
 如果是通过**管理部署和账号**添加的模型，切换协议只影响当前部署下的这款模型。对于默认分组，命令会将模型 ID 写入用户设置 `genstudio.modelRoutes`，排在匹配的通配符规则之前。更换协议时，扩展会移除这条规则中原先指定的 `baseUrl`。
 
@@ -231,6 +230,7 @@ ID。未知模型保持不可用。
 | --- | --- | --- |
 | `kimi-k3`、`kimi-k3.1-pro`、`deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` 中的推理正文 |
 | `glm-5.3`、`glm-5.4` | Anthropic Messages | 按原顺序排列的 `thinking` 内容块，以及模型返回的签名 |
+| 默认使用 Responses 的 GPT 模型 | OpenAI Responses | 模型返回的原始输出项，包括其中的加密推理内容（如有） |
 
 例如，通过 Messages 使用上表中的 GLM 模型时，Agent 可能同时读取两个文件。扩展会把两份结果放在同一条消息中发回模型，并保留各自的调用 ID，方便模型区分每份内容来自哪个文件。
 
@@ -258,7 +258,9 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 
 要在重载后恢复推理历史，请保留 `genstudio.thinkingReplayStore` 的默认值 `"localEncrypted"`，并在同一工作区使用相同的部署、API Key、服务地址、模型和协议继续原会话。无法识别会话的请求不能从磁盘恢复推理历史。
 
-运行 `@genstudio /doctor` 可查看推理历史的保存方式，以及最近一次请求中普通回复和工具调用的推理回传情况。请先核对模型，最近一次请求也可能来自后台任务。诊断摘要不显示消息正文，也无法判断模型是否使用了回传的推理内容。
+要检查普通回复或工具调用的推理回传情况，请运行 **GenStudio: 查看诊断信息**。当前窗口的最近一次请求可能来自其他对话或后台任务。如果报告单独列出了最近一次包含助手历史消息的请求，请先查看这条记录，核对模型和协议。
+
+例如，“工具调用 2/3 轮”表示本次请求需要带回 3 轮工具调用的推理内容，实际带回了 2 轮。使用 Messages 时，报告会单独统计同时包含正文和签名的推理块。使用 Responses 时，报告统计的是带有 `encrypted_content` 的轮次。收到完整回复也可能只回传了部分推理内容。
 
 ### 各协议使用的推理字段
 
@@ -266,6 +268,23 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 - 使用 MiniMax 的分离推理模式时，扩展会发送 `reasoning_split: true`，并回传 `assistant.reasoning_details`。
 - 通过 Anthropic Messages 接入时，扩展会回传原有的推理内容块和对应的签名。上表中的两款 GLM 模型还支持回传普通回复的推理内容。其他支持回传的 Messages 模型按工具调用 ID 恢复推理内容。
 - 通过 Responses 接入时，扩展设置 `store: false`，每次请求都带上会话历史，省略 `previous_response_id`。启用推理回传后，扩展会从 `response.completed` 保存普通回复和工具调用的原始输出项，包括并行工具调用。匹配成功时，扩展会原样发回这些输出项，保留其中的 ID、摘要和 `encrypted_content`。对于没有匹配记录的那一轮，扩展只发送可见的历史消息和工具数据。请求中带有 `encrypted_content` 只能证明扩展已回传该字段，服务端是否用它恢复推理仍需单独确认。
+
+## 检查配置和测试模型连接
+
+在命令面板中运行 **GenStudio: 查看诊断信息**，或在 GenStudio 的**模型**视图中展开**操作**，选择**查看诊断信息**。您可以查看分组数量、上次获取模型列表的结果和推理历史的保存方式。再次运行命令即可更新报告。
+
+这份只读报告使用本机已有的数据，不会向模型发送请求。报告不包含 API Key、提示词或推理正文。分享前请检查模型 ID 是否可以公开。
+
+要确认某个模型能否连接，请按以下步骤操作。
+
+1. 运行 **GenStudio: 刷新模型列表**，重新获取各分组的模型。如果刷新失败，扩展会保留上次成功获取的列表。您可以从错误提示中打开模型管理窗口或查看日志。
+2. 在**模型**视图中，将鼠标指针移到模型名称上，查看分组、协议、Agent 可用性、图片输入支持情况和输入输出长度限制。
+3. 右键点击目标模型，选择**测试模型连接**。也可以在命令面板中运行 **GenStudio: 测试模型连接**，从列表中选择可见的模型。
+4. 核对分组和协议后确认。扩展会向所选模型发送一条简短的请求，可能产生费用。请求不包含对话历史或文件。
+
+VS Code 不会把您填写的分组名称传给扩展。模型视图和确认窗口可能显示“提供方配置 1”这样的编号。使用多个账号时，请从模型视图中右键点击相应分组的模型，避免选错账号。
+
+测试通过表示接口接受了请求。要检查工具调用，请让 Agent 读取一个文件。
 
 ## 管理本地推理历史
 
@@ -281,7 +300,7 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 
 在 **GenStudio** 的**用量**视图中，展开对应的模型和协议，可查看缓存读取量、写入量和首个 Token 的延迟。
 
-**缓存读取比例**反映模型服务端复用了多少输入内容。扩展用缓存读取的 Token 总数除以输入 Token 总数。只有缓存数据完整的请求才计入这两项总数。破折号表示数据不可用。要查看本地推理历史是否已回传，请运行 `@genstudio /doctor`。
+**缓存读取比例**反映模型服务端复用了多少输入内容。扩展用缓存读取的 Token 总数除以输入 Token 总数。只有缓存数据完整的请求才计入这两项总数。破折号表示数据不可用。要查看本地推理历史是否已回传，请运行 **GenStudio: 查看诊断信息**。
 
 ## 命令参考
 
@@ -290,6 +309,8 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 | 命令 | ID | 作用 |
 | --- | --- | --- |
 | **GenStudio: 刷新模型列表** | `genstudio.refreshModels` | 取消当前模型发现，并以可取消进度显式重试所有已解析分组。 |
+| **GenStudio: 查看诊断信息** | `genstudio.showDiagnostics` | 打开只读报告，查看本机配置、模型列表的获取情况和最近一次请求的摘要。 |
+| **GenStudio: 测试模型连接** | `genstudio.testModelConnection` | 确认后向所选模型发送简短请求，可能产生费用。 |
 | **GenStudio: 从 GenStudio 提供方列表中排除模型** | `genstudio.hideModel` | 在扩展返回模型给 VS Code 前排除所选模型 ID。 |
 | **GenStudio: 在 GenStudio 提供方列表中包含模型** | `genstudio.showModel` | 包含所选模型 ID，并覆盖匹配的隐藏模式。 |
 | **GenStudio: 重置 GenStudio 提供方模型筛选** | `genstudio.showAllModels` | 清除显式包含、排除和隐藏模式，使所有已发现模型在提供方层可见。 |
@@ -302,13 +323,6 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 | **GenStudio: 打开 GenStudio 日志** | `genstudio.openLogs` | 打开 `GenStudio` 输出通道。 |
 | **GenStudio: 管理推理历史** | `genstudio.manageThinkingReplayCache` | 查看存储详情，更改保存方式，或清除一个或全部模型的推理历史。 |
 | **GenStudio: 清除推理历史缓存** | `genstudio.clearThinkingReplayCache` | 确认后清除所示范围内全部模型的本地推理历史。 |
-
-聊天参与者命令：
-
-- `@genstudio /doctor`
-- `@genstudio /models`
-- `@genstudio /models refresh`
-- `@genstudio /test`
 
 ## 稳定 API 策略
 
@@ -326,8 +340,6 @@ Marketplace 清单不声明任何 `enabledApiProposals`，也不包含 proposed 
 扩展不依赖以下命令、标识或提案阶段的 API。
 
 - Copilot 私有命令或扩展 ID
-- `chatParticipantAdditions`
-- `defaultChatParticipant`
 - `languageModelProxy`
 - `targetChatSessionType`
 - `requiresAuthorization`
@@ -340,11 +352,11 @@ Marketplace 清单不声明任何 `enabledApiProposals`，也不包含 proposed 
 
 ### 从旧版本升级
 
-更新后，请运行 **Developer: Reload Window** 重新加载窗口。扩展名称已改为 **GenStudio Provider for Copilot**。原来的 `InfiniAI` 分组无需改名，也无需重新输入 API Key。在 Chat 中请使用 `@genstudio`。原有快捷键仍然有效，添加快捷键时请使用 [GenStudio 命令 ID](#命令参考)。
+更新后，请运行 **Developer: Reload Window** 重新加载窗口。扩展名称已改为 **GenStudio Provider for Copilot**。原来的 `InfiniAI` 分组无需改名，也无需重新输入 API Key。请在命令面板中查看诊断信息或测试模型连接。原有快捷键仍然有效，添加快捷键时请使用 [GenStudio 命令 ID](#命令参考)。
 
 - **旧对话仍可查看**。首次在工作区中启用 0.7.0 时，扩展会清除该工作区中旧版的明文推理缓存，保留 VS Code 聊天记录。如果继续旧对话时，模型提示缺少此前工具调用的推理内容，请新建对话。新的推理记录默认[在本机加密保存](#管理本地推理历史)。
 - **沿用原有设置**。扩展仍会读取 `infiniai.*` 设置。同一作用域内，您明确指定的 `genstudio.*` 值优先。`genstudio.gatewayUrl` 留空时，用户设置中的旧地址仍然有效。扩展会忽略工作区中的网关地址和路由设置。请先[核对配置](#配置)，再将可信的值移到用户设置中。
-- **检查连接**。在 Chat 中运行 `@genstudio /doctor` 核对地址和协议。如果找不到模型，请运行 `@genstudio /models refresh`。要恢复默认值，请删除新旧名称下的对应设置，再重新加载窗口。
+- **检查连接**。在**模型**视图中核对协议，再[测试模型连接](#检查配置和测试模型连接)。要恢复默认值，请删除新旧名称下的对应设置，再重新加载窗口。
 
 ### 没有模型出现
 
@@ -352,7 +364,7 @@ Marketplace 清单不声明任何 `enabledApiProposals`，也不包含 proposed 
 
 1. 对于单独添加的部署，运行 **GenStudio: 管理部署和账号**，核对网关地址，必要时更换密钥。
 2. 对于默认分组，打开 **VS Code 管理模型**，确认提供方分组和 API Key。检查 `genstudio.gatewayUrl`，该项留空时再检查旧版地址设置。
-3. 运行 **GenStudio: 刷新模型列表**。如果刷新失败，运行 `@genstudio /doctor` 查看最近一次错误。
+3. 运行 **GenStudio: 刷新模型列表**。如果刷新失败，请运行 **GenStudio: 查看诊断信息** 检查分组和模型列表的获取情况。要查看错误详情，请运行 **GenStudio: 打开 GenStudio 日志**。
 4. 如果刷新成功但仍找不到模型，请检查扩展的模型筛选设置和 VS Code 中的模型可见性。
 
 ### 普通选择器中可见，但 Agents 中缺失

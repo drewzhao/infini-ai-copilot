@@ -3,7 +3,7 @@ import { registerDeployments } from "./views/deployments";
 import * as vscode from "vscode";
 import { GenStudioChatModelProvider } from "./provider";
 import { initStatusBar } from "./statusBar";
-import { registerGenStudioChatParticipant } from "./participant";
+import { registerDiagnostics } from "./diagnostics";
 import { logInfo, logWarn } from "./utils";
 import { registerGenStudioModelsTreeView } from "./views/modelsView";
 import { registerReplayCacheCommands } from "./views/replayCache";
@@ -75,7 +75,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		provider,
 		registerDeployments(context.secrets, deployments, () => provider.invalidateDeployments()),
 		vscode.lm.registerLanguageModelChatProvider("infiniai", provider),
-		registerGenStudioChatParticipant(provider, output, () => replayStorage.mode),
+		registerDiagnostics(provider, () => replayStorage.mode, extVersion),
 		registerGenStudioModelsTreeView(provider, output),
 		registerReplayCacheCommands(thinkingReplayStore, !!context.storageUri, async () => {
 			await replaySetup;
@@ -115,6 +115,7 @@ export async function activate(context: vscode.ExtensionContext) {
 	for (const { command } of context.extension.packageJSON.contributes.commands as { command: string }[]) {
 		if (!command.startsWith("genstudio.")) continue;
 		const legacy = command.replace(/^genstudio\./, "infiniai.");
+		if (!context.extension.packageJSON.activationEvents.includes("onCommand:" + legacy)) continue;
 		context.subscriptions.push(
 			vscode.commands.registerCommand(legacy, (...args: unknown[]) => vscode.commands.executeCommand(command, ...args))
 		);

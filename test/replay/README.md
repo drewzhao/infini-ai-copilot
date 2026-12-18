@@ -43,7 +43,7 @@ Filter with `--model ID` or raise `--restarts` to 5 or 10. Report paths must be 
 
 ## Responses
 
-The offline test uses the fictional model `example-reasoner`. The simulated host sets `genstudio.modelRoutes` to select Responses and `genstudio.toolCallingModels` to enable tools for that exact ID. The worker sends discovery and Responses requests to an authenticated loopback relay. The relay generates all replies locally. This test requires no credentials and makes no claims about live model support.
+The manual-override test uses the fictional model `example-reasoner`. The simulated host sets `genstudio.modelRoutes` to select Responses and `genstudio.toolCallingModels` to enable tools for that exact ID. The worker sends discovery and Responses requests to an authenticated loopback relay. The relay generates all replies locally. This test requires no credentials and makes no claims about live model support.
 
 ```sh
 npm run compile
@@ -51,7 +51,9 @@ node --test test/replay/gpt-wire.test.mjs
 node test/replay/gpt-session.mjs --dry-run
 ```
 
-For an optional live check, set `MODEL_ID` to an exact model ID you can use with Responses and tools. There is no default live model. Supply `GENSTUDIO_API_KEY` securely to the parent process. The runner applies the same user overrides and makes four model-list requests and seven billable Responses requests to `cloud.infini-ai.com`. Use a new report path outside the repository.
+The offline suite also tests cloud model defaults with synthetic discovery and no user overrides. It checks that an unknown model cannot pass by inheriting manual settings.
+
+For an optional live check, set `MODEL_ID` to an exact model ID you can use with Responses and tools. There is no default live model. Supply `GENSTUDIO_API_KEY` securely to the parent process. By default, the runner applies the same user overrides as the manual test and requires a tool call. Add `--defaults` to omit both overrides and use automatic tool choice. A complete run makes four model-list requests and seven billable Responses requests to `cloud.infini-ai.com`. Use a new report path outside the repository.
 
 ```sh
 node test/replay/gpt-session.mjs --live --model "$MODEL_ID" --report ../responses-live.json

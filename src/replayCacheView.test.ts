@@ -129,7 +129,7 @@ describe("Replay cache management UI", () => {
 		assert.equal(h.views[0].options.placeHolder, "Encrypted on this device");
 		assert.match(h.views[0].options.title!, /Current workspace/);
 		assert.match(h.info[0].flags!.detail, /1 \/ 2000 entries · 12 B \/ 16.0 MiB · up to 7 days/);
-		assert.match(h.info[0].flags!.detail, /@genstudio \/doctor/);
+		assert.match(h.info[0].flags!.detail, /GenStudio: Show Diagnostics/);
 		assert.doesNotMatch(JSON.stringify([h.views, h.info]), /private-text|private-tool-call/);
 		assert.deepEqual(h.errors, []);
 		h.disposable.dispose();

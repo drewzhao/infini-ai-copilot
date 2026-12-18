@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Default supported GPT models on GenStudio Cloud to Responses with Agent tools and encrypted reasoning replay.
+  Confirm before switching them to Chat Completions. Existing protocol and tool overrides still apply.
+- Select the default protocol and Agent tools together on GenStudio Cloud. The model picker,
+  Models view and outgoing requests now reflect tool availability after a protocol change.
+- Use **GenStudio: Show Diagnostics** to inspect model discovery and reasoning replay offline.
+  Open **GenStudio: Test Model Connection** to check a model after confirming the request.
+  Both commands are available in the Command Palette and the GenStudio Models view.
+- Removed the deprecated chat participant. Use the Models view to inspect and refresh
+  the model list. Existing provider groups, API keys and model routes continue to work.
+
 ## [0.7.0] - 2026-12-18
 
 **InfiniAI Provider for Copilot is now GenStudio Provider for Copilot.**
