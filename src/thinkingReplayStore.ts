@@ -169,6 +169,7 @@ function byteLength(input: string): number {
 export function isStoredReplayCarrier(value: ReplayCarrier): value is StoredReplayCarrier {
 	return (
 		value === "responses_output" ||
+		value === "vertex_parts" ||
 		value === "reasoning_content" ||
 		value === "reasoning_details" ||
 		value === "think_tag_content" ||
@@ -702,7 +703,9 @@ export class ThinkingReplayStore {
 		const reasoningSignature =
 			single?.type === "thinking" ? single.signature : pending.signatureChunks.join("") || undefined;
 		const hasReplayPayload =
-			pending.carrier === "reasoning_details" || pending.carrier === "responses_output"
+			pending.carrier === "reasoning_details" ||
+			pending.carrier === "responses_output" ||
+			pending.carrier === "vertex_parts"
 				? !!reasoningDetails
 				: !!(reasoningContent || redactedThinkingData || anthropicBlocks);
 		const observedWithoutReplayPayload =

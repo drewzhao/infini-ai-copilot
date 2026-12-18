@@ -14,6 +14,7 @@ export type CurrentTurnThinkingControlSpec =
 
 export type ReplayCarrier =
 	| "responses_output"
+	| "vertex_parts"
 	| "none"
 	| "reasoning_content"
 	| "reasoning_details"

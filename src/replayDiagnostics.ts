@@ -10,7 +10,7 @@ interface Counts {
 
 export interface ReplaySnapshot {
 	readonly model: string;
-	readonly protocol: "Messages" | "Chat Completions" | "Responses";
+	readonly protocol: "Messages" | "Chat Completions" | "Responses" | "Gemini";
 	readonly createdAt: number;
 	readonly delivery: Delivery;
 	readonly thinking: "on" | "off" | "automatic";
@@ -19,6 +19,7 @@ export interface ReplaySnapshot {
 	readonly tools: Readonly<Counts>;
 	/** Messages only. Count thinking blocks with both text and a signature, independent of turn counts. */
 	readonly signedThinkingBlocks?: Readonly<Counts>;
+	readonly omittedEmptySignatures?: number;
 	readonly empty: number;
 	readonly identified: boolean;
 }

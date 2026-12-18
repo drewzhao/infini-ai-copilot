@@ -36,6 +36,25 @@ export function normalizeToolArguments(input: string): unknown {
 	}
 }
 
+/**
+ * A tool-only reply may acquire an empty content part when the host rebuilds
+ * the conversation. Normalize only the visible projection used for lookup.
+ * Never trim substantive text or rewrite the original provider output.
+ */
+export function canonicalAssistantMessage(message: OpenAIChatMessage): OpenAIChatMessage {
+	if (message.role !== "assistant") return message;
+	const content = message.content;
+	if (Array.isArray(content) && !content.every((part) => part.type === "text")) return message;
+	const text = Array.isArray(content) ? content.map((part) => part.text ?? "").join("") : content;
+	const calls = message.tool_calls?.length ? message.tool_calls : undefined;
+	const canonical: OpenAIChatMessage = {
+		...message,
+		content: calls && !text?.trim() ? undefined : text || undefined,
+	};
+	if (!calls) delete canonical.tool_calls;
+	return canonical;
+}
+
 function canonicalOpenAIMessage(message: OpenAIChatMessage): Record<string, unknown> {
 	const content =
 		typeof message.content === "string"
