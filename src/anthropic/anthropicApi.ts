@@ -34,6 +34,41 @@ import type { StoredAnthropicThinkingBlock } from "../anthropicReplay";
 import { sanitizeKimiOpenAITools } from "../kimiToolSchema";
 import { getDefaultRequestThinkingMode } from "../thinkingPolicy";
 
+// VS Code may emit one user message per tool result. Messages expects a single
+// reply to each assistant batch, with all results before any other user content.
+function groupToolResults(messages: readonly AnthropicMessage[]): AnthropicMessage[] {
+	const grouped: AnthropicMessage[] = [];
+	for (let i = 0; i < messages.length; i++) {
+		const message = messages[i];
+		grouped.push(message);
+		if (message.role !== "assistant" || !Array.isArray(message.content)) continue;
+
+		const calls = message.content.filter((block) => block.type === "tool_use");
+		if (!calls.length) continue;
+		const pending = new Set(calls.map((call) => call.id));
+		if (pending.size !== calls.length || pending.has("")) continue;
+
+		// Consume only a complete, unambiguous batch. Never look past unrelated
+		// text, another turn, or a duplicate/unknown result to find a missing ID.
+		const results: AnthropicToolResultBlock[] = [];
+		for (let j = i + 1; j < messages.length; j++) {
+			const reply = messages[j];
+			if (reply.role !== "user" || !Array.isArray(reply.content)) break;
+			const batch = reply.content.filter((block) => block.type === "tool_result");
+			if (!batch.length || !batch.every((block) => pending.delete(block.tool_use_id))) break;
+			results.push(...batch);
+			if (!pending.size) {
+				const trailing = reply.content.filter((block) => block.type !== "tool_result");
+				grouped.push({ ...reply, content: [...results, ...trailing] });
+				i = j;
+				break;
+			}
+			if (batch.length !== reply.content.length) break;
+		}
+	}
+	return grouped;
+}
+
 export interface AnthropicApiOptions {
 	readonly thinkingReplayStore?: ThinkingReplayStore;
 	readonly pendingThinkingTurn?: PendingThinkingTurn;
@@ -245,6 +280,8 @@ export class AnthropicApi extends CommonApi {
 		maxOutputTokens?: number
 	): any {
 		const arb = rb as AnthropicRequestBody;
+		// Keep the original VS Code message boundaries for persisted replay keys.
+		arb.messages = groupToolResults(arb.messages);
 		// Set max_tokens (required for Anthropic)
 		// if (um?.max_tokens !== undefined) {
 		// 	arb.max_tokens = um.max_tokens;
