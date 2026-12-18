@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 
 import type { GenStudioChatModelProvider, GenStudioModelDescription } from "./provider";
-import { sanitizeForLog } from "./utils";
+import { sanitizeForLog, StreamParseError } from "./utils";
 import { formatTransport } from "./views/formatTransport";
 
 type ConnectionProvider = Pick<GenStudioChatModelProvider, "getModelDescriptions" | "testRoute">;
@@ -82,7 +82,7 @@ function advice(status: number): string {
 	return vscode.l10n.t("Check the model ID, protocol and provider address.");
 }
 
-/** Test HTTP connectivity only. The probe never sends editor context or reads model output. */
+/** No editor context is sent. The Gemini probe validates the stream without displaying or saving its content. */
 export async function testModelConnection(provider: ConnectionProvider, node?: unknown): Promise<void> {
 	try {
 		const model = await selectTarget(provider, node);
@@ -135,7 +135,13 @@ export async function testModelConnection(provider: ConnectionProvider, node?: u
 		}
 	} catch (error) {
 		// Transport errors can contain credentials, custom URLs or raw provider responses.
-		if (!(error instanceof vscode.CancellationError)) {
+		if (error instanceof StreamParseError) {
+			await vscode.window.showErrorMessage(
+				vscode.l10n.t(
+					"Gemini did not return a complete text reply. Check that the endpoint supports streamGenerateContent with alt=sse."
+				)
+			);
+		} else if (!(error instanceof vscode.CancellationError)) {
 			await vscode.window.showErrorMessage(
 				vscode.l10n.t("Could not test the connection. Check the provider address, network and proxy settings.")
 			);

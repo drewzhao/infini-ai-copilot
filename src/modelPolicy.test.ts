@@ -91,6 +91,76 @@ describe("Model policy", () => {
 		}
 	});
 
+	it("limits native Gemini tools, images and verified replay to reviewed cloud pairs", () => {
+		const vertex: ModelRoute = {
+			transport: "vertex",
+			endpointKind: "generateContent",
+			baseUrl: "https://cloud.infini-ai.com/maas/v1beta",
+			source: "catalog",
+		};
+		for (const id of [
+			"gemini-3.1-flash-lite-preview",
+			"gemini-3.5-flash",
+			"gemini-3.5-flash-lite",
+			"gemini-3.8-flash",
+			"gemini-4-argon",
+			"gemini-4-hydrogen",
+		]) {
+			const m = raw(id);
+			const reviewed = resolveModelPolicy(m, enrichModelWithBuiltInMetadata(m), vertex, settings);
+			assert.equal(reviewed.tools.enabled, true, id);
+			assert.equal(reviewed.toolsOrigin, "family", id);
+			assert.equal(reviewed.imageInput, id !== "gemini-4-argon", id);
+			assert.equal(reviewed.imageOrigin, id === "gemini-4-argon" ? "unknown" : "family", id);
+			assert.equal(reviewed.hasReplayProfile, true, id);
+			assert.equal(reviewed.profile.replayScope, "all-assistant-messages");
+			assert.equal(reviewed.profile.replayCarrier, "vertex_parts");
+			assert.equal(resolveReplayControls(reviewed).enabled, true);
+			for (const alternate of [
+				resolveModelPolicy(m, m, chat, settings),
+				resolveModelPolicy(m, m, vertex, settings, false),
+				resolveModelPolicy(m, m, { ...vertex, baseUrl: "https://other.example/maas/v1beta" }, settings),
+				resolveModelPolicy(m, m, { ...vertex, baseUrl: chat.baseUrl }, settings),
+			]) {
+				assert.equal(alternate.tools.enabled, false, id);
+				assert.equal(alternate.imageInput, false, id);
+				assert.equal(alternate.hasReplayProfile, false, id);
+			}
+		}
+
+		for (const id of ["gemini-example", "gemini-3.5-flash-preview", "GEMINI-3.5-FLASH", "gemini-4-custom"]) {
+			const manual = resolveModelPolicy(raw(id), raw(id), { ...vertex, source: "user" }, settings);
+			assert.equal(manual.tools.enabled, false, id);
+			assert.equal(manual.imageInput, false, id);
+			assert.equal(manual.hasReplayProfile, false, id);
+			assert.equal(resolveReplayControls(manual).enabled, true);
+			assert.equal(manual.profile.reasoningEffortControl, "none");
+		}
+
+		const id = "gemini-4-argon";
+		const multimodal = { ...raw(id), model_type: "多模态模型" };
+		assert.equal(resolveModelPolicy(multimodal, multimodal, vertex, settings).imageInput, false);
+		const explicit = { ...multimodal, protocolCapabilities: { vertex: { imageInput: true } } };
+		assert.equal(resolveModelPolicy(explicit, explicit, vertex, settings).imageInput, true);
+		const denied = {
+			...raw(id),
+			protocolCapabilities: { vertex: { toolCalling: false, reasoning: false, imageInput: false } },
+		};
+		const service = resolveModelPolicy(denied, denied, vertex, settings);
+		assert.equal(service.tools.enabled, false);
+		assert.equal(service.toolsOrigin, "api-protocol");
+		assert.equal(service.imageInput, false);
+		assert.equal(service.imageOrigin, "api-protocol");
+		assert.equal(service.hasReplayProfile, false);
+		assert.equal(resolveReplayControls(service).enabled, false);
+		const disabled = resolveModelPolicy(raw(id), raw(id), vertex, {
+			...settings,
+			tools: { disablePatterns: [id] },
+			images: { disablePatterns: [id] },
+		});
+		assert.equal(disabled.tools.enabled, false);
+		assert.equal(disabled.imageInput, false);
+	});
 	it("limits the GPT agent profile to matched version and variant pairs on cloud Responses", () => {
 		// The same variant can have different capabilities across releases.
 		for (const [version, variant, matched] of [

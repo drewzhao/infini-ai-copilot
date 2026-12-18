@@ -46,7 +46,7 @@ export class Deployments {
 						typeof route.pattern !== "string" ||
 						!route.pattern.trim() ||
 						route.pattern.includes("*") ||
-						!["openai", "responses", "anthropic"].includes(route.transport)
+						!["openai", "responses", "anthropic", "vertex"].includes(route.transport)
 					)
 						throw new Error();
 					return { pattern: route.pattern, transport: route.transport };

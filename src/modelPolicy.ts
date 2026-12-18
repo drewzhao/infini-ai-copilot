@@ -101,7 +101,8 @@ function resolvePolicyImages(
 	model: GenStudioModelInfo,
 	config: ImageInputCapabilityConfig,
 	protocolFlag: boolean | undefined,
-	cloud: boolean
+	cloud: boolean,
+	verifiedOrigin?: CapabilityOrigin | false
 ): { image: ReturnType<typeof resolveImageInputDecision>; imageOrigin: CapabilityOrigin } {
 	const explicit = resolveImageInputDecision(
 		protocolFlag === undefined ? { ...raw, model_type: undefined } : { id: model.id, vision: protocolFlag },
@@ -111,6 +112,8 @@ function resolvePolicyImages(
 		const imageOrigin = explicit.source === "api" && protocolFlag !== undefined ? "api-protocol" : explicit.source;
 		return { image: explicit, imageOrigin };
 	}
+	if (verifiedOrigin === false) return { image: explicit, imageOrigin: "unknown" };
+	if (verifiedOrigin) return { image: { enabled: true, source: "extension" }, imageOrigin: verifiedOrigin };
 	const catalog = resolveImageInputDecision({ ...model, model_type: undefined }, config);
 	if (catalog.source !== "unknown") {
 		return { image: { enabled: catalog.enabled, source: "extension" }, imageOrigin: "extension" };
@@ -156,7 +159,14 @@ export function resolveModelPolicy(
 	const fallback = tools.source === "unknown" && agent?.tools.includes(route.transport) ? agent : undefined;
 	if (fallback) toolsOrigin = fallback.origin;
 
-	const { image, imageOrigin } = resolvePolicyImages(raw, model, settings.images, protocol?.imageInput, cloud);
+	const { image, imageOrigin } = resolvePolicyImages(
+		raw,
+		model,
+		settings.images,
+		protocol?.imageInput,
+		cloud,
+		agent?.imageInput && agent.imageInput.includes(route.transport) && agent.origin
+	);
 
 	const dialect = resolveReasoningDialectProfile({ modelId: model.id, transport: route.transport });
 	const profile: typeof dialect =

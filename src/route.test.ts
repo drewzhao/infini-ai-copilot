@@ -56,6 +56,51 @@ describe("model routing", () => {
 		assert.equal(route.resolveModelRoute({ ...row, id: "minimax-m3" }, []).transport, "anthropic");
 		assert.equal(route.resolveModelRoute(row, [{ pattern: "qwen*", transport: "anthropic" }]).transport, "anthropic");
 	});
+	it("selects the native Gemini API only on the intended host and honors overrides", () => {
+		const cloud = loadRoute({});
+		const unified = loadRoute({ "genstudio.gatewayUrl": "https://cloud.infini-ai.com/maas/v1/" });
+		const custom = loadRoute({ "genstudio.gatewayUrl": "https://example.org/vendor/v1" });
+		const row = { id: "gemini-3.5-flash", object: "model", created: 1, owned_by: "" };
+		const native = {
+			transport: "vertex",
+			endpointKind: "generateContent",
+			baseUrl: "https://cloud.infini-ai.com/maas/v1beta",
+			source: "catalog",
+		};
+		assert.deepEqual(cloud.resolveModelRoute(row, []), native);
+		assert.deepEqual(unified.resolveModelRoute(enrichModelWithBuiltInMetadata(row), []), native);
+		assert.equal(cloud.resolveModelRoute({ ...row, apiMode: "openai" }, []).transport, "openai");
+		assert.equal(cloud.resolveModelRoute({ ...row, supportedTransports: ["responses"] }, []).transport, "responses");
+		assert.equal(cloud.resolveModelRoute(row, [{ pattern: row.id, transport: "anthropic" }]).transport, "anthropic");
+		const override = { pattern: row.id, transport: "vertex" as const, baseUrl: "https://other.example/gateway/v1beta" };
+		assert.equal(cloud.resolveModelRoute(row, [override]).baseUrl, override.baseUrl);
+		assert.equal(custom.resolveModelRoute(row, [override]).baseUrl, "https://example.org/vendor/v1");
+		assert.throws(() => cloud.resolveModelRoute(row, [{ ...override, baseUrl: override.baseUrl + "?key=unsafe" }]));
+	});
+
+	it("uses native protocol metadata for aliases without guessing a provider or host", () => {
+		const route = loadRoute({});
+		const { normalizeGenStudioModelsResponse } = require("./modelDiscovery") as typeof import("./modelDiscovery");
+		const rows = normalizeGenStudioModelsResponse({
+			object: "list",
+			data: [
+				{
+					id: "custom-alias",
+					object: "model",
+					supported_protocols: ["generate-content"],
+					protocol_capabilities: { "generate-content": { tool_calling: true } },
+					baseUrl: "https://other.example",
+				},
+			],
+		});
+		assert(rows.ok);
+		assert.deepEqual(route.resolveModelRoute(rows.value.models[0], []), {
+			transport: "vertex",
+			endpointKind: "generateContent",
+			baseUrl: "https://cloud.infini-ai.com/maas/v1beta",
+			source: "metadata",
+		});
+	});
 	it("keeps cloud GPT route preferences scoped to eligible IDs, endpoints and protocol declarations", () => {
 		const cloud = loadRoute({});
 		const split = loadRoute({ "genstudio.modelDiscoveryUrl": "https://private.invalid/v1/models" });
@@ -292,7 +337,7 @@ describe("model routing", () => {
 
 		assert.equal(openai.baseUrl, "https://cloud.infini-ai.com/maas/v1");
 		assert.equal(anthropic.baseUrl, "https://cloud.infini-ai.com/maas");
-		assert.equal(vertex.baseUrl, "https://cloud.infini-ai.com/maas/v1");
+		assert.equal(vertex.baseUrl, "https://cloud.infini-ai.com/maas/v1beta");
 	});
 
 	it("parses only valid user route configs", () => {

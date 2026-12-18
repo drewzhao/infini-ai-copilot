@@ -596,6 +596,48 @@ describe("model configuration request mapping", () => {
 		});
 	});
 
+	it("offers only Gemini effort levels available on the selected model and route", () => {
+		const picker = (id: string) => buildGenStudioModelConfigurationSchema(modelInfo({ id }), 8192, "vertex").properties;
+		for (const id of ["gemini-3.1-flash-lite-preview", "gemini-3.5-flash", "gemini-3.5-flash-lite"]) {
+			const properties = picker(id);
+			assert.deepEqual(properties.reasoningEffort.enum, ["unset", "minimal", "low", "medium", "high"]);
+			assert.match(properties.reasoningEffort.enumDescriptions?.[1] ?? "", /thinkingLevel=MINIMAL/);
+			assert.equal(properties.thinkingMode, undefined);
+		}
+		for (const id of ["gemini-3.8-flash", "gemini-4-argon"]) {
+			const properties = picker(id);
+			assert.deepEqual(properties.reasoningEffort.enum, ["unset", "low", "medium", "high"]);
+			assert.equal(properties.reasoningEffort.default, "unset");
+			assert.equal(properties.thinkingMode, undefined);
+		}
+		assert.deepEqual(picker("gemini-4-hydrogen").reasoningEffort.enum, ["unset", "low", "medium", "high", "xhigh"]);
+		assert.equal(picker("gemini-unknown").reasoningEffort, undefined);
+		assert.equal(
+			buildGenStudioModelConfigurationSchema(modelInfo({ id: "gemini-3.5-flash" }), 8192, "responses").properties
+				.reasoningEffort,
+			undefined
+		);
+	});
+	it("sends native thinking options without clobbering generation controls or leaking stale effort levels", () => {
+		const selected = resolveGenStudioModelConfiguration({
+			modelConfiguration: { reasoningEffort: "minimal", maxOutputTokens: 4096 },
+		} as any);
+		const body = { generationConfig: { temperature: 0.2, maxOutputTokens: 1024 } };
+		applyVertexModelConfiguration(body, selected, "gemini-3.5-flash");
+		assert.deepEqual(body.generationConfig, {
+			temperature: 0.2,
+			maxOutputTokens: 4096,
+			thinkingConfig: { includeThoughts: true, thinkingLevel: "MINIMAL" },
+		});
+		for (const options of [{}, { reasoningEffort: "minimal" }, { reasoningEffort: "max" }] as const) {
+			const alternate = {};
+			applyVertexModelConfiguration(alternate, options, "gemini-4-argon");
+			assert.deepEqual(alternate, { generationConfig: { thinkingConfig: { includeThoughts: true } } });
+		}
+		const unknown = {};
+		applyVertexModelConfiguration(unknown, { reasoningEffort: "high" }, "custom-alias");
+		assert.deepEqual(unknown, {});
+	});
 	it("maps Vertex configuration under generationConfig only", () => {
 		const body = { generationConfig: { maxOutputTokens: 1024 } };
 

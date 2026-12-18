@@ -1,4 +1,5 @@
 import type { ModelTransport } from "./types";
+import { vertexEffortLevels } from "./vertex/vertexOptions";
 
 export type DefaultThinkingState = "on" | "off" | "auto" | "forced" | "unknown";
 
@@ -31,6 +32,7 @@ export type ReplayPreservationControlSpec =
 
 export type ReplayRisk =
 	| "responses-output-best-effort"
+	| "vertex-thought-signature"
 	| "none"
 	| "reasoning-content-required-after-tool-call"
 	| "reasoning-content-best-effort-after-tool-call"
@@ -38,8 +40,12 @@ export type ReplayRisk =
 	| "unknown";
 export type ReplayScope = "tool-call-assistant-messages" | "all-assistant-messages";
 export type RequiredToolChoiceControl = "specified-function" | "required-string" | "unsupported";
-export type ReasoningEffortControl = "none" | "openai-reasoning-effort" | "anthropic-output-config-effort";
-export type ReasoningEffortLevel = "low" | "medium" | "high" | "max";
+export type ReasoningEffortControl =
+	| "none"
+	| "openai-reasoning-effort"
+	| "anthropic-output-config-effort"
+	| "vertex-thinking-level";
+export type ReasoningEffortLevel = "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 export type DefaultRequestThinkingMode = "enabled" | "disabled";
 
 export interface ReasoningDialectProfile {
@@ -673,17 +679,25 @@ export function resolveReasoningDialectProfile(input: ResolveReasoningDialectPro
 		return anthropicProfile(modelId);
 	}
 	if (input.transport === "vertex") {
+		// Preserve returned signed parts on any explicitly selected native
+		// endpoint. Only advertise effort levels on known model variants.
+		const levels = vertexEffortLevels(input.modelId);
 		return profile({
 			id: "vertex-generate-content",
 			transport: "vertex",
 			family: "vertex",
-			defaultThinking: "unknown",
+			defaultThinking: "auto",
 			currentTurnControl: { kind: "none" },
-			replayCarrier: "unknown",
+			replayCarrier: "vertex_parts",
+			replayScope: "all-assistant-messages",
+			replayRequiredByDefault: true,
+			allowsMissingReplayPayload: true,
 			preservationControl: { kind: "none" },
 			canDisableThinking: false,
 			canEnableThinking: false,
-			replayRisk: "unknown",
+			replayRisk: "vertex-thought-signature",
+			reasoningEffortControl: levels.length ? "vertex-thinking-level" : "none",
+			reasoningEffortLevels: levels,
 		});
 	}
 	return openAIProfile(modelId);

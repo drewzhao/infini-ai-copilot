@@ -36,6 +36,8 @@ describe("Test Model Connection", () => {
 		const token = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) };
 		const vscode = {
 			CancellationError: class extends Error {},
+			LanguageModelTextPart: class {},
+			LanguageModelToolCallPart: class {},
 			EventEmitter: class {
 				fire() {}
 				dispose() {}
@@ -80,6 +82,8 @@ describe("Test Model Connection", () => {
 			"./testConnection",
 			"./provider",
 			"./utils",
+			"./vertex/vertexApi",
+			"./sse",
 			"./modelVisibility",
 			"./views/formatTransport",
 			"./route",
@@ -150,6 +154,94 @@ describe("Test Model Connection", () => {
 		});
 		assert.match(f.ui.info[0], /HTTP 200/);
 		assert.doesNotMatch(JSON.stringify(f.ui), /sk-first|sk-second|private response|connectionId/);
+	});
+
+	it("verifies a complete native Gemini SSE reply using a single request with no chat history or tools", async () => {
+		const f = fixture();
+		f.settings.gatewayUrl = "https://cloud.infini-ai.com/maas";
+		f.add("sk-test", "vertex");
+		f.server.reply = () =>
+			new Response(
+				[
+					'data: {"candidates":[{"content":{"parts":[{"text":"private reply"}]}}]}',
+					'data: {"candidates":[{"finishReason":"STOP"}]}',
+					'data: {"usageMetadata":{"totalTokenCount":20}}',
+				].join("\n\n"),
+				{ headers: { "Content-Type": "text/event-stream" } }
+			);
+		await f.run();
+		assert.equal(f.sent.length, 1);
+		assert.equal(f.sent[0].url, "https://cloud.infini-ai.com/maas/v1beta/models/chat:streamGenerateContent?alt=sse");
+		assert.equal(f.sent[0].headers.get("Authorization"), "Bearer sk-test");
+		assert.deepEqual(f.sent[0].body, {
+			contents: [{ role: "user", parts: [{ text: "Reply with OK." }] }],
+			generationConfig: { maxOutputTokens: 512 },
+		});
+		assert.match(f.ui.info[0], /Gemini GenerateContent.*HTTP 200/);
+		assert.deepEqual(f.ui.errors, []);
+		assert.doesNotMatch(JSON.stringify(f.ui), /sk-test|private reply/);
+	});
+
+	it("rejects empty, non-streaming, unfinished, hidden-only, or tool-bearing Gemini responses even on HTTP 200", async () => {
+		const f = fixture();
+		f.add("sk-test", "vertex");
+		const cases = [
+			null,
+			"",
+			'[{"candidates":[{"content":{"parts":[{"text":"private reply"}]},"finishReason":"STOP"}]}]',
+			'data: {"error":{"message":"private error"}}',
+			'data: {"candidates":[{"content":{"parts":[{"text":"private reply"}]}}]}',
+			'data: {"candidates":[{"content":{"parts":[{"text":"private reply"}]},"finishReason":"MAX_TOKENS"}]}',
+			'data: {"candidates":[{"content":{"parts":[{"text":"private thought","thought":true}]},"finishReason":"STOP"}]}',
+			'data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"private_tool","args":{}}}]},"finishReason":"STOP"}]}',
+		];
+		for (const body of cases) {
+			f.server.reply = () => new Response(body);
+			await f.run();
+			assert.match(f.ui.errors.at(-1)!, /Gemini.*streamGenerateContent.*alt=sse/);
+		}
+		assert.equal(f.ui.errors.length, cases.length);
+		assert.equal(f.sent.length, cases.length);
+		assert.deepEqual(f.ui.info, []);
+		assert.doesNotMatch(JSON.stringify(f.ui), /sk-test|private/);
+		f.server.reply = () => new Response("private error", { status: 403 });
+		await f.run();
+		assert.match(f.ui.errors.at(-1)!, /HTTP 403.*permissions/);
+		assert.equal(f.sent.length, cases.length + 1);
+	});
+
+	it("cancels a Gemini test after headers arrive without reporting success or a protocol error", async () => {
+		const f = fixture();
+		f.add("sk-test", "vertex");
+		const listeners = new Set<() => void>();
+		f.token.onCancellationRequested = (listener?: () => void) => {
+			if (listener) listeners.add(listener);
+			return {
+				dispose() {
+					if (listener) listeners.delete(listener);
+				},
+			};
+		};
+		let cancelled = false;
+		f.server.reply = () =>
+			new Response(
+				new ReadableStream({
+					start() {
+						setImmediate(() => {
+							f.token.isCancellationRequested = true;
+							for (const listener of listeners) listener();
+						});
+					},
+					cancel() {
+						cancelled = true;
+					},
+				})
+			);
+		await f.run();
+		assert.equal(cancelled, true);
+		assert.equal(listeners.size, 0);
+		assert.equal(f.sent.length, 1);
+		assert.deepEqual([f.ui.info, f.ui.errors], [[], []]);
 	});
 
 	it("tests an explicitly selected hidden tree model using its deployment and ignores caller-supplied overrides", async () => {

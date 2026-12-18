@@ -9,7 +9,7 @@ export function formatTransport(transport: string): string {
 		case "responses":
 			return vscode.l10n.t("OpenAI Responses");
 		case "vertex":
-			return vscode.l10n.t("Vertex GenerateContent");
+			return vscode.l10n.t("Gemini GenerateContent");
 		default:
 			return transport;
 	}

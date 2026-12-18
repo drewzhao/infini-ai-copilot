@@ -459,7 +459,7 @@ describe("GenStudioChatModelProvider resolved model policy", () => {
 	for (const [apiMode, path] of [
 		["openai", "/chat/completions"],
 		["anthropic", "/messages"],
-		["vertex", ":streamGenerateContent"],
+		["vertex", ":streamGenerateContent?alt=sse"],
 	]) {
 		it(`allows explicit ${apiMode} outputs above the default cap up to the discovered ceiling`, async () => {
 			const { provider, model, send } = await policyFixture("test-model", apiMode);

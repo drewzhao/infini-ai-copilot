@@ -6,7 +6,7 @@ import { cloudAgentDefaults } from "./modelDefaults";
 
 import type { GenStudioModelInfo, ModelEndpointKind, ModelRoute, ModelRouteConfig, ModelTransport } from "./types";
 
-export type ProtocolSwitchTransport = Extract<ModelTransport, "openai" | "anthropic" | "responses">;
+export type ProtocolSwitchTransport = ModelTransport;
 
 function escapeRegexLiteral(input: string): string {
 	return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

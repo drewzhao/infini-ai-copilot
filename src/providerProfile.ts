@@ -3,6 +3,17 @@ import type { ModelTransport, ModelRouteConfig } from "./types";
 
 export const CLOUD_GATEWAY = "https://cloud.infini-ai.com/maas";
 
+// Discovery, Chat and Responses use v1. Gemini's native streaming API uses
+// a different version on GenStudio Cloud. Do not change legacy private URLs.
+const CLOUD_VERTEX_BASE = CLOUD_GATEWAY + "/v1beta";
+
+function serviceBases(chat: string, messages: string): ProviderProfile["bases"] {
+	const vertex = chat === CLOUD_GATEWAY + "/v1" ? CLOUD_VERTEX_BASE : chat;
+	return { openai: chat, anthropic: messages, responses: chat, vertex };
+}
+
+export const CLOUD_BASES = serviceBases(CLOUD_GATEWAY + "/v1", CLOUD_GATEWAY);
+
 export interface ProviderProfile {
 	readonly id: string;
 	readonly displayName: string;
@@ -45,8 +56,9 @@ export function safeServiceUrl(input: string): string {
 /** Accept the MaaS gateway root or equivalent OpenAI base, never a single operation. */
 export function makeProfile(id: string, displayName: string, base: string): ProviderProfile {
 	const normalized = safeServiceUrl(base);
-	if (/\/(chat\/completions|messages|models|responses)$/i.test(normalized)) throw new Error("Use the gateway root.");
-	const gateway = normalized.replace(/\/v1$/i, "");
+	if (/(?:\/(?:chat\/completions|messages|models|responses)|:(?:stream)?generateContent)$/i.test(normalized))
+		throw new Error("Use the gateway root.");
+	const gateway = normalized === CLOUD_VERTEX_BASE ? CLOUD_GATEWAY : normalized.replace(/\/v1$/i, "");
 	const v1 = gateway + "/v1";
 	return {
 		id,
@@ -54,7 +66,7 @@ export function makeProfile(id: string, displayName: string, base: string): Prov
 		gateway,
 		discovery: v1 + "/models",
 		dashboard: new URL(gateway).origin,
-		bases: { openai: v1, anthropic: gateway, responses: v1, vertex: v1 },
+		bases: serviceBases(v1, gateway),
 		split: false,
 	};
 }
@@ -83,7 +95,7 @@ export function defaultProfile(config: WorkspaceConfiguration): ProviderProfile 
 		...profile,
 		legacy: true,
 		discovery: models ? safeServiceUrl(models) : chatBase + "/models",
-		bases: { openai: chatBase, vertex: chatBase, responses: chatBase, anthropic: messagesBase },
+		bases: serviceBases(chatBase, messagesBase),
 		split: chatBase !== messagesBase + "/v1",
 	};
 }

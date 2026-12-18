@@ -1,12 +1,16 @@
+import type { VertexThinkingConfig } from "./vertexOptions";
+
 /**
- * Vertex AI (Google Cloud) API message format
- * @see https://cloud.google.com/vertex-ai/docs/generative-ai/model-reference/gemini
+ * Gemini GenerateContent protocol (internal transport name: vertex)
+ * @see https://ai.google.dev/api/generate-content
  */
 
 export type VertexRole = "user" | "model";
 
 export interface VertexTextPart {
 	text: string;
+	thought?: boolean;
+	thoughtSignature?: string;
 }
 
 export interface VertexInlineDataPart {
@@ -17,7 +21,9 @@ export interface VertexInlineDataPart {
 }
 
 export interface VertexFunctionCallPart {
+	thoughtSignature?: string;
 	functionCall: {
+		id?: string;
 		name: string;
 		args: Record<string, unknown>;
 	};
@@ -25,6 +31,7 @@ export interface VertexFunctionCallPart {
 
 export interface VertexFunctionResponsePart {
 	functionResponse: {
+		id?: string;
 		name: string;
 		response: {
 			name: string;
@@ -33,18 +40,14 @@ export interface VertexFunctionResponsePart {
 	};
 }
 
-export interface VertexThinkingPart {
-	thought: {
-		thought: string;
-	};
-}
+export type VertexModelPart = VertexTextPart | VertexFunctionCallPart | { thoughtSignature: string };
 
-export type VertexPart =
-	| VertexTextPart
-	| VertexInlineDataPart
-	| VertexFunctionCallPart
-	| VertexFunctionResponsePart
-	| VertexThinkingPart;
+/** Local callId is the VS Code handle. Only part is serialized on the wire. */
+export interface VertexOutput {
+	part: VertexModelPart;
+	callId?: string;
+}
+export type VertexPart = VertexModelPart | VertexInlineDataPart | VertexFunctionResponsePart;
 
 export interface VertexContent {
 	role: VertexRole;
@@ -57,6 +60,7 @@ export interface VertexRequestBody {
 		parts: VertexTextPart[];
 	};
 	generationConfig?: {
+		thinkingConfig?: VertexThinkingConfig;
 		temperature?: number;
 		topP?: number;
 		topK?: number;
@@ -93,7 +97,7 @@ export interface VertexToolConfig {
 }
 
 export interface VertexCandidate {
-	content: VertexContent;
+	content?: VertexContent;
 	finishReason?: string;
 	safetyRatings?: {
 		category: string;
@@ -111,7 +115,12 @@ export interface VertexCandidate {
 
 export interface VertexStreamChunk {
 	candidates?: VertexCandidate[];
+	promptFeedback?: { blockReason?: string };
+	error?: { code?: number; status?: string };
 	usageMetadata?: {
+		cachedContentTokenCount?: number;
+		thoughtsTokenCount?: number;
+		toolUsePromptTokenCount?: number;
 		promptTokenCount: number;
 		candidatesTokenCount: number;
 		totalTokenCount: number;

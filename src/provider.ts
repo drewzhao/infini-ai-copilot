@@ -82,9 +82,14 @@ import {
 	logWarn,
 	readHttpErrorResponse,
 	sanitizeForLog,
+	StreamParseError,
 } from "./utils";
 import { VertexApi } from "./vertex/vertexApi";
-import { VertexRequestBody } from "./vertex/vertexTypes";
+import { nativeReplay } from "./nativeReplay";
+import { isGenStudioCloudRoute } from "./verifiedReplay";
+import { retryWithoutEmptyTextSignatures } from "./vertex/retry";
+import { vertexCodec, vertexContents } from "./vertex/codec";
+import { isNativeGeminiModel } from "./vertex/vertexOptions";
 import {
 	type ToolCallingCapabilityConfig,
 	type ToolCallingCapabilitySource,
@@ -627,7 +632,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					policy
 				);
 			} else if (route.transport === "vertex") {
-				await this.runVertexRequest(model, messages, options, streamedProgress, token, apiKey, genStudioModel, route);
+				await this.runVertexRequest(model, messages, options, streamedProgress, token, apiKey, genStudioModel, policy);
 			} else {
 				await this.runOpenAIRequest(model, messages, options, streamedProgress, token, apiKey, genStudioModel, policy);
 			}
@@ -778,8 +783,22 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				token,
 				30_000,
 				async (response) => {
-					await response.body?.cancel().catch(() => {});
-					return response.status;
+					try {
+						if (route.transport === "vertex" && response.ok) {
+							// An endpoint can return HTTP 200 with an empty body or a
+							// JSON array. Require the same valid SSE reply as a chat.
+							if (!response.body) throw new StreamParseError("Missing Gemini stream.");
+							const api = new VertexApi();
+							await api.processStreamingResponse(response.body, { report() {} }, token);
+							// The parser requires visible text or a tool call. This probe
+							// has no tools and must not accept a truncated answer.
+							if (!api.responseComplete || api.output.some(({ part }) => "functionCall" in part))
+								throw new StreamParseError("Incomplete Gemini connection test.");
+						}
+						return response.status;
+					} finally {
+						await response.body?.cancel().catch(() => {});
+					}
 				}
 			);
 		}
@@ -1672,33 +1691,69 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		token: CancellationToken,
 		apiKey: string,
 		genStudioModel: GenStudioModelInfo | undefined,
-		route: ModelRoute
+		policy: ResolvedModelPolicy
 	): Promise<void> {
-		const vertexApi = new VertexApi();
-		const contents = vertexApi.convertMessages(messages, { includeReasoningInRequest: false });
-		let requestBody: VertexRequestBody = {
-			contents,
-			generationConfig: {
-				maxOutputTokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
-			},
-		};
-		requestBody = vertexApi.prepareRequestBody(
-			requestBody,
-			genStudioModel,
-			options,
-			resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens)
+		const { route, profile } = policy;
+		const { endpoint, headers, replayScopeKey, conversationId } = this.requestContext(policy, apiKey, options);
+		const api = new VertexApi();
+		const visible = api.visibleHistory(messages);
+		const enabled = policy.reasoningSupported !== false && profile.replayCarrier === "vertex_parts";
+		await thinkingReplayStore.prune();
+		const replay = nativeReplay(
+			vertexCodec,
+			thinkingReplayStore,
+			visible,
+			model.id,
+			profile.id,
+			replayScopeKey,
+			enabled
 		);
-		const response = await this.postJsonWithRetry(
-			this.requestUrl(route, model.id),
-			this.requestHeaders(route, apiKey),
-			requestBody,
-			token
-		);
-		if (!response.body) {
-			throw new Error("No response body from Vertex API");
+		let finish: ReturnType<ReplayDiagnostics["record"]> | undefined;
+		try {
+			const requireSignature = enabled && isNativeGeminiModel(model.id);
+			const native = vertexContents(visible, replay.lookup, requireSignature);
+			const body = api.prepareRequestBody(
+				{ ...native, generationConfig: { maxOutputTokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS } },
+				genStudioModel,
+				options,
+				resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
+				policy.reasoningSupported === false ? "" : model.id
+			);
+			const snapshot = replay.snapshot();
+			finish = this.replayStatus.record(snapshot);
+			api.startTiming();
+			let response: Response;
+			try {
+				response = await this.postJsonWithRetry(endpoint, headers, body, token);
+			} catch (error) {
+				if (
+					!(error instanceof HttpError) ||
+					!isGenStudioCloudRoute(route) ||
+					token.isCancellationRequested ||
+					!createRetryConfig().enabled
+				)
+					throw error;
+				const retry = retryWithoutEmptyTextSignatures(body, error.status, error.body, snapshot);
+				if (!retry) throw error;
+				logWarn(this.output, "Gemini rejected empty text. Retrying without optional empty text signatures.");
+				finish("failed");
+				finish = this.replayStatus.record(retry.snapshot);
+				response = await this.postJsonWithRetry(endpoint, headers, retry.body, token);
+			}
+			if (!response.body) throw new Error("Missing Gemini stream.");
+			await api.processStreamingResponse(response.body, progress, token, requireSignature);
+			if (token.isCancellationRequested) throw new vscode.CancellationError();
+			// Without a host session ID only randomly keyed tool calls are safe
+			// to match. Their scope is process-local and never written to disk.
+			if (api.responseComplete && (conversationId || api.output.some((o) => o.callId))) await replay.commit(api.output);
+			this.fireUsage(model, route, api.lastUsage);
+			finish(api.responseComplete ? "completed" : "incomplete");
+		} catch (error) {
+			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
+			throw error;
+		} finally {
+			replay.abort();
 		}
-		await vertexApi.processStreamingResponse(response.body, progress, token);
-		this.fireUsage(model, route, vertexApi.lastUsage);
 	}
 
 	private fireUsage(
@@ -1730,7 +1785,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			return `${baseUrl}/v1/messages`;
 		}
 		if (route.transport === "vertex") {
-			return `${baseUrl}/models/${encodeURIComponent(modelId)}:streamGenerateContent`;
+			return `${baseUrl}/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse`;
 		}
 		return `${baseUrl}/chat/completions`;
 	}
@@ -1806,7 +1861,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		if (transport === "vertex") {
 			return {
 				contents: [{ role: "user", parts: [{ text: prompt }] }],
-				generationConfig: { maxOutputTokens: 16 },
+				// Gemini counts thinking against this limit even for a short reply.
+				generationConfig: { maxOutputTokens: 512 },
 			};
 		}
 		return {

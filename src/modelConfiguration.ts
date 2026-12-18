@@ -7,6 +7,8 @@ import {
 	type ReasoningEffortLevel,
 } from "./reasoningDialect";
 import { applyReasoningRequestControls } from "./reasoningRequest";
+import { vertexEffortLevels, vertexThinkingConfig } from "./vertex/vertexOptions";
+import type { VertexRequestBody } from "./vertex/vertexTypes";
 import type { GenStudioModelInfo, ModelTransport } from "./types";
 
 type ModelConfigurationRecord = Record<string, unknown>;
@@ -67,7 +69,14 @@ function isRecord(value: unknown): value is ModelConfigurationRecord {
 }
 
 function normalizeReasoningEffort(value: unknown): ReasoningEffort | undefined {
-	return value === "low" || value === "medium" || value === "high" || value === "max" ? value : undefined;
+	return value === "minimal" ||
+		value === "low" ||
+		value === "medium" ||
+		value === "high" ||
+		value === "xhigh" ||
+		value === "max"
+		? value
+		: undefined;
 }
 
 function normalizeThinkingMode(value: unknown): ThinkingMode | undefined {
@@ -108,6 +117,7 @@ function getMaxOutputTokenChoices(maxOutputTokens: number): number[] {
 }
 
 function getReasoningEffortParameterName(control: ReasoningEffortControl): string {
+	if (control === "vertex-thinking-level") return "generationConfig.thinkingConfig.thinkingLevel";
 	return control === "anthropic-output-config-effort" ? "output_config.effort" : "reasoning_effort";
 }
 
@@ -115,6 +125,7 @@ function getReasoningEffortDescription(
 	profile: ReasoningDialectProfile,
 	translate: ModelConfigurationTranslate
 ): string {
+	if (profile.transport === "vertex") return translate("Gemini uses thinkingLevel. Automatic lets the service choose.");
 	if (profile.transport === "responses")
 		return translate("Responses uses reasoning.effort. Automatic lets the service choose.");
 	const parameterName = getReasoningEffortParameterName(profile.reasoningEffortControl);
@@ -139,6 +150,7 @@ function getAutomaticReasoningEffortDescription(
 	profile: ReasoningDialectProfile,
 	translate: ModelConfigurationTranslate
 ): string {
+	if (profile.transport === "vertex") return translate("Gemini uses thinkingLevel. Automatic lets the service choose.");
 	if (profile.transport === "responses")
 		return translate("Responses uses reasoning.effort. Automatic lets the service choose.");
 	const parameterName = getReasoningEffortParameterName(profile.reasoningEffortControl);
@@ -207,7 +219,8 @@ function getReasoningEffortEnumDescriptions(
 	return [
 		getAutomaticReasoningEffortDescription(profile, translate),
 		...levels.map(
-			(level) => `${translate("Send {0}={1}.", parameterName, level)}${selectedSuffix ? ` ${selectedSuffix}` : ""}`
+			(level) =>
+				`${translate("Send {0}={1}.", parameterName, profile.transport === "vertex" ? level.toUpperCase() : level)}${selectedSuffix ? ` ${selectedSuffix}` : ""}`
 		),
 	];
 }
@@ -390,14 +403,15 @@ export function applyAnthropicModelConfiguration(
 }
 
 export function applyVertexModelConfiguration(
-	body: { generationConfig?: { maxOutputTokens?: number } },
-	configuration: GenStudioModelConfiguration
+	body: Pick<VertexRequestBody, "generationConfig">,
+	configuration: GenStudioModelConfiguration,
+	modelId?: string
 ): void {
-	if (configuration.maxOutputTokens === undefined) {
-		return;
-	}
+	const thinkingConfig = modelId ? vertexThinkingConfig(configuration, vertexEffortLevels(modelId)) : undefined;
+	if (configuration.maxOutputTokens === undefined && !thinkingConfig) return;
 	body.generationConfig = {
 		...body.generationConfig,
-		maxOutputTokens: configuration.maxOutputTokens,
+		...(configuration.maxOutputTokens !== undefined && { maxOutputTokens: configuration.maxOutputTokens }),
+		...(thinkingConfig && { thinkingConfig }),
 	};
 }
