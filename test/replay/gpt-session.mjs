@@ -86,7 +86,7 @@ function batches(marker) {
 	];
 }
 
-function fixture(step, turn) {
+function fixture(step, turn, model) {
 	const output = [
 		{
 			type: "reasoning",
@@ -120,7 +120,7 @@ function fixture(step, turn) {
 	return (
 		frame("response.created", {}) +
 		delta +
-		frame("response.completed", { response: { status: "completed", model: fixtureId, output } })
+		frame("response.completed", { response: { status: "completed", model, output } })
 	);
 }
 
@@ -184,13 +184,14 @@ export function responsesLedger() {
 			if (!Array.isArray(output) || !output.length) throw Error("output");
 			const calls = output.filter((x) => x.type === "function_call");
 			if (step.name === "call") {
-				if (
-					calls.length !== 1 ||
-					calls[0].name !== "read_marker" ||
-					!calls[0].call_id ||
-					JSON.parse(calls[0].arguments).record !== 281
-				)
+				if (calls.length !== 1 || calls[0].name !== "read_marker" || !calls[0].call_id) throw Error("call");
+				let args;
+				try {
+					args = JSON.parse(calls[0].arguments);
+				} catch {
 					throw Error("call");
+				}
+				if (args?.record !== 281 || Object.keys(args).length !== 1) throw Error("call");
 				callId = calls[0].call_id;
 			} else if (calls.length) throw Error("unexpected call");
 			const hasCipher = output.some((x) => x.type === "reasoning" && !!x.encrypted_content);
@@ -212,9 +213,9 @@ async function forward(path, raw) {
 	return { status: 200, text: await response.text() };
 }
 
-export async function runResponses({ live = false, model } = {}) {
-	const id = live ? model?.trim() : fixtureId;
-	if (!id || id.includes("*")) throw Error("Pass an exact --model ID for --live.");
+export async function runResponses({ live = false, model, defaults = false } = {}) {
+	const id = live || defaults ? model?.trim() : fixtureId;
+	if (!id || id.includes("*")) throw Error("Pass an exact --model ID.");
 	if (live && !process.env.GENSTUDIO_API_KEY) throw Error("Set GENSTUDIO_API_KEY before --live.");
 	const workspace = await mkdtemp(join(tmpdir(), "genstudio-responses-"));
 	const apiKey = randomUUID(),
@@ -226,6 +227,7 @@ export async function runResponses({ live = false, model } = {}) {
 	const result = {
 		id,
 		protocol: "responses",
+		configuration: defaults ? "defaults" : "overrides",
 		requestedRestarts: 3,
 		completedRestarts: 0,
 		checks: [],
@@ -266,7 +268,9 @@ export async function runResponses({ live = false, model } = {}) {
 				body.store !== false ||
 				"previous_response_id" in body ||
 				(step.name === "call" &&
-					(body.tool_choice !== "required" || body.tools?.length !== 1 || body.tools[0].name !== "read_marker")) ||
+					(body.tool_choice !== (defaults ? "auto" : "required") ||
+						body.tools?.length !== 1 ||
+						body.tools[0].name !== "read_marker")) ||
 				!body.include?.includes("reasoning.encrypted_content")
 			)
 				throw Error();
@@ -275,13 +279,19 @@ export async function runResponses({ live = false, model } = {}) {
 			result.checks.push(check);
 			if (check.turnErrors) throw Error();
 			error = "GenStudio unavailable";
-			const response = live ? await forward(req.url, raw) : { status: 200, text: fixture(step, result.checks.length) };
+			const response = live ? await forward(req.url, raw) : { status: 200, text: fixture(step, result.checks.length, id) };
 			if (response.status !== 200) {
 				error = "GenStudio HTTP " + response.status;
 				throw Error();
 			}
-			error = "Missing Responses terminal or unexpected tool call";
-			ledger.record(response.text, step);
+			error = "Invalid or incomplete Responses stream";
+			try {
+				ledger.record(response.text, step);
+			} catch (err) {
+				if (err.message === "call") error = "Missing or incorrect tool call";
+				if (err.message === "unexpected call") error = "Unexpected additional tool call";
+				throw err;
+			}
 			result.completed++;
 			error = undefined;
 			res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -299,7 +309,7 @@ export async function runResponses({ live = false, model } = {}) {
 		const baseUrl = "http://127.0.0.1:" + server.address().port;
 		let history = [];
 		for (const [i, batch] of rounds.entries()) {
-			history = await worker({ baseUrl, workspace, key, apiKey, id, history, steps: batch });
+			history = await worker({ baseUrl, workspace, key, apiKey, id, history, steps: batch, defaults });
 			result.completedRestarts = i;
 		}
 		result.complete = result.completed === steps.length && result.discoveries === rounds.length;
@@ -318,16 +328,17 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		options: {
 			"dry-run": { type: "boolean" },
 			live: { type: "boolean" },
+			defaults: { type: "boolean" },
 			model: { type: "string" },
 			report: { type: "string" },
 		},
 	});
 	if (!values.live || values["dry-run"]) {
 		console.log(
-			"Dry run. --live --model ID [--report PATH] sends 4 GET /maas/v1/models and 7 billable POST /maas/v1/responses to cloud.infini-ai.com. Synthetic host, three provider process restarts."
+			"Dry run. --live --model ID [--defaults] [--report PATH] sends 4 GET /maas/v1/models and 7 billable POST /maas/v1/responses to cloud.infini-ai.com. Synthetic host, three provider process restarts."
 		);
 	} else {
-		const result = await runResponses({ live: true, model: values.model });
+		const result = await runResponses({ live: true, model: values.model, defaults: values.defaults });
 		await report("genstudio-provider-responses", [result], values.report);
 	}
 }

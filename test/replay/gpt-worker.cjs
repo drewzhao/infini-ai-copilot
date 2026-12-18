@@ -4,15 +4,14 @@ const { readFile } = require("node:fs/promises");
 const { join } = require("node:path");
 const host = require("./provider.cjs");
 
-async function invoke({ baseUrl, workspace, key, apiKey, id, history, steps }) {
+async function invoke({ baseUrl, workspace, key, apiKey, id, history, steps, defaults }) {
 	if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw Error("relay");
-	// Simulate exact user settings. Intercept fetch after the provider resolves
-	// the default gateway URL. The child never receives a real API key.
-	const config = {
-		modelRoutes: [{ pattern: id, transport: "responses" }],
-		toolCallingModels: [id],
-		retry: { enabled: false },
-	};
+	// Intercept fetch after route resolution. Never give the worker a real key.
+	const config = { retry: { enabled: false } };
+	if (!defaults) {
+		config.modelRoutes = [{ pattern: id, transport: "responses" }];
+		config.toolCallingModels = [id];
+	}
 	host.workspace.getConfiguration = (section) => ({
 		get: (name, fallback) => (section === "genstudio" ? config[name] : undefined) ?? fallback,
 		inspect: (name) => ({ globalValue: section === "genstudio" ? config[name] : undefined }),
@@ -37,6 +36,11 @@ async function invoke({ baseUrl, workspace, key, apiKey, id, history, steps }) {
 	try {
 		const model = models.find((m) => m.id === id);
 		if (!model?.capabilities?.toolCalling) throw Error("eligibility");
+		if (defaults) {
+			const row = (await provider.getModelDescriptions(false, token)).find((m) => m.id === id);
+			if (row?.transport !== "responses" || row.routeSource === "user" || !row.toolCalling)
+				throw Error("eligibility");
+		}
 		const tool = {
 			name: "read_marker",
 			description: "Read a synthetic local test file by record number.",
@@ -70,7 +74,9 @@ async function invoke({ baseUrl, workspace, key, apiKey, id, history, steps }) {
 				modelOptions: { _conversationId: step.session },
 				tools: step.name === "call" || step.name === "result" ? [tool] : [],
 				toolMode:
-					step.name === "call" ? vscode.LanguageModelChatToolMode.Required : vscode.LanguageModelChatToolMode.Auto,
+					step.name === "call" && !defaults
+						? vscode.LanguageModelChatToolMode.Required
+						: vscode.LanguageModelChatToolMode.Auto,
 			};
 			await provider.provideLanguageModelChatResponse(
 				model,

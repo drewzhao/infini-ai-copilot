@@ -1,5 +1,5 @@
 import { canonicalResponsesMessage } from "./responses/codec";
-import { CLOUD_GATEWAY, defaultProfile, type ProviderProfile } from "./providerProfile";
+import { defaultProfile, isCloudProfile, type ProviderProfile } from "./providerProfile";
 import { sameDeployment, type Deployments } from "./deployments";
 import { responsesReplay } from "./responsesReplay";
 import { buildResponsesRequest, processResponsesStream } from "./responses/responsesApi";
@@ -185,6 +185,7 @@ export interface GenStudioModelDescription {
 	defaultRouteSource: ModelRoute["source"];
 	toolCalling: boolean;
 	toolCallingSource: ToolCallingCapabilitySource;
+	warnOnChatTools?: boolean;
 	imageInput: boolean | undefined;
 	maxInputTokens: number;
 	maxOutputTokens: number;
@@ -588,9 +589,23 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			const policy = this.policyFor(
 				cache.rawModels?.find((m) => m.id === model.id) ?? current,
 				current,
-				resolveModelRoute(current, this.getRouteConfigs(binding.profile), binding.profile)
+				resolveModelRoute(current, this.getRouteConfigs(binding.profile), binding.profile),
+				binding.profile
 			);
 			const route = policy.route;
+			// An existing session can still supply tools after a settings or protocol change.
+			if (!policy.tools.enabled && options.tools?.length) {
+				if (options.toolMode === vscode.LanguageModelChatToolMode.Required) {
+					throw new Error(
+						vscode.l10n.t(
+							"Tool calling is unavailable for {0} on {1}. Select another model or protocol.",
+							model.id,
+							route.endpointKind
+						)
+					);
+				}
+				options = { ...options, tools: [] };
+			}
 
 			logInfo(
 				this.output,
@@ -688,11 +703,17 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			}
 			for (const info of entry.infos) {
 				const model = entry.models.find((candidate) => candidate.id === info.id);
-				const route =
-					entry.policies?.get(info.id)?.route ??
-					resolveModelRoute(this.toModelInfo(info, model), this.getRouteConfigs(group.profile), group.profile);
-				const defaultRoute = resolveModelRoute(this.toModelInfo(info, model), [], group.profile);
-				const policy = entry.policies?.get(info.id) ?? this.fallbackPolicy(this.toModelInfo(info, model));
+				const current = this.toModelInfo(info, model);
+				const policy =
+					entry.policies?.get(info.id) ??
+					this.policyFor(
+						entry.rawModels?.find((m) => m.id === info.id) ?? current,
+						current,
+						resolveModelRoute(current, this.getRouteConfigs(group.profile), group.profile),
+						group.profile
+					);
+				const route = policy.route;
+				const defaultRoute = resolveModelRoute(current, [], group.profile);
 				const toolCallingDecision = policy.tools;
 				descriptions.push({
 					id: info.id,
@@ -709,6 +730,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					defaultRouteSource: defaultRoute.source,
 					toolCalling: toolCallingDecision.enabled,
 					toolCallingSource: toolCallingDecision.source,
+					warnOnChatTools: policy.warnOnChatTools,
 					imageInput: info.capabilities.imageInput,
 					maxInputTokens: info.maxInputTokens,
 					maxOutputTokens: info.maxOutputTokens,
@@ -937,23 +959,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		profile?: ProviderProfile
 	): ModelCacheEntry {
 		const selection = selectGenStudioChatModels(discovery.models);
-		const routeConfigs = this.getRouteConfigs(profile);
-		const policies = new Map<string, ResolvedModelPolicy>();
-		const deployment = profile ?? this.defaultProfile();
-		const cloud =
-			deployment.gateway === CLOUD_GATEWAY &&
-			!deployment.split &&
-			deployment.discovery === CLOUD_GATEWAY + "/v1/models";
-		const enrichedModels = selection.models.map((m) => enrichModelForDeployment(m, cloud));
-		const infos = enrichedModels.map((model, index) => {
-			const route = resolveModelRoute(model, routeConfigs, profile);
-			const policy = this.policyFor(selection.models[index], model, route);
-			policies.set(model.id, policy);
-			return this.toLanguageModelInfo(model, route, policy);
-		});
+		const resolved = this.resolveModels(selection.models, profile);
 		const discoveryStats: ModelDiscoveryStats = {
 			rawModelCount: discovery.rawModelCount,
-			chatModelCount: enrichedModels.length,
+			chatModelCount: resolved.models.length,
 			nonChatModelCount: selection.nonChatModelCount,
 			unknownModelTypeCount: selection.unknownModelTypeCount,
 			malformedModelCount: discovery.malformedModelCount,
@@ -975,10 +984,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		}
 		const entry: ModelCacheEntry = {
 			key,
-			models: enrichedModels,
-			infos,
-			policies,
-			rawModels: selection.models,
+			...resolved,
 			discoveryStats,
 			fetchedAt,
 			signature: "",
@@ -987,22 +993,45 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		return entry;
 	}
 
-	private fallbackPolicy(model: GenStudioModelInfo) {
-		return this.policyFor(model, model, resolveModelRoute(model, this.getRouteConfigs()));
-	}
-	private policyFor(raw: GenStudioModelInfo, model: GenStudioModelInfo, route: ModelRoute): ResolvedModelPolicy {
-		const cfg = getGenStudioConfiguration(vscode.workspace);
-		return resolveModelPolicy(raw, model, route, {
-			images: {
-				enablePatterns: cfg.get<string[]>("imageInputModels", []),
-				disablePatterns: cfg.get<string[]>("disableImageInputModels", []),
-				verifiedPatterns: VERIFIED_IMAGE_INPUT_MODEL_PATTERNS,
-			},
-			tools: this.getToolCallingCapabilityConfig(),
-			disabled: getEffectiveDisableThinkingPatterns(cfg),
-			enabledReplay: getThinkingRoundTripPatterns(cfg),
-			explicitDisable: isThinkingExplicitlyDisabled(model.id, cfg),
+	private resolveModels(rawModels: GenStudioModelInfo[], profile?: ProviderProfile) {
+		const routeConfigs = this.getRouteConfigs(profile);
+		const deployment = profile ?? this.defaultProfile();
+		const cloud = isCloudProfile(deployment);
+		const models = rawModels.map((model) => enrichModelForDeployment(model, cloud));
+		const policies = new Map<string, ResolvedModelPolicy>();
+		const infos = models.map((model, index) => {
+			const route = resolveModelRoute(model, routeConfigs, deployment);
+			const policy = this.policyFor(rawModels[index], model, route, deployment);
+			policies.set(model.id, policy);
+			return this.toLanguageModelInfo(model, route, policy);
 		});
+		return { models, infos, policies, rawModels };
+	}
+
+	private policyFor(
+		raw: GenStudioModelInfo,
+		model: GenStudioModelInfo,
+		route: ModelRoute,
+		profile = this.defaultProfile()
+	): ResolvedModelPolicy {
+		const cfg = getGenStudioConfiguration(vscode.workspace);
+		return resolveModelPolicy(
+			raw,
+			model,
+			route,
+			{
+				images: {
+					enablePatterns: cfg.get<string[]>("imageInputModels", []),
+					disablePatterns: cfg.get<string[]>("disableImageInputModels", []),
+					verifiedPatterns: VERIFIED_IMAGE_INPUT_MODEL_PATTERNS,
+				},
+				tools: this.getToolCallingCapabilityConfig(),
+				disabled: getEffectiveDisableThinkingPatterns(cfg),
+				enabledReplay: getThinkingRoundTripPatterns(cfg),
+				explicitDisable: isThinkingExplicitlyDisabled(model.id, cfg),
+			},
+			isCloudProfile(profile)
+		);
 	}
 	private policySummary(policy: ResolvedModelPolicy, stale = false): string {
 		const controls = resolveReplayControls(policy);
@@ -1034,6 +1063,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			"api-protocol": vscode.l10n.t("Protocol metadata"),
 			catalog: source("catalog"),
 			extension: vscode.l10n.t("Built-in rules"),
+			family: vscode.l10n.t("Model family"),
 			inferred: vscode.l10n.t("Inferred from model type"),
 			unknown: vscode.l10n.t("Not yet confirmed"),
 			"user-disabled": origin.user,
@@ -1089,7 +1119,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			delete modelConfigSchema.properties.thinkingMode;
 		}
 		const modelTypeLabel = formatGenStudioModelType(model.model_type);
-		const defaultTooltip = [
+		// The legacy catalog text can describe a different endpoint and tool set.
+		const tooltip = [
 			`GenStudio Model ${model.id}`,
 			modelTypeLabel ? `Type: ${modelTypeLabel}` : undefined,
 			model.context_length ? `Context: ${model.context_length.toLocaleString("en-US")} tokens` : undefined,
@@ -1098,24 +1129,19 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				'Thinking replay cache is encrypted locally by default. Set genstudio.thinkingReplayStore to "memory" to keep it off disk.'
 			),
 		].filter((line): line is string => line !== undefined);
-		const defaultDetail = ["GenStudio", modelTypeLabel, route.transport].filter(
-			(part): part is string => part !== undefined
-		);
 
 		return makeUserSelectableLanguageModelInfo(
 			{
 				id: model.id,
 				name: model.displayName ?? model.id,
 				tooltip: appendModelConfigurationSummaryToTooltip(
-					(model.tooltip ?? defaultTooltip.join("\n")) + "\n" + this.policySummary(policy),
+					tooltip.join("\n") + "\n" + this.policySummary(policy),
 					modelConfigSchema,
 					translateModelConfiguration
 				),
-				detail: [
-					toolCalling ? vscode.l10n.t("Agent") : vscode.l10n.t("Chat only"),
-					route.endpointKind,
-					model.detail ?? defaultDetail.join(" · "),
-				].join(" · "),
+				detail: [toolCalling ? vscode.l10n.t("Agent") : vscode.l10n.t("Chat only"), route.endpointKind, modelTypeLabel]
+					.filter(Boolean)
+					.join(" · "),
 				family: model.family ?? inferModelFamily(model.id),
 				version: resolveGenStudioModelVersion(model),
 				maxInputTokens: maxInput,
@@ -2048,20 +2074,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	}
 
 	private rebuildCacheEntry(previous: ModelCacheEntry, key: string, profile?: ProviderProfile): ModelCacheEntry {
-		const routeConfigs = this.getRouteConfigs(profile);
-		const policies = new Map<string, ResolvedModelPolicy>();
-		const infos = previous.models.map((model, index) => {
-			const route = resolveModelRoute(model, routeConfigs, profile);
-			const policy = this.policyFor((previous.rawModels ?? previous.models)[index], model, route);
-			policies.set(model.id, policy);
-			return this.toLanguageModelInfo(model, route, policy);
-		});
 		const rebuilt: ModelCacheEntry = {
 			key,
-			models: previous.models,
-			infos,
-			policies,
-			rawModels: previous.rawModels ?? previous.models,
+			...this.resolveModels(previous.rawModels ?? previous.models, profile),
 			discoveryStats: previous.discoveryStats,
 			fetchedAt: previous.fetchedAt,
 			signature: "",

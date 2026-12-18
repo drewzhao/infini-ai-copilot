@@ -30,6 +30,32 @@ test("a user-configured Responses route preserves ordered output, encrypted reas
 	assert.doesNotMatch(JSON.stringify(result), /opaque-|summary|read_marker|call_|synthetic/);
 });
 
+test("cloud defaults preserve Responses tools and reasoning without manual overrides", async (t) => {
+	const upstream = t.mock.method(globalThis, "fetch", () => assert.fail("Unexpected upstream request"));
+	for (const variant of ["sol", "astra"]) {
+		const result = await runResponses({ defaults: true, model: `gpt-6.2-${variant}` });
+		assert.equal(result.configuration, "defaults");
+		assert.equal(result.complete, true, JSON.stringify(result));
+		assert.equal(result.completedRestarts, 3);
+		assert.deepEqual(result.checks.filter((row) => row.step === "resume").map((row) => row.matched), [3, 4, 5]);
+		assert.ok(result.checks.every((row) => !row.turnErrors && !row.unexpected && row.matched === row.expected));
+		assert.equal(result.checks.at(-1).expectedItems, 1);
+	}
+	const unknown = await runResponses({ defaults: true, model: "example-reasoner" });
+	assert.equal(unknown.error, "eligibility");
+	assert.equal(unknown.checks.length, 0);
+	assert.equal(upstream.mock.callCount(), 0);
+});
+
+test("distinguishes missing completion from a wrong or repeated tool call", () => {
+	const ledger = responsesLedger();
+	const invalid = { type: "function_call", name: "read_marker", call_id: "id", arguments: '{"record":282}' };
+	const frame = "data: " + JSON.stringify({ type: "response.completed", response: { status: "completed", output: [invalid] } });
+	assert.throws(() => ledger.record("data: [DONE]", { name: "call" }), { message: "output" });
+	assert.throws(() => ledger.record(frame, { name: "call" }), { message: "call" });
+	assert.throws(() => ledger.record(frame, { name: "result" }), { message: "unexpected call" });
+});
+
 test("wire verifier rejects reordered, incomplete or substituted items including mismatched file content", () => {
 	const ask = { role: "user", content: "read" };
 	const reasoning = { type: "reasoning", encrypted_content: "unmodified", summary: [] };

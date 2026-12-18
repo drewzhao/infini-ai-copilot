@@ -16,6 +16,10 @@ export interface ProviderProfile {
 	readonly legacy?: boolean;
 }
 
+export function isCloudProfile(profile: ProviderProfile): boolean {
+	return profile.gateway === CLOUD_GATEWAY && !profile.split && profile.discovery === CLOUD_GATEWAY + "/v1/models";
+}
+
 export function safeServiceUrl(input: string): string {
 	let url: URL;
 	try {

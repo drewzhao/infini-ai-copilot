@@ -1,4 +1,6 @@
 import assert from "assert/strict";
+import type { GenStudioLanguageModelChatInformation } from "./grayLanguageModelMetadata";
+import type { ToolCallingCapabilitySource } from "./modelCapabilities";
 
 const Module = require("module") as any;
 
@@ -97,7 +99,8 @@ function loadProvider(settings: Record<string, unknown> = {}) {
 			Assistant: 2,
 		},
 		LanguageModelChatToolMode: {
-			Required: 1,
+			Auto: 1,
+			Required: 2,
 		},
 		l10n: {
 			t: (message: string, ...args: unknown[]) =>
@@ -105,7 +108,19 @@ function loadProvider(settings: Record<string, unknown> = {}) {
 		},
 	};
 
-	for (const id of ["./provider", "./utils", "./statusBar", "./errorActions"]) {
+	// Routing and visibility capture the workspace at import time. The converters
+	// also need this fixture's tool-mode enum, even when other suites ran first.
+	for (const id of [
+		"./provider",
+		"./utils",
+		"./statusBar",
+		"./errorActions",
+		"./route",
+		"./modelVisibility",
+		"./openai/openaiApi",
+		"./anthropic/anthropicApi",
+		"./responses/responsesApi",
+	]) {
 		delete require.cache[require.resolve(id)];
 	}
 
@@ -149,8 +164,7 @@ const token = {
 
 // Exercise real discovery, policy resolution and request conversion, replacing
 // only the two network boundaries. Stop before streaming an unrelated answer.
-async function policyFixture(id: string, apiMode = "openai") {
-	const settings: Record<string, unknown> = {};
+async function policyFixture(id: string, apiMode?: string, settings: Record<string, unknown> = {}) {
 	const { GenStudioChatModelProvider, vscodeMock } = loadProvider(settings);
 	const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 	const apiKey = "sk-test";
@@ -164,16 +178,20 @@ async function policyFixture(id: string, apiMode = "openai") {
 		if (offline) throw new Error("discovery unavailable");
 		return (provider as any).createCacheEntry(discovery, key, Date.now());
 	};
-	const pick = async () => (await provider.provideLanguageModelChatInformation(options, token))[0];
+	const visible = () => provider.provideLanguageModelChatInformation(options, token);
+	const pick = async (): Promise<GenStudioLanguageModelChatInformation> => (await visible())[0];
 	await (provider as any).getModelCache(apiKey, false, token);
 	const model = await pick();
 	assert.equal(model.id, id);
 
-	async function send(maxOutputTokens?: number) {
+	type RequestOptions = { maxOutputTokens?: number; toolMode?: "Auto" | "Required"; rejectStatus?: number };
+	async function send({ maxOutputTokens, toolMode, rejectStatus }: RequestOptions = {}) {
 		let sent: { url: string; body: any } | undefined;
 		const intercepted = new vscodeMock.CancellationError();
 		(provider as any).postJsonWithRetry = async (url: string, _headers: unknown, body: unknown) => {
+			assert.equal(sent, undefined, "Do not retry with another protocol");
 			sent = { url, body };
+			if (rejectStatus) throw new (require("./utils").HttpError)(rejectStatus, "Bad Request", "");
 			throw intercepted;
 		};
 		// The converters also read VS Code settings lazily during a request.
@@ -181,16 +199,21 @@ async function policyFixture(id: string, apiMode = "openai") {
 		Module._load = (request: string, ...args: unknown[]) =>
 			request === "vscode" ? vscodeMock : originalLoad(request, ...args);
 		try {
-			await assert.rejects(
-				provider.provideLanguageModelChatResponse(
-					model,
-					[],
-					{ modelConfiguration: { maxOutputTokens } } as any,
-					{ report() {} },
-					token
-				),
-				(err) => err === intercepted
+			// Always send with the originally selected object, including after a settings change.
+			await provider.provideLanguageModelChatResponse(
+				model,
+				[],
+				{
+					modelConfiguration: { maxOutputTokens },
+					toolMode: vscodeMock.LanguageModelChatToolMode[toolMode ?? "Auto"],
+					tools: toolMode ? [{ name: "lookup", description: "Look up a value" }] : undefined,
+				} as any,
+				{ report() {} },
+				token
 			);
+			assert.fail("Expected the mock transport to interrupt the request");
+		} catch (error) {
+			if (error !== intercepted) throw error;
 		} finally {
 			Module._load = originalLoad;
 		}
@@ -200,6 +223,7 @@ async function policyFixture(id: string, apiMode = "openai") {
 	return {
 		provider,
 		model,
+		visible,
 		pick,
 		send,
 		settings,
@@ -208,9 +232,189 @@ async function policyFixture(id: string, apiMode = "openai") {
 	};
 }
 
+async function checkToolPolicy(
+	fixture: Awaited<ReturnType<typeof policyFixture>>,
+	transport: "openai" | "anthropic" | "responses",
+	source: Exclude<ToolCallingCapabilitySource, "api">,
+	gateway = "https://cloud.infini-ai.com/maas"
+) {
+	const enabled = source === "extension" || source === "user-enabled";
+	const endpoint = { openai: "chat.completions", anthropic: "messages", responses: "responses" }[transport];
+	const picked = await fixture.pick();
+	assert.equal(picked.id, fixture.model.id);
+	assert.equal(picked.isUserSelectable, true);
+	assert.equal(picked.isBYOK, enabled);
+	assert.equal(picked.capabilities.toolCalling, enabled);
+	assert.ok(picked.detail?.includes(endpoint), picked.detail);
+
+	const [view] = await fixture.provider.getModelDescriptions(false, token);
+	assert.equal(view.id, picked.id);
+	assert.equal(view.transport, transport);
+	assert.equal(view.endpointKind, endpoint);
+	assert.equal(view.toolCalling, enabled);
+	assert.equal(view.toolCallingSource, source);
+	assert.ok(view.policyDetail && picked.tooltip?.includes(view.policyDetail));
+
+	const { url, body } = await fixture.send({ toolMode: "Auto" });
+	assert.equal(url, gateway + "/v1/" + (transport === "openai" ? "chat/completions" : endpoint));
+	assert.equal(body.model, picked.id);
+	if (enabled) {
+		assert.equal(body.tools.length, 1);
+		const [tool] = body.tools;
+		assert.equal(transport === "openai" ? tool.function.name : tool.name, "lookup");
+		assert.equal(body.tool_choice?.type ?? body.tool_choice, "auto");
+	} else {
+		assert.equal(body.tools, undefined);
+		assert.equal(body.tool_choice, undefined);
+	}
+	return view;
+}
+
 describe("GenStudioChatModelProvider resolved model policy", () => {
+	for (const [id, transport] of [
+		["qwen3.8-max", "responses"],
+		["minimax-m4", "anthropic"],
+		["deepseek-v4.1-flash-1017", "anthropic"],
+		["qwen3.6-27b", "openai"],
+		["qwen3.6-35b-a3b", "openai"],
+		["xing4.1-preview", "openai"],
+		["minimax-m2.7", "anthropic"],
+	] as const) {
+		it(`agrees on automatic ${transport} tools for ${id} in the picker, Models and requests`, async () => {
+			const fixture = await policyFixture(id);
+			try {
+				const view = await checkToolPolicy(fixture, transport, "extension");
+				assert.equal(view.defaultTransport, transport);
+				assert.notEqual(view.routeSource, "user");
+			} finally {
+				fixture.provider.dispose();
+			}
+		});
+	}
+
+	it("uses stateless Responses for cloud GPT tools without altering user protocol or tool settings", async () => {
+		for (const version of ["6", "6.2"]) {
+			const fixture = await policyFixture(`gpt-${version}-sol`);
+			const { provider, model, settings, send } = fixture;
+			try {
+				const defaults = await checkToolPolicy(fixture, "responses", "extension");
+				assert.equal(defaults.routeSource, "catalog");
+				assert.equal(defaults.warnOnChatTools, true);
+				assert.match(defaults.policyDetail ?? "", /Built-in reasoning replay profile available/);
+				const { body } = await send({ toolMode: "Auto" });
+				assert.equal(body.store, false);
+				assert.deepEqual(body.include, ["reasoning.encrypted_content"]);
+				assert.ok(!("previous_response_id" in body));
+				assert.ok(!("reasoning" in body));
+				await assert.rejects(send({ toolMode: "Auto", rejectStatus: 400 }), /HTTP 400 Bad Request/);
+				assert.deepEqual(settings, {});
+
+				settings.modelRoutes = [{ pattern: model.id, transport: "responses" }];
+				settings.toolCallingModels = [model.id];
+				const before = structuredClone(settings);
+				provider.rebuildCachedModelMetadata();
+				const explicit = await checkToolPolicy(fixture, "responses", "user-enabled");
+				assert.equal(explicit.routeSource, "user");
+				assert.deepEqual(settings, before);
+
+				settings.modelRoutes = [{ pattern: "gpt-*", transport: "openai" }];
+				provider.rebuildCachedModelMetadata();
+				const chat = await checkToolPolicy(fixture, "openai", "user-enabled");
+				assert.equal(chat.defaultTransport, "responses");
+				assert.equal(chat.warnOnChatTools, true);
+				assert.match(chat.policyDetail ?? "", /No built-in replay profile/);
+				delete settings.toolCallingModels;
+				provider.rebuildCachedModelMetadata();
+				await checkToolPolicy(fixture, "openai", "unknown");
+
+				delete settings.modelRoutes;
+				settings.disableToolCallingModels = [model.id];
+				provider.rebuildCachedModelMetadata();
+				await checkToolPolicy(fixture, "responses", "user-disabled");
+			} finally {
+				provider.dispose();
+			}
+		}
+	});
+
+	it("omits outdated endpoint and tool labels when disabling a family default", async () => {
+		const fixture = await policyFixture("kimi-k2.6");
+		try {
+			const view = await checkToolPolicy(fixture, "openai", "extension");
+			assert.match(view.policyDetail ?? "", /Model family/);
+			const info = await fixture.pick();
+			assert.doesNotMatch(info.detail ?? "", /Claude-compatible/);
+			assert.doesNotMatch(String(info.tooltip), /Endpoint: Claude/);
+			fixture.settings.disableToolCallingModels = [info.id];
+			fixture.provider.rebuildCachedModelMetadata();
+			await checkToolPolicy(fixture, "openai", "user-disabled");
+			const disabled = await fixture.pick();
+			assert.match(disabled.detail ?? "", /Chat only/);
+			assert.doesNotMatch(disabled.detail ?? "", /Tools/);
+			assert.doesNotMatch(String(disabled.tooltip), /Capabilities:.*Tools/);
+		} finally {
+			fixture.provider.dispose();
+		}
+	});
+
+	it("keeps a private model selectable without importing public tool support", async () => {
+		const gatewayUrl = "https://private.invalid/maas";
+		const fixture = await policyFixture("qwen3.6-27b", undefined, { gatewayUrl });
+		try {
+			await checkToolPolicy(fixture, "openai", "unknown", gatewayUrl);
+		} finally {
+			fixture.provider.dispose();
+		}
+	});
+
+	it("keeps a hidden Agent model in Models while excluding it from the picker", async () => {
+		const { provider, model, settings, visible, pick, fetches } = await policyFixture("minimax-m4");
+		try {
+			settings.hiddenModels = [model.id];
+			provider.notifyModelVisibilityChanged();
+			assert.deepEqual(await visible(), []);
+			const [view] = await provider.getModelDescriptions(false, token);
+			assert.equal(view.id, model.id);
+			assert.equal(view.toolCalling, true);
+			settings.hiddenModels = [];
+			provider.notifyModelVisibilityChanged();
+			assert.equal((await pick()).id, model.id);
+			assert.equal(fetches(), 1);
+		} finally {
+			provider.dispose();
+		}
+	});
+
+	it("rechecks tools on an already selected model when the user switches from Responses to Chat", async () => {
+		const fixture = await policyFixture("qwen3.8-max");
+		const { provider, model, settings, send, fetches } = fixture;
+		try {
+			assert.equal(model.capabilities.toolCalling, true);
+			settings.modelRoutes = [{ pattern: model.id, transport: "openai" }];
+			provider.rebuildCachedModelMetadata();
+			const view = await checkToolPolicy(fixture, "openai", "unknown");
+			assert.equal(view.routeSource, "user");
+			assert.equal(view.defaultTransport, "responses");
+			await assert.rejects(
+				send({ toolMode: "Required" }),
+				/Tool calling is unavailable for qwen3\.8-max on chat\.completions/
+			);
+
+			settings.toolCallingModels = [model.id];
+			provider.rebuildCachedModelMetadata();
+			await checkToolPolicy(fixture, "openai", "user-enabled");
+
+			settings.disableToolCallingModels = [model.id];
+			provider.rebuildCachedModelMetadata();
+			await checkToolPolicy(fixture, "openai", "user-disabled");
+			assert.equal(fetches(), 1);
+		} finally {
+			provider.dispose();
+		}
+	});
+
 	it("marks a failed refresh as cached before TTL expiry and clears the marker on identical recovery", async () => {
-		const { provider, setOffline, pick, model } = await policyFixture("kimi-k3");
+		const { provider, setOffline, pick, model } = await policyFixture("kimi-k3", "openai");
 		const marker = /Using cached model information/;
 		const detail = async () => (await provider.getModelDescriptions(false, token))[0].policyDetail ?? "";
 		try {
@@ -233,7 +437,7 @@ describe("GenStudioChatModelProvider resolved model policy", () => {
 	});
 
 	it("applies replay opt-in and an explicit disable to an already selected model without rediscovery", async () => {
-		const { provider, model, settings, pick, send, fetches } = await policyFixture("glm-4.6");
+		const { provider, model, settings, pick, send, fetches } = await policyFixture("glm-4.6", "openai");
 		try {
 			assert.match(String(model.tooltip), /Default reasoning replay is off/);
 			assert.equal((await send()).body.thinking?.clear_thinking, undefined);
@@ -261,7 +465,7 @@ describe("GenStudioChatModelProvider resolved model policy", () => {
 			try {
 				assert.equal(model.maxOutputTokens, 32768);
 				const output = async (requested?: number) => {
-					const { url, body } = await send(requested);
+					const { url, body } = await send({ maxOutputTokens: requested });
 					assert.ok(url.endsWith(path), url);
 					return apiMode === "vertex" ? body.generationConfig.maxOutputTokens : body.max_tokens;
 				};
@@ -292,16 +496,7 @@ describe("GenStudioChatModelProvider request headers", () => {
 });
 
 describe("GenStudioChatModelProvider model metadata", () => {
-	it("advertises every live-verified fallback as Agent-capable", () => {
-		const { GenStudioChatModelProvider } = loadProvider();
-		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
-		const route = {
-			transport: "openai",
-			endpointKind: "chat.completions",
-			baseUrl: "https://cloud.infini-ai.com/maas/v1",
-			source: "metadata",
-		};
-
+	it("advertises every live-verified fallback as Agent-capable on its automatic route", async () => {
 		for (const id of [
 			"deepseek-v3",
 			"glm-4.5-air",
@@ -312,21 +507,16 @@ describe("GenStudioChatModelProvider model metadata", () => {
 			"minimax-m2.7",
 			"minimax-m3",
 		]) {
-			const info = (provider as any).toLanguageModelInfo({ id }, route);
-			assert.equal(info.capabilities.toolCalling, true, id);
+			const { provider, model } = await policyFixture(id);
+			try {
+				assert.equal(model.capabilities.toolCalling, true, id);
+			} finally {
+				provider.dispose();
+			}
 		}
 	});
 
-	it("advertises every Claude model in the live catalog as Agent-capable", () => {
-		const { GenStudioChatModelProvider } = loadProvider();
-		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
-		const route = {
-			transport: "anthropic",
-			endpointKind: "messages",
-			baseUrl: "https://cloud.infini-ai.com/maas",
-			source: "metadata",
-		};
-
+	it("automatically selects Messages with Agent tools for Claude catalog models", async () => {
 		for (const id of [
 			"claude-haiku-4-5-20251001",
 			"claude-opus-4-6",
@@ -336,8 +526,14 @@ describe("GenStudioChatModelProvider model metadata", () => {
 			"claude-sonnet-4-5-20250929",
 			"claude-sonnet-4-6",
 		]) {
-			const info = (provider as any).toLanguageModelInfo({ id }, route);
-			assert.equal(info.capabilities.toolCalling, true, id);
+			const { provider, model } = await policyFixture(id);
+			try {
+				const [view] = await provider.getModelDescriptions(false, token);
+				assert.equal(view.transport, "anthropic", id);
+				assert.equal(model.capabilities.toolCalling, true, id);
+			} finally {
+				provider.dispose();
+			}
 		}
 	});
 

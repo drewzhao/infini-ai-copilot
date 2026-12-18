@@ -1,9 +1,9 @@
 import type { ModelRoute, ModelTransport } from "./types";
 import { CLOUD_GATEWAY } from "./providerProfile";
-import { catalogPolicy } from "./generated/catalogPolicy.generated";
+import { cloudAgentDefaults } from "./modelDefaults";
 
 export function replayProtocol(id: string): ModelTransport | undefined {
-	return catalogPolicy(id)?.replay?.transport;
+	return cloudAgentDefaults(id)?.replay?.transport;
 }
 
 export function isGenStudioCloudRoute(route: ModelRoute): boolean {

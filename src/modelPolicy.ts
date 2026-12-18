@@ -2,7 +2,7 @@ import type { GenStudioModelInfo, ModelRoute, ModelTransport } from "./types";
 import { resolveReasoningDialectProfile } from "./reasoningDialect";
 import { computeLanguageModelTokenBudget } from "./tokenBudget";
 import { isGenStudioCloudRoute } from "./verifiedReplay";
-import { catalogPolicy } from "./generated/catalogPolicy.generated";
+import { cloudAgentDefaults } from "./modelDefaults";
 import { shouldDisableThinking, shouldEnableThinkingRoundTrip } from "./thinkingMode";
 import {
 	getDefaultRequestThinkingMode,
@@ -69,6 +69,7 @@ export function resolveReplayControls(
 export type CapabilityOrigin =
 	| ReturnType<typeof resolveToolCallingCapabilityDecision>["source"]
 	| "api-protocol"
+	| "family"
 	| "catalog"
 	| "inferred";
 
@@ -86,6 +87,7 @@ export interface ResolvedModelPolicy {
 	readonly imageSource: ReturnType<typeof resolveImageInputDecision>["source"];
 	readonly protocolSource: "user" | "api" | "catalog" | "inferred";
 	readonly hasReplayProfile: boolean;
+	readonly warnOnChatTools?: boolean;
 	readonly contextLength: number;
 	readonly contextSource: "api" | "catalog" | "fallback";
 	readonly providerMaxOutput?: number;
@@ -122,11 +124,12 @@ export function resolveModelPolicy(
 	raw: GenStudioModelInfo,
 	model: GenStudioModelInfo,
 	route: ModelRoute,
-	settings: PolicySettings
+	settings: PolicySettings,
+	cloudDeployment = true
 ): ResolvedModelPolicy {
 	// An individual route override can point away from the deployment that
 	// produced the catalog. Never transfer public model facts to a private host.
-	const cloud = isGenStudioCloudRoute(route);
+	const cloud = cloudDeployment && isGenStudioCloudRoute(route);
 	const metadata = cloud ? model : raw;
 	const contextLength = metadata.context_length ?? (cloud ? inferContextLength(model.id) : undefined) ?? 128000;
 	const providerMaxOutput = outputLimit(metadata);
@@ -134,12 +137,12 @@ export function resolveModelPolicy(
 	const supportedTransports = raw.supportedTransports;
 	// The service advertises a partial set. Omitting a protocol must not
 	// disable a user's route or a tested capability on that route.
-	const defaults = cloud ? catalogPolicy(model.id) : undefined;
 	const reasoningSupported = protocol?.reasoning;
 
 	// A protocol-specific profile supersedes legacy model-wide defaults.
 	// Keep live declarations and explicit user overrides on every transport.
-	const useLegacyDefaults = cloud && !defaults?.tools;
+	const agent = cloud ? cloudAgentDefaults(model.id) : undefined;
+	const useLegacyDefaults = cloud && !agent;
 	const toolMetadata = useLegacyDefaults ? metadata : raw;
 	const tools = resolveToolCallingCapabilityDecision(
 		protocol?.toolCalling === undefined
@@ -149,8 +152,8 @@ export function resolveModelPolicy(
 	);
 	let toolsOrigin: CapabilityOrigin = tools.source;
 	if (tools.source === "api" && protocol?.toolCalling !== undefined) toolsOrigin = "api-protocol";
-	const useCatalog = tools.source === "unknown" && defaults?.tools?.includes(route.transport);
-	if (useCatalog) toolsOrigin = "catalog";
+	const fallback = tools.source === "unknown" && agent?.tools.includes(route.transport) ? agent : undefined;
+	if (fallback) toolsOrigin = fallback.origin;
 
 	const { image, imageOrigin } = resolvePolicyImages(raw, model, settings.images, protocol?.imageInput, cloud);
 
@@ -173,7 +176,7 @@ export function resolveModelPolicy(
 					defaultReasoningEffort: undefined,
 				}
 			: dialect;
-	const replay = defaults?.replay;
+	const replay = agent?.replay;
 	const hasReplayProfile =
 		protocol?.toolCalling !== false &&
 		replay?.transport === route.transport &&
@@ -189,6 +192,7 @@ export function resolveModelPolicy(
 		settings,
 		profile,
 		hasReplayProfile,
+		warnOnChatTools: agent?.warnOnChatTools,
 		protocolSource:
 			route.source === "user"
 				? "user"
@@ -197,7 +201,7 @@ export function resolveModelPolicy(
 					: route.source === "heuristic"
 						? "inferred"
 						: "catalog",
-		tools: useCatalog ? { enabled: true, source: "extension" } : tools,
+		tools: fallback ? { enabled: true, source: "extension" } : tools,
 		imageInput: image.enabled,
 		imageSource: image.source,
 		contextLength,

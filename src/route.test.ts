@@ -1,4 +1,6 @@
 import assert from "assert/strict";
+import { policies } from "./generated/catalogPolicy.generated";
+import { enrichModelWithBuiltInMetadata } from "./catalogMetadata";
 
 const Module = require("module") as any;
 
@@ -27,6 +29,49 @@ function loadRoute(configValues: Record<string, unknown>) {
 }
 
 describe("model routing", () => {
+	it("selects a tool-capable default for every reviewed protocol profile", () => {
+		const route = loadRoute({});
+		for (const [id, { preferred, tools }] of Object.entries(policies)) {
+			if (!tools) continue;
+			const model = enrichModelWithBuiltInMetadata({ id, object: "model", created: 1, owned_by: "" });
+			const result = route.resolveModelRoute(model, []);
+			assert.ok(tools.includes(result.transport), id);
+			assert.equal(result.transport, preferred, id);
+		}
+	});
+
+	it("respects explicit model modes, supported protocols, split discovery and manual routes", () => {
+		const route = loadRoute({});
+		const alternate = loadRoute({ "genstudio.modelDiscoveryUrl": "https://private.invalid/v1/models" });
+		const row = { id: "qwen3.8-max", object: "model", created: 1, owned_by: "" };
+		assert.equal(route.resolveModelRoute({ ...row, apiMode: "openai" }, []).transport, "openai");
+		assert.equal(route.resolveModelRoute({ ...row, supportedTransports: ["anthropic"] }, []).transport, "anthropic");
+		for (const id of ["qwen3.6-27b", "qwen3.6-35b-a3b", "deepseek-v4.1-flash-1017"]) {
+			const selected = route.resolveModelRoute({ ...row, id, apiMode: "anthropic" }, []);
+			assert.equal(selected.transport, "anthropic", id);
+			assert.equal(selected.source, "metadata", id);
+		}
+		assert.equal(alternate.resolveModelRoute(row, []).transport, "openai");
+		assert.equal(alternate.resolveModelRoute({ ...row, id: "minimax-m4" }, []).transport, "openai");
+		assert.equal(route.resolveModelRoute({ ...row, id: "minimax-m3" }, []).transport, "anthropic");
+		assert.equal(route.resolveModelRoute(row, [{ pattern: "qwen*", transport: "anthropic" }]).transport, "anthropic");
+	});
+	it("keeps cloud GPT route preferences scoped to eligible IDs, endpoints and protocol declarations", () => {
+		const cloud = loadRoute({});
+		const split = loadRoute({ "genstudio.modelDiscoveryUrl": "https://private.invalid/v1/models" });
+		for (const variant of ["sol", "terra", "luna"]) {
+			const id = `gpt-5.6-${variant}`;
+			const row = { id, object: "model", created: 1, owned_by: "" };
+			assert.equal(cloud.resolveModelRoute(row, []).transport, "responses");
+			assert.equal(cloud.resolveModelRoute({ ...row, apiMode: "openai" }, []).transport, "openai");
+			assert.equal(cloud.resolveModelRoute({ ...row, supportedTransports: ["anthropic"] }, []).transport, "anthropic");
+			assert.equal(split.resolveModelRoute(row, []).transport, "openai");
+			for (const other of [id + "-preview", "custom/" + id, id.toUpperCase()]) {
+				assert.equal(cloud.resolveModelRoute({ ...row, id: other }, []).transport, "openai");
+			}
+		}
+	});
+
 	it("uses a single deployment root even if a legacy route named another host", () => {
 		const route = loadRoute({
 			"genstudio.gatewayUrl": "https://private.example/gateway/v1",

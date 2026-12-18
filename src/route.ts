@@ -1,8 +1,8 @@
 import { getGenStudioConfiguration } from "./brandConfiguration";
 import * as vscode from "vscode";
-import { defaultProfile, CLOUD_GATEWAY, safeServiceUrl, type ProviderProfile } from "./providerProfile";
+import { defaultProfile, isCloudProfile, safeServiceUrl, type ProviderProfile } from "./providerProfile";
 import { chooseSupportedTransport } from "./modelDiscovery";
-import { catalogPolicy } from "./generated/catalogPolicy.generated";
+import { cloudAgentDefaults } from "./modelDefaults";
 
 import type { GenStudioModelInfo, ModelEndpointKind, ModelRoute, ModelRouteConfig, ModelTransport } from "./types";
 
@@ -182,12 +182,15 @@ function getCatalogPreferredTransport(model: GenStudioModelInfo, profile: Provid
 	const id = model.id.toLowerCase();
 	const family = model.family?.toLowerCase() ?? "";
 	// Only apply built-in preferences to the service they describe.
-	if (profile.gateway === CLOUD_GATEWAY && !profile.split && !model.baseUrl) {
-		const preferred = catalogPolicy(model.id)?.preferred;
-		// The Chat profiles also supersede legacy catalog API-mode hints.
-		if (preferred === "openai" || (preferred && !model.apiMode && !model.endpointKind)) return preferred;
+	if (isCloudProfile(profile) && !model.baseUrl) {
+		const preferred = cloudAgentDefaults(model.id)?.preferred;
+		if (preferred && !model.apiMode && !model.endpointKind) return preferred;
+		// A Messages or Responses profile with an explicit API mode must never
+		// fall through to a legacy family-wide Chat override (e.g. DeepSeek V4).
+		if (preferred && preferred !== "openai") return undefined;
 	}
-	if (family === "kimi-k2" || family === "kimi-k3" || id.includes("kimi-k2")) {
+	// Preserve the existing Chat exceptions for bundled Anthropic hints.
+	if (family === "kimi-k2" || family === "kimi-k3" || id.includes("kimi-k2") || /^kimi-k3(?:[.-]|$)/.test(id)) {
 		return "openai";
 	}
 	if (family === "mimo" || family.startsWith("mimo-v2") || id.startsWith("mimo-v2")) {
