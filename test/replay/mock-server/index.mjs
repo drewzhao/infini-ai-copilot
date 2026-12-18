@@ -14,6 +14,10 @@ export function catalog(ids) {
 			object: "model",
 			id,
 			model_type: "大语言模型",
+			supported_protocols: [protocolFor(id) === "messages" ? "messages" : "chat-completions"],
+			protocol_capabilities: {
+				[protocolFor(id) === "messages" ? "messages" : "chat-completions"]: { tool_calling: true, reasoning: true },
+			},
 			context_length: 131072,
 			max_output_length: 8192,
 		})),

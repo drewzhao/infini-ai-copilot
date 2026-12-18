@@ -1,4 +1,4 @@
-import { testedProtocol } from "../verifiedReplay";
+import { replayProtocol } from "../verifiedReplay";
 import { chatUsage } from "../usageMetrics";
 import * as vscode from "vscode";
 import {
@@ -312,7 +312,7 @@ export class OpenaiApi extends CommonApi {
 		const toolConfig = convertToolsToOpenAI(
 			options,
 			reasoningProfile.requiredToolChoiceControl,
-			testedProtocol(modelId) === "openai"
+			replayProtocol(modelId) === "openai"
 		);
 		if (toolConfig.tools) {
 			orb.tools =

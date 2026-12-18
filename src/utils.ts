@@ -1,3 +1,4 @@
+import { defaultProfile } from "./providerProfile";
 import { getGenStudioConfiguration } from "./brandConfiguration";
 import * as vscode from "vscode";
 import { RetryConfig } from "./types";
@@ -261,10 +262,9 @@ export async function fetchModels(
 	apiKey: string,
 	userAgent: string,
 	output: GenStudioLogger,
-	token: vscode.CancellationToken
+	token: vscode.CancellationToken,
+	modelsUrl = defaultProfile(getGenStudioConfiguration(vscode.workspace)).discovery
 ): Promise<NormalizedGenStudioModelsResponse> {
-	const configured = getGenStudioConfiguration(vscode.workspace).get<string>("modelDiscoveryUrl", "").trim();
-	const modelsUrl = configured || "https://cloud.infini-ai.com/maas/v1/models";
 	const timeoutMs = Math.max(
 		1000,
 		getGenStudioConfiguration(vscode.workspace).get<number>("modelDiscoveryTimeoutMs", 15000)
@@ -276,6 +276,7 @@ export async function fetchModels(
 			modelsUrl,
 			{
 				method: "GET",
+				redirect: "error",
 				headers: {
 					Authorization: `Bearer ${apiKey}`,
 					"User-Agent": userAgent,

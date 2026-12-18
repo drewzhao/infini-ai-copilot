@@ -2,15 +2,15 @@ import { evaluate } from "./reports/index.mjs";
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { runSession } from "./scenarios/session.mjs";
-import { replayBaseline } from "../../out/verifiedReplay.js";
+import { policies } from "../../out/generated/catalogPolicy.generated.js";
 import { models, protocolFor } from "./mock-server/index.mjs";
 import { chatFixture } from "./fixtures/chat-completions/index.mjs";
 import { messagesFixture } from "./fixtures/messages/index.mjs";
 import { readTurn, verifyHistory } from "./wire-verifier/index.mjs";
 
-test("every advertised baseline transport has an independent wire fixture", () => {
+test("every configured replay transport has an independent wire fixture", () => {
 	assert.deepEqual(
-		replayBaseline.routes,
+		Object.fromEntries(Object.entries(policies).flatMap(([id, p]) => p.replay ? [[id, p.replay.transport]] : [])),
 		Object.fromEntries(models.map((id) => [id, protocolFor(id) === "chat" ? "openai" : "anthropic"]))
 	);
 });

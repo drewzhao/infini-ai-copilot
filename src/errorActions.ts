@@ -21,6 +21,8 @@ export interface CategorizedError {
 }
 
 export interface ActionableErrorContext {
+	readonly dashboardUrl?: string;
+	readonly managed?: boolean;
 	readonly providerGroup?: string;
 	readonly modelId?: string;
 }
@@ -75,7 +77,7 @@ export async function surfaceActionableError(err: unknown, context: ActionableEr
 			await showAuthError(context);
 			return true;
 		case "quota":
-			await showQuotaError();
+			await showQuotaError(context);
 			return true;
 		case "rate-limit":
 			await showRateLimitError();
@@ -90,7 +92,7 @@ export async function surfaceActionableError(err: unknown, context: ActionableEr
 			await showModelNotFoundError(info.message);
 			return true;
 		case "server":
-			await showServerError(info.status ?? 0);
+			await showServerError(info.status ?? 0, context);
 			return true;
 		default:
 			return false;
@@ -116,13 +118,15 @@ async function showAuthError(context: ActionableErrorContext): Promise<void> {
 		getKey
 	);
 	if (choice === manageModels) {
-		await vscode.commands.executeCommand("genstudio.openManageModels");
+		await vscode.commands.executeCommand(
+			context.managed ? "genstudio.manageDeployments" : "genstudio.openManageModels"
+		);
 	} else if (choice === getKey) {
-		await vscode.env.openExternal(vscode.Uri.parse(DASHBOARD_URL));
+		await vscode.env.openExternal(vscode.Uri.parse(context.dashboardUrl ?? DASHBOARD_URL));
 	}
 }
 
-async function showQuotaError(): Promise<void> {
+async function showQuotaError(context: ActionableErrorContext): Promise<void> {
 	const dashboard = vscode.l10n.t("Open Dashboard");
 	const manageModels = vscode.l10n.t("Manage Models");
 	const choice = await vscode.window.showErrorMessage(
@@ -131,9 +135,11 @@ async function showQuotaError(): Promise<void> {
 		manageModels
 	);
 	if (choice === dashboard) {
-		await vscode.env.openExternal(vscode.Uri.parse(DASHBOARD_URL));
+		await vscode.env.openExternal(vscode.Uri.parse(context.dashboardUrl ?? DASHBOARD_URL));
 	} else if (choice === manageModels) {
-		await vscode.commands.executeCommand("genstudio.openManageModels");
+		await vscode.commands.executeCommand(
+			context.managed ? "genstudio.manageDeployments" : "genstudio.openManageModels"
+		);
 	}
 }
 
@@ -176,13 +182,13 @@ async function showModelNotFoundError(detail: string): Promise<void> {
 	}
 }
 
-async function showServerError(status: number): Promise<void> {
+async function showServerError(status: number, context: ActionableErrorContext): Promise<void> {
 	const dashboard = vscode.l10n.t("Open Dashboard");
 	const choice = await vscode.window.showErrorMessage(
 		vscode.l10n.t("GenStudio server error (HTTP {0}). Automatic retries were exhausted.", status),
 		dashboard
 	);
 	if (choice === dashboard) {
-		await vscode.env.openExternal(vscode.Uri.parse(DASHBOARD_URL));
+		await vscode.env.openExternal(vscode.Uri.parse(context.dashboardUrl ?? DASHBOARD_URL));
 	}
 }

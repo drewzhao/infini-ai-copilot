@@ -1,4 +1,4 @@
-import { testedProtocol } from "../verifiedReplay";
+import { replayProtocol } from "../verifiedReplay";
 import { messagesUsage } from "../usageMetrics";
 import * as vscode from "vscode";
 import {
@@ -284,7 +284,7 @@ export class AnthropicApi extends CommonApi {
 		const reasoningProfile = resolveReasoningDialectProfile({ modelId, transport: "anthropic" });
 
 		// Add tools configuration
-		const toolConfig = convertToolsToOpenAI(options, undefined, testedProtocol(modelId) === "anthropic");
+		const toolConfig = convertToolsToOpenAI(options, undefined, replayProtocol(modelId) === "anthropic");
 		if (toolConfig.tools) {
 			const tools = reasoningProfile.family === "kimi" ? sanitizeKimiOpenAITools(toolConfig.tools) : toolConfig.tools;
 			// Convert OpenAI tool definitions to Anthropic format

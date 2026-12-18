@@ -1,7 +1,8 @@
-import type { GenStudioModelInfo, ModelRoute } from "./types";
+import type { GenStudioModelInfo, ModelRoute, ModelTransport } from "./types";
 import { resolveReasoningDialectProfile } from "./reasoningDialect";
 import { computeLanguageModelTokenBudget } from "./tokenBudget";
-import { matchesReplayBaseline, replayBaseline } from "./verifiedReplay";
+import { isGenStudioCloudRoute } from "./verifiedReplay";
+import { catalogPolicy } from "./generated/catalogPolicy.generated";
 import { shouldDisableThinking, shouldEnableThinkingRoundTrip } from "./thinkingMode";
 import {
 	getDefaultRequestThinkingMode,
@@ -65,7 +66,17 @@ export function resolveReplayControls(
 	};
 }
 
+export type CapabilityOrigin =
+	| ReturnType<typeof resolveToolCallingCapabilityDecision>["source"]
+	| "api-protocol"
+	| "catalog"
+	| "inferred";
+
 export interface ResolvedModelPolicy {
+	readonly supportedTransports?: readonly ModelTransport[];
+	readonly reasoningSupported?: boolean;
+	readonly imageOrigin: CapabilityOrigin;
+	readonly toolsOrigin: CapabilityOrigin;
 	readonly id: string;
 	readonly route: ModelRoute;
 	readonly settings: PolicySettings;
@@ -73,13 +84,36 @@ export interface ResolvedModelPolicy {
 	readonly tools: ReturnType<typeof resolveToolCallingCapabilityDecision>;
 	readonly imageInput: boolean;
 	readonly imageSource: ReturnType<typeof resolveImageInputDecision>["source"];
-	readonly protocolSource: "user" | "verified" | "api" | "catalog" | "inferred";
-	readonly verified: boolean;
+	readonly protocolSource: "user" | "api" | "catalog" | "inferred";
+	readonly hasReplayProfile: boolean;
 	readonly contextLength: number;
 	readonly contextSource: "api" | "catalog" | "fallback";
 	readonly providerMaxOutput?: number;
 	readonly outputSource: "api" | "catalog" | "fallback";
 	readonly budget: ReturnType<typeof computeLanguageModelTokenBudget>;
+}
+
+function resolvePolicyImages(
+	raw: GenStudioModelInfo,
+	model: GenStudioModelInfo,
+	config: ImageInputCapabilityConfig,
+	protocolFlag: boolean | undefined,
+	cloud: boolean
+): { image: ReturnType<typeof resolveImageInputDecision>; imageOrigin: CapabilityOrigin } {
+	const explicit = resolveImageInputDecision(
+		protocolFlag === undefined ? { ...raw, model_type: undefined } : { id: model.id, vision: protocolFlag },
+		{ ...config, verifiedPatterns: [] }
+	);
+	if (explicit.source !== "unknown" || !cloud) {
+		const imageOrigin = explicit.source === "api" && protocolFlag !== undefined ? "api-protocol" : explicit.source;
+		return { image: explicit, imageOrigin };
+	}
+	const catalog = resolveImageInputDecision({ ...model, model_type: undefined }, config);
+	if (catalog.source !== "unknown") {
+		return { image: { enabled: catalog.enabled, source: "extension" }, imageOrigin: "extension" };
+	}
+	const inferred = resolveImageInputDecision(raw, config);
+	return { image: inferred, imageOrigin: inferred.enabled ? "inferred" : "unknown" };
 }
 
 // Retain the discovery row separately so that rebuilding after a settings
@@ -90,46 +124,87 @@ export function resolveModelPolicy(
 	route: ModelRoute,
 	settings: PolicySettings
 ): ResolvedModelPolicy {
-	const contextLength = model.context_length ?? inferContextLength(model.id) ?? 128000;
-	const providerMaxOutput = outputLimit(model);
-	const liveImages = resolveImageInputDecision(raw, { ...settings.images, verifiedPatterns: [] });
-	const fallbackImages = resolveImageInputDecision(model, settings.images);
-	const image =
-		liveImages.source !== "unknown"
-			? liveImages
-			: fallbackImages.source === "api"
-				? { enabled: fallbackImages.enabled, source: "extension" as const }
-				: fallbackImages;
-	const profile = resolveReasoningDialectProfile({ modelId: model.id, transport: route.transport });
-	const verified =
-		route.transport !== "vertex" &&
-		matchesReplayBaseline(model.id, route) &&
-		profile.replayScope === replayBaseline.scope &&
-		profile.replayCarrier === replayBaseline.carriers[route.transport];
+	// An individual route override can point away from the deployment that
+	// produced the catalog. Never transfer public model facts to a private host.
+	const cloud = isGenStudioCloudRoute(route);
+	const metadata = cloud ? model : raw;
+	const contextLength = metadata.context_length ?? (cloud ? inferContextLength(model.id) : undefined) ?? 128000;
+	const providerMaxOutput = outputLimit(metadata);
+	const protocol = raw.protocolCapabilities?.[route.transport];
+	const supportedTransports = raw.supportedTransports;
+	// The service advertises a partial set. Omitting a protocol must not
+	// disable a user's route or a tested capability on that route.
+	const defaults = cloud ? catalogPolicy(model.id) : undefined;
+	const reasoningSupported = protocol?.reasoning;
+
+	// A protocol-specific profile supersedes legacy model-wide defaults.
+	// Keep live declarations and explicit user overrides on every transport.
+	const useLegacyDefaults = cloud && !defaults?.tools;
+	const toolMetadata = useLegacyDefaults ? metadata : raw;
+	const tools = resolveToolCallingCapabilityDecision(
+		protocol?.toolCalling === undefined
+			? toolMetadata
+			: { id: model.id, capabilities: { toolCalling: protocol.toolCalling } },
+		useLegacyDefaults ? settings.tools : { ...settings.tools, verifiedPatterns: [] }
+	);
+	let toolsOrigin: CapabilityOrigin = tools.source;
+	if (tools.source === "api" && protocol?.toolCalling !== undefined) toolsOrigin = "api-protocol";
+	const useCatalog = tools.source === "unknown" && defaults?.tools?.includes(route.transport);
+	if (useCatalog) toolsOrigin = "catalog";
+
+	const { image, imageOrigin } = resolvePolicyImages(raw, model, settings.images, protocol?.imageInput, cloud);
+
+	const dialect = resolveReasoningDialectProfile({ modelId: model.id, transport: route.transport });
+	const profile: typeof dialect =
+		reasoningSupported === false
+			? {
+					...dialect,
+					defaultThinking: "off",
+					defaultRequestThinkingMode: undefined,
+					currentTurnControl: { kind: "none" },
+					canDisableThinking: false,
+					canEnableThinking: false,
+					preservationControl: { kind: "none" },
+					replayCarrier: "none",
+					replayRisk: "none",
+					replayRequiredByDefault: false,
+					reasoningEffortControl: "none",
+					reasoningEffortLevels: undefined,
+					defaultReasoningEffort: undefined,
+				}
+			: dialect;
+	const replay = defaults?.replay;
+	const hasReplayProfile =
+		protocol?.toolCalling !== false &&
+		replay?.transport === route.transport &&
+		profile.replayScope === replay.scope &&
+		profile.replayCarrier === replay.carrier;
 	return {
 		id: model.id,
 		route,
+		supportedTransports,
+		reasoningSupported,
+		toolsOrigin,
+		imageOrigin,
 		settings,
 		profile,
-		verified,
+		hasReplayProfile,
 		protocolSource:
 			route.source === "user"
 				? "user"
-				: verified
-					? "verified"
-					: route.source === "metadata" && raw.apiMode
-						? "api"
-						: route.source === "heuristic"
-							? "inferred"
-							: "catalog",
-		tools: resolveToolCallingCapabilityDecision(model, settings.tools),
+				: route.source === "metadata" && (raw.apiMode || supportedTransports?.length)
+					? "api"
+					: route.source === "heuristic"
+						? "inferred"
+						: "catalog",
+		tools: useCatalog ? { enabled: true, source: "extension" } : tools,
 		imageInput: image.enabled,
 		imageSource: image.source,
 		contextLength,
 		providerMaxOutput,
-		contextSource: raw.context_length ? "api" : model.context_length ? "catalog" : "fallback",
+		contextSource: raw.context_length ? "api" : metadata.context_length ? "catalog" : "fallback",
 		outputSource: outputLimit(raw) ? "api" : providerMaxOutput ? "catalog" : "fallback",
-		budget: computeLanguageModelTokenBudget(contextLength, providerMaxOutput, 4096),
+		budget: computeLanguageModelTokenBudget(contextLength, providerMaxOutput),
 	};
 }
 

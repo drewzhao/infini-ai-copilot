@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import host from "../provider.cjs";
+import { catalog } from "../mock-server/index.mjs";
 import { readTurn, verifyHistory } from "../wire-verifier/index.mjs";
 import { summarizeUsage } from "../../../out/usageMetrics.js";
 import {
@@ -45,12 +46,10 @@ async function trial(model, scenario, run, live) {
 	}
 	globalThis.fetch = async (url, init) => {
 		if (String(url) === baseUrl + "/v1/models") {
-			return Response.json({
-				object: "list",
-				data: [
-					{ object: "model", id: model, model_type: "大语言模型", context_length: 131072, max_output_length: 2048 },
-				],
-			});
+			// The isolated gateway declares the protocol for the selected cache scenario.
+			const list = catalog([model]);
+			list.data[0].max_output_length = 2048;
+			return Response.json(list);
 		}
 		if (String(url) !== baseUrl + path || init.method !== "POST") throw Error("route");
 		const body = JSON.parse(init.body);

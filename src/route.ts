@@ -1,6 +1,8 @@
 import { getGenStudioConfiguration } from "./brandConfiguration";
 import * as vscode from "vscode";
-import { testedProtocol } from "./verifiedReplay";
+import { defaultProfile, CLOUD_GATEWAY, safeServiceUrl, type ProviderProfile } from "./providerProfile";
+import { chooseSupportedTransport } from "./modelDiscovery";
+import { catalogPolicy } from "./generated/catalogPolicy.generated";
 
 import type { GenStudioModelInfo, ModelEndpointKind, ModelRoute, ModelRouteConfig, ModelTransport } from "./types";
 
@@ -36,7 +38,10 @@ export function parseModelRouteConfigs(value: unknown): ModelRouteConfig[] {
 		const record = item as Record<string, unknown>;
 		const pattern = typeof record.pattern === "string" ? record.pattern.trim() : "";
 		const transport = record.transport;
-		if (!pattern || (transport !== "openai" && transport !== "anthropic" && transport !== "vertex")) {
+		if (
+			!pattern ||
+			(transport !== "responses" && transport !== "openai" && transport !== "anthropic" && transport !== "vertex")
+		) {
 			continue;
 		}
 		const baseUrl = typeof record.baseUrl === "string" && record.baseUrl.trim() ? record.baseUrl.trim() : undefined;
@@ -149,7 +154,7 @@ export function endpointKindForTransport(transport: ModelTransport): ModelEndpoi
 }
 
 function normalizeTransport(value: unknown): ModelTransport | undefined {
-	if (value === "openai" || value === "anthropic" || value === "vertex") {
+	if (value === "responses" || value === "openai" || value === "anthropic" || value === "vertex") {
 		return value;
 	}
 	return undefined;
@@ -173,17 +178,14 @@ function inferTransport(model: GenStudioModelInfo): ModelTransport {
 	return "openai";
 }
 
-function getCatalogPreferredTransport(model: GenStudioModelInfo): ModelTransport | undefined {
+function getCatalogPreferredTransport(model: GenStudioModelInfo, profile: ProviderProfile): ModelTransport | undefined {
 	const id = model.id.toLowerCase();
 	const family = model.family?.toLowerCase() ?? "";
-	// Prefer signed Messages replay only for the matching GenStudio endpoints.
-	// Never redirect credentials from a custom Chat endpoint to another host.
-	const tested = testedProtocol(id);
-	if (tested === "openai") return tested;
-	if (tested === "anthropic" && !model.apiMode && !model.baseUrl && !model.endpointKind) {
-		const chat = defaultBaseUrl("openai").replace(/\/+$/, "");
-		const messages = defaultBaseUrl("anthropic").replace(/\/+$/, "");
-		if (chat === messages + "/v1") return "anthropic";
+	// Only apply built-in preferences to the service they describe.
+	if (profile.gateway === CLOUD_GATEWAY && !profile.split && !model.baseUrl) {
+		const preferred = catalogPolicy(model.id)?.preferred;
+		// The Chat profiles also supersede legacy catalog API-mode hints.
+		if (preferred === "openai" || (preferred && !model.apiMode && !model.endpointKind)) return preferred;
 	}
 	if (family === "kimi-k2" || family === "kimi-k3" || id.includes("kimi-k2")) {
 		return "openai";
@@ -197,56 +199,39 @@ function getCatalogPreferredTransport(model: GenStudioModelInfo): ModelTransport
 	return undefined;
 }
 
-function defaultBaseUrl(transport: ModelTransport): string {
-	const config = getGenStudioConfiguration(vscode.workspace);
-	switch (transport) {
-		case "anthropic":
-			return config.get<string>("anthropic.baseUrl", "https://cloud.infini-ai.com/maas");
-		case "vertex":
-			return config.get<string>("baseUrl", "https://cloud.infini-ai.com/maas/v1");
-		case "openai":
-		default:
-			return config.get<string>("baseUrl", "https://cloud.infini-ai.com/maas/v1");
+export function resolveModelRoute(
+	model: GenStudioModelInfo,
+	routeConfigs: ModelRouteConfig[],
+	profile = defaultProfile(getGenStudioConfiguration(vscode.workspace))
+): ModelRoute {
+	const deployment = profile.id === "default" ? {} : { deploymentId: profile.id };
+	for (const config of routeConfigs) {
+		if (!matchesRoutePattern(model.id, config.pattern)) continue;
+		const transport = config.transport;
+		// A unified gateway owns every path. Legacy model-specific URLs are
+		// only honored for explicitly configured, pre-profile settings.
+		const baseUrl = config.baseUrl && profile.legacy ? safeServiceUrl(config.baseUrl) : profile.bases[transport];
+		return { ...deployment, transport, endpointKind: endpointKindForTransport(transport), baseUrl, source: "user" };
 	}
-}
-
-export function resolveModelRoute(model: GenStudioModelInfo, routeConfigs: ModelRouteConfig[]): ModelRoute {
-	for (const routeConfig of routeConfigs) {
-		if (matchesRoutePattern(model.id, routeConfig.pattern)) {
-			return {
-				transport: routeConfig.transport,
-				endpointKind: endpointKindForTransport(routeConfig.transport),
-				baseUrl: routeConfig.baseUrl ?? model.baseUrl ?? defaultBaseUrl(routeConfig.transport),
-				source: "user",
-			};
-		}
-	}
-
-	const catalogPreferredTransport = getCatalogPreferredTransport(model);
-	if (catalogPreferredTransport) {
-		return {
-			transport: catalogPreferredTransport,
-			endpointKind: endpointKindForTransport(catalogPreferredTransport),
-			baseUrl: defaultBaseUrl(catalogPreferredTransport),
-			source: "catalog",
-		};
-	}
-
-	const metadataTransport = normalizeTransport(model.apiMode);
-	if (metadataTransport) {
-		return {
-			transport: metadataTransport,
-			endpointKind: model.endpointKind ?? endpointKindForTransport(metadataTransport),
-			baseUrl: model.baseUrl ?? defaultBaseUrl(metadataTransport),
-			source: "metadata",
-		};
-	}
-
-	const transport = inferTransport(model);
+	const preferred = getCatalogPreferredTransport(model, profile);
+	const metadata = normalizeTransport(model.apiMode);
+	const candidate = preferred ?? metadata ?? inferTransport(model);
+	const transport = chooseSupportedTransport(model, candidate);
+	const source =
+		candidate !== transport
+			? "metadata"
+			: preferred
+				? "catalog"
+				: metadata
+					? "metadata"
+					: transport === "openai"
+						? "heuristic"
+						: "catalog";
 	return {
+		...deployment,
 		transport,
-		endpointKind: model.endpointKind ?? endpointKindForTransport(transport),
-		baseUrl: model.baseUrl ?? defaultBaseUrl(transport),
-		source: transport === "openai" ? "heuristic" : "catalog",
+		endpointKind: endpointKindForTransport(transport),
+		baseUrl: profile.bases[transport],
+		source,
 	};
 }

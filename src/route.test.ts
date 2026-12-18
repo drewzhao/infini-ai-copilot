@@ -27,15 +27,43 @@ function loadRoute(configValues: Record<string, unknown>) {
 }
 
 describe("model routing", () => {
-	it("prefers Messages for verified GLM IDs without overriding user routes or crossing gateways", () => {
+	it("uses a single deployment root even if a legacy route named another host", () => {
+		const route = loadRoute({
+			"genstudio.gatewayUrl": "https://private.example/gateway/v1",
+			"genstudio.baseUrl": "https://legacy.example/v1",
+		});
+		const row = { id: "any-id", object: "model", created: 1, owned_by: "" };
+		const result = route.resolveModelRoute(row, [
+			{ pattern: "*", transport: "responses", baseUrl: "https://unrelated.example/v1" },
+		]);
+		assert.equal(result.baseUrl, "https://private.example/gateway/v1");
+		assert.equal(result.transport, "responses");
+		assert.equal(result.source, "user");
+	});
+	it("keeps unlisted models on the default route unless the user or endpoint selects Responses", () => {
 		const route = loadRoute({});
-		const split = loadRoute({ "genstudio.baseUrl": "https://example.org/v1" });
+		const model = { id: "example-reasoner", object: "model", created: 1, owned_by: "" };
+		assert.equal(route.resolveModelRoute(model, []).transport, "openai");
+		assert.equal(
+			route.resolveModelRoute(model, [{ pattern: model.id, transport: "responses" }]).transport,
+			"responses"
+		);
+		assert.equal(route.resolveModelRoute({ ...model, supportedTransports: ["responses"] }, []).transport, "responses");
+	});
+	it("prefers Messages for configured GLM IDs without overriding user routes or crossing gateways", () => {
+		const route = loadRoute({});
+		const local = loadRoute({ "genstudio.gatewayUrl": "https://private.invalid/maas" });
+		const split = loadRoute({
+			"genstudio.baseUrl": "https://example.org/v1",
+			"genstudio.anthropic.baseUrl": "https://second.example.org",
+		});
 		for (const id of ["glm-5.3", "glm-5.4"]) {
 			const model = { id, object: "model", created: 1, owned_by: "infini" };
 			assert.equal(route.resolveModelRoute(model, []).transport, "anthropic");
 			assert.equal(route.resolveModelRoute(model, [{ pattern: id, transport: "openai" }]).transport, "openai");
 			assert.equal(route.resolveModelRoute({ ...model, apiMode: "openai" }, []).transport, "openai");
 			assert.equal(split.resolveModelRoute(model, []).transport, "openai");
+			assert.equal(local.resolveModelRoute(model, []).transport, "openai");
 			assert.equal(route.resolveModelRoute({ ...model, id: id + "-preview" }, []).transport, "openai");
 		}
 	});

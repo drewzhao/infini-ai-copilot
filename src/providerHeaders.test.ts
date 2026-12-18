@@ -323,7 +323,7 @@ describe("GenStudioChatModelProvider model metadata", () => {
 		const route = {
 			transport: "anthropic",
 			endpointKind: "messages",
-			baseUrl: "https://cloud.infini-ai.com/maas/v1",
+			baseUrl: "https://cloud.infini-ai.com/maas",
 			source: "metadata",
 		};
 

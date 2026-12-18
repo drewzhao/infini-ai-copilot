@@ -168,13 +168,9 @@ export function resolveImageInputDecision(
 		return { enabled: true, source: "api" };
 	}
 
-	// 3) GenStudio's chat catalog uses this type for models that accept multimodal input.
-	if (model.model_type?.trim() === "多模态模型") {
-		return { enabled: true, source: "api" };
-	}
-
-	// 4) Exact provider-verified fallbacks apply only when stronger metadata is silent.
-	if (matchesAny(modelId, config.verifiedPatterns)) {
+	// 3) A broad multimodal label is a compatibility heuristic, not an
+	// explicit declaration of image support on the selected protocol.
+	if (matchesAny(modelId, config.verifiedPatterns) || model.model_type?.trim() === "多模态模型") {
 		return { enabled: true, source: "extension" };
 	}
 
