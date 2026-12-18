@@ -48,7 +48,12 @@ async function invoke({ workspace, key, apiKey, id, history, steps, session, liv
 		const tools = ["north", "south"].map((side) => ({
 			name: "read_" + side,
 			description: "Read the requested record in the " + side + " file. Returns that record's unique marker.",
-			inputSchema: { type: "object", properties: { record: { type: "integer" } }, required: ["record"] },
+			inputSchema: {
+				type: "object",
+				properties: { record: { type: "integer" } },
+				required: ["record"],
+				additionalProperties: false,
+			},
 		}));
 		const restore = ({ role, parts }) => ({
 			role,

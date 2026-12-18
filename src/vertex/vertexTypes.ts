@@ -86,7 +86,7 @@ export interface VertexToolDeclaration {
 export interface VertexFunctionDeclaration {
 	name: string;
 	description?: string;
-	parameters?: object;
+	parametersJsonSchema?: object;
 }
 
 export interface VertexToolConfig {

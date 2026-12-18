@@ -46,7 +46,25 @@ test("native Gemini live mode rejects absent, wildcard and redirected model IDs 
 	assert.equal(upstream.mock.callCount(), 0);
 });
 
-const tools = [{ functionDeclarations: [{ name: "read_north" }, { name: "read_south" }] }];
+const tools = [
+	{
+		functionDeclarations: ["read_north", "read_south"].map((name) => ({
+			name,
+			parametersJsonSchema: { type: "object", additionalProperties: false },
+		})),
+	},
+];
+test("rejects Copilot schemas in the restricted Gemini parameters field or with constraints stripped", () => {
+	for (const schema of [
+		{ parameters: { type: "object", additionalProperties: false } },
+		{ parametersJsonSchema: { type: "object" } },
+		{ parametersJsonSchema: { type: "object", additionalProperties: false }, parameters: {} },
+	]) {
+		const body = structuredClone({ tools });
+		body.tools[0].functionDeclarations[0] = { name: "read_north", ...schema };
+		assert.throws(() => geminiLedger().check(body, {}), /tool JSON Schema/);
+	}
+});
 const stream = (parts) =>
 	"data: " + JSON.stringify({ candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }] });
 test("wire checks catch misplaced signatures, invented IDs, swapped tool results and changed markers", () => {

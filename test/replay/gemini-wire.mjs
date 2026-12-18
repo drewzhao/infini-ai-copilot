@@ -64,8 +64,13 @@ export function geminiLedger() {
 	let tools;
 	return {
 		check(body, step) {
-			const names = body.tools?.flatMap((t) => t.functionDeclarations.map((fn) => fn.name));
-			if (!isDeepStrictEqual(names?.sort(), ["read_north", "read_south"])) throw new Failure("tools");
+			const declarations = body.tools?.flatMap((t) => t.functionDeclarations);
+			if (!isDeepStrictEqual(declarations?.map((fn) => fn.name).sort(), ["read_north", "read_south"]))
+				throw new Failure("tools");
+			for (const tool of declarations) {
+				if ("parameters" in tool || tool.parametersJsonSchema?.additionalProperties !== false)
+					throw new Failure("tool JSON Schema");
+			}
 			tools ??= body.tools;
 			if (!isDeepStrictEqual(tools, body.tools)) throw new Failure("tool inventory");
 			const entries = body.contents;

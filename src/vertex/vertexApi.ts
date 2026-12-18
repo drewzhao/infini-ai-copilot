@@ -36,7 +36,14 @@ export class VertexApi extends CommonApi {
 		if (this.systemInstruction) body.systemInstruction = this.systemInstruction;
 		const { tools, tool_choice } = convertToolsToOpenAI(options, "required-string", true);
 		if (tools?.length) {
-			body.tools = [{ functionDeclarations: tools.map((tool) => tool.function) }];
+			// Copilot supplies JSON Schema, including nested additionalProperties.
+			// Gemini's narrower parameters field rejects these declarations.
+			const functionDeclarations = tools.map(({ function: { name, description, parameters } }) => ({
+				name,
+				description,
+				parametersJsonSchema: parameters,
+			}));
+			body.tools = [{ functionDeclarations }];
 			body.toolConfig = { functionCallingConfig: { mode: tool_choice === "required" ? "ANY" : "AUTO" } };
 		}
 		applyVertexModelConfiguration(body, resolveGenStudioModelConfiguration(options, { maxOutputTokens }), modelId);
