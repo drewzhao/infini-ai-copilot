@@ -322,7 +322,7 @@ export interface ChatUsageEvent {
 }
 
 /**
- * VS Code Chat provider backed by InfiniAI Inference Providers.
+ * VS Code Chat provider backed by GenStudio Inference Providers.
  */
 export class GenStudioChatModelProvider implements LanguageModelChatProvider, vscode.Disposable {
 	private readonly _onDidChange = new vscode.EventEmitter<void>();
@@ -431,7 +431,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				return [];
 			}
 			throw new Error(
-				"InfiniAI provider group has no API key. Remove the incomplete group or add it again in Manage Models."
+				"GenStudio provider group has no API key. Remove the incomplete group or add it again in Manage Models."
 			);
 		}
 		const key = this.resolveCacheKey(apiKey);
@@ -503,7 +503,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			await this.applyRequestDelay(token);
 			if (!binding) {
 				throw new Error(
-					`InfiniAI model "${model.id}" is no longer bound to a VS Code provider group. Open Manage Models and select the model again.`
+					`GenStudio model "${model.id}" is no longer bound to a VS Code provider group. Open Manage Models and select the model again.`
 				);
 			}
 			const apiKey = binding.apiKey;
@@ -639,7 +639,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const entry = await this.getModelCache(group.apiKey, false, token);
 		const candidates = getVisibleGenStudioTestModels(entry.infos, entry.models, isModelHidden);
 		if (candidates.length === 0) {
-			throw new Error("No visible InfiniAI chat-capable models are available");
+			throw new Error("No visible GenStudio chat-capable models are available");
 		}
 		const selected = await this.pickGenStudioTestModel(entry, candidates, token);
 		const model = entry.models.find((m) => m.id === selected.id);
@@ -678,7 +678,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			};
 		});
 		const pick = await vscode.window.showQuickPick(picks, {
-			placeHolder: vscode.l10n.t("Select an InfiniAI model to test"),
+			placeHolder: vscode.l10n.t("Select a GenStudio model to test"),
 			matchOnDescription: true,
 			matchOnDetail: true,
 			ignoreFocusOut: true,
@@ -969,15 +969,15 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		);
 		const modelTypeLabel = formatGenStudioModelType(model.model_type);
 		const defaultTooltip = [
-			`InfiniAI Model ${model.id}`,
+			`GenStudio Model ${model.id}`,
 			modelTypeLabel ? `Type: ${modelTypeLabel}` : undefined,
 			model.context_length ? `Context: ${model.context_length.toLocaleString("en-US")} tokens` : undefined,
 			providerMaxOutput ? `Max output: ${providerMaxOutput.toLocaleString("en-US")} tokens` : undefined,
 			vscode.l10n.t(
-				'Thinking replay cache is encrypted locally by default. Set infiniai.thinkingReplayStore to "memory" to keep it off disk.'
+				'Thinking replay cache is encrypted locally by default. Set genstudio.thinkingReplayStore to "memory" to keep it off disk.'
 			),
 		].filter((line): line is string => line !== undefined);
-		const defaultDetail = ["InfiniAI", modelTypeLabel, route.transport].filter(
+		const defaultDetail = ["GenStudio", modelTypeLabel, route.transport].filter(
 			(part): part is string => part !== undefined
 		);
 
@@ -1081,7 +1081,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const replayCarrier = isStoredReplayCarrier(reasoningProfile.replayCarrier)
 			? reasoningProfile.replayCarrier
 			: "reasoning_content";
-		// Live probes against the InfiniAI gateway (kimi-k3, kimi-k2.7-code, and kimi-k2.6 with
+		// Live probes against the GenStudio gateway (kimi-k3, kimi-k2.7-code, and kimi-k2.6 with
 		// thinking.keep "all"; stream and non-stream) accept assistant history whose
 		// reasoning_content is absent, empty, or mixed across plain and tool-call turns, so
 		// profiles that allow missing replay payloads degrade gracefully instead of failing
@@ -1242,7 +1242,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				if (err instanceof HttpError) {
 					logWarn(
 						this.output,
-						`InfiniAI request rejected status=${err.status} model=${sanitizeForLog(model.id, 120)} ` +
+						`GenStudio request rejected status=${err.status} model=${sanitizeForLog(model.id, 120)} ` +
 							`messages=${requestMessages.length} tools=${Array.isArray(requestBody.tools) ? requestBody.tools.length : 0} ` +
 							`shape=${sanitizeForLog(summarizeOpenAIRequestShapeForLog(requestMessages), 4000)}`
 					);
@@ -1250,7 +1250,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				throw err;
 			}
 			if (!response.body) {
-				throw new Error("No response body from InfiniAI API");
+				throw new Error("No response body from GenStudio API");
 			}
 			await openaiApi.processStreamingResponse(response.body, progress, token);
 			finish(token.isCancellationRequested ? "cancelled" : openaiApi.responseComplete ? "completed" : "incomplete");
@@ -1631,7 +1631,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		await vscode.window.withProgress(
 			{
 				location: vscode.ProgressLocation.Notification,
-				title: vscode.l10n.t("InfiniAI: Refreshing available models…"),
+				title: vscode.l10n.t("GenStudio: Refreshing available models…"),
 				cancellable: true,
 			},
 			async (_progress, token) => {
@@ -1643,7 +1643,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	private async refreshProviderGroups(token: CancellationToken): Promise<void> {
 		const groups = [...this._providerGroups.values()];
 		if (groups.length === 0) {
-			throw new Error("No InfiniAI provider group is available. Add one in VS Code Manage Models.");
+			throw new Error("No GenStudio provider group is available. Add one in VS Code Manage Models.");
 		}
 		this.cancelAllModelDiscoveries();
 		this._cacheByKey.clear();
@@ -1666,7 +1666,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const existing = this._providerGroups.get(cacheKey);
 		if (existing) {
 			if (existing.apiKey !== apiKey) {
-				throw new Error("InfiniAI credential cache identity collision");
+				throw new Error("GenStudio credential cache identity collision");
 			}
 			return existing;
 		}
@@ -1746,7 +1746,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	private discoveryErrorForUser(err: unknown, category: ErrorCategory): Error {
 		if (category === "auth") {
 			return new Error(
-				"InfiniAI rejected this provider-group API key. Open VS Code Manage Models and use Update API Key."
+				"GenStudio rejected this provider-group API key. Open VS Code Manage Models and use Update API Key."
 			);
 		}
 		return err instanceof Error ? err : new Error(String(err));
@@ -1905,7 +1905,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	private async pickProviderGroup(token: CancellationToken): Promise<ProviderGroupState> {
 		const groups = [...this._providerGroups.values()].sort((a, b) => a.name.localeCompare(b.name));
 		if (groups.length === 0) {
-			throw new Error("No InfiniAI provider group is available. Add one in VS Code Manage Models.");
+			throw new Error("No GenStudio provider group is available. Add one in VS Code Manage Models.");
 		}
 		if (groups.length === 1) {
 			return groups[0];
@@ -1920,7 +1920,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				group,
 			})),
 			{
-				placeHolder: vscode.l10n.t("Select an InfiniAI provider group"),
+				placeHolder: vscode.l10n.t("Select a GenStudio provider group"),
 				ignoreFocusOut: true,
 			}
 		);

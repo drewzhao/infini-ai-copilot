@@ -22,14 +22,14 @@ function modelRow(id: string, modelType: string, overrides: Record<string, unkno
 	};
 }
 
-describe("InfiniAI model discovery", () => {
+describe("GenStudio model discovery", () => {
 	it("validates and normalizes the live list response", () => {
 		const normalized = normalizeGenStudioModelsResponse({
 			object: "list",
 			data: [
 				modelRow(" model-a ", "大语言模型", {
 					created: -1,
-					owned_by: " InfiniAI ",
+					owned_by: " GenStudio ",
 					max_output_length: 131072.9,
 					context_length: 262144.9,
 				}),
@@ -55,7 +55,7 @@ describe("InfiniAI model discovery", () => {
 		const [first, second] = normalized.value.models;
 		assert.equal(first.id, "model-a");
 		assert.equal(first.created, 0);
-		assert.equal(first.owned_by, "InfiniAI");
+		assert.equal(first.owned_by, "GenStudio");
 		assert.equal(first.context_length, 262144);
 		assert.equal(first.max_output_length, 131072);
 		assert.equal(first.max_tokens, 131072);
@@ -104,7 +104,7 @@ describe("InfiniAI model discovery", () => {
 		}
 	});
 
-	it("rejects envelopes that do not identify an InfiniAI model list", () => {
+	it("rejects envelopes that do not identify a GenStudio model list", () => {
 		const normalized = normalizeGenStudioModelsResponse({
 			data: [modelRow("model-a", "大语言模型")],
 		});

@@ -55,7 +55,7 @@ describe("resolveImageInputCapability", () => {
 		assert.equal(result, true);
 	});
 
-	it("recognizes InfiniAI multimodal rows and the exact verified K3 fallback", () => {
+	it("recognizes GenStudio multimodal rows and the exact verified K3 fallback", () => {
 		const config = { verifiedPatterns: VERIFIED_IMAGE_INPUT_MODEL_PATTERNS };
 
 		assert.equal(resolveImageInputCapability({ id: "catalog-model", model_type: "多模态模型" }, config), true);
@@ -137,7 +137,7 @@ describe("resolveToolCallingCapability", () => {
 		);
 	});
 
-	it("includes exact models that passed the InfiniAI agent compatibility probes", () => {
+	it("includes exact models that passed the GenStudio agent compatibility probes", () => {
 		const config = { verifiedPatterns: VERIFIED_TOOL_CALLING_MODEL_PATTERNS };
 		for (const modelId of [
 			"deepseek-v3",

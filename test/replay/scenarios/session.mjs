@@ -77,7 +77,7 @@ function episodes(restarts) {
 export async function runSession({ id, live = false, restarts = 3 }) {
 	const batches = episodes(restarts);
 	const server = await testServer({ id, live, steps: batches.flat() });
-	const workspace = await mkdtemp(join(tmpdir(), "infiniai-replay-"));
+	const workspace = await mkdtemp(join(tmpdir(), "genstudio-replay-"));
 	const key = randomBytes(32).toString("base64");
 	const result = {
 		id,

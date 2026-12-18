@@ -61,7 +61,7 @@ export type ToolCallingCapabilityConfig = {
 
 export const VERIFIED_TOOL_CALLING_MODEL_PATTERNS = [
 	// Exact IDs that passed both a required function call and multi-turn
-	// tool-result replay against InfiniAI Chat Completions on 2026-07-31.
+	// tool-result replay against GenStudio Chat Completions on 2026-07-31.
 	"deepseek-v3",
 	"glm-4.5-air",
 	"gpt-oss-120b",
@@ -86,7 +86,7 @@ export const VERIFIED_TOOL_CALLING_MODEL_PATTERNS = [
 ] as const;
 
 // Family-level extension policy: Claude models are advertised for Agent mode
-// even when the InfiniAI catalog omits tool-calling metadata. Keep this separate
+// even when the GenStudio catalog omits tool-calling metadata. Keep this separate
 // from the individually probe-verified list above.
 export const DEFAULT_TOOL_CALLING_MODEL_PATTERNS = ["claude-*", ...VERIFIED_TOOL_CALLING_MODEL_PATTERNS] as const;
 
@@ -168,7 +168,7 @@ export function resolveImageInputDecision(
 		return { enabled: true, source: "api" };
 	}
 
-	// 3) InfiniAI's chat catalog uses this type for models that accept multimodal input.
+	// 3) GenStudio's chat catalog uses this type for models that accept multimodal input.
 	if (model.model_type?.trim() === "多模态模型") {
 		return { enabled: true, source: "api" };
 	}

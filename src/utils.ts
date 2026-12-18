@@ -130,7 +130,7 @@ function endpointForLog(url: string): string {
 }
 
 /**
- * Gateway trace identifiers, most useful first. The InfiniAI gateway returns
+ * Gateway trace identifiers, most useful first. The GenStudio gateway returns
  * `traceresponse` (W3C Trace Context) on every response, success or failure;
  * the request-id variants differ per route.
  */
@@ -254,8 +254,8 @@ export async function fetchWithCancellationAndTimeout<T>(
 }
 
 /**
- * Fetch the list of models from InfiniAI API.
- * @param apiKey The InfiniAI API key used to authenticate.
+ * Fetch the list of models from GenStudio API.
+ * @param apiKey The GenStudio API key used to authenticate.
  */
 export async function fetchModels(
 	apiKey: string,
@@ -292,7 +292,7 @@ export async function fetchModels(
 					payload = await resp.json();
 				} catch (err) {
 					throw new ProviderProtocolError(
-						`InfiniAI models response was not valid JSON: ${err instanceof Error ? err.message : String(err)}`
+						`GenStudio models response was not valid JSON: ${err instanceof Error ? err.message : String(err)}`
 					);
 				}
 				const normalized = normalizeGenStudioModelsResponse(payload);
@@ -312,9 +312,9 @@ export async function fetchModels(
 		);
 	} catch (err) {
 		if (err instanceof Error) {
-			logError(output, `Failed to fetch InfiniAI models: ${sanitizeForLog(err.message)}`);
+			logError(output, `Failed to fetch GenStudio models: ${sanitizeForLog(err.message)}`);
 		} else {
-			logError(output, `Failed to fetch InfiniAI models: ${sanitizeForLog(String(err))}`);
+			logError(output, `Failed to fetch GenStudio models: ${sanitizeForLog(String(err))}`);
 		}
 		throw err;
 	}

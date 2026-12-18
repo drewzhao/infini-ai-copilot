@@ -50,7 +50,7 @@ describe("provider group onboarding", () => {
 		await loaded.module.showAddProviderGroupGuide();
 
 		assert.equal(loaded.informationCalls.length, 1);
-		assert.equal(loaded.informationCalls[0][0], "Add an InfiniAI provider group");
+		assert.equal(loaded.informationCalls[0][0], "Add a GenStudio provider group");
 		assert.deepEqual((loaded.informationCalls[0][1] as { modal: boolean }).modal, true);
 		assert.match(
 			String((loaded.informationCalls[0][1] as { detail: string }).detail),
@@ -58,7 +58,7 @@ describe("provider group onboarding", () => {
 		);
 		assert.match(String((loaded.informationCalls[0][1] as { detail: string }).detail), /Do not paste the API key/);
 		assert.equal(loaded.informationCalls[0][2], "Open Language Models");
-		assert.deepEqual(loaded.commandCalls, [["infiniai.openManageModels"]]);
+		assert.deepEqual(loaded.commandCalls, [["genstudio.openManageModels"]]);
 	});
 
 	it("does not open Language Models when the guide is cancelled", async () => {

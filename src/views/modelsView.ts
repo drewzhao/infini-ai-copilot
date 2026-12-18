@@ -188,7 +188,7 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 			case "models-root": {
 				const item = new vscode.TreeItem(vscode.l10n.t("Models"), vscode.TreeItemCollapsibleState.Expanded);
 				item.iconPath = new vscode.ThemeIcon("server");
-				item.contextValue = "infiniai.models";
+				item.contextValue = "genstudio.models";
 				return item;
 			}
 			case "model": {
@@ -202,7 +202,7 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 					node.policyDetail ?? vscode.l10n.t("Route source: {0}", formatRouteSource(node.routeSource)),
 					vscode.l10n.t("Endpoint: {0}", formatEndpointKind(node.endpointKind)),
 					vscode.l10n.t(
-						"InfiniAI provider filter: {0}",
+						"GenStudio provider filter: {0}",
 						node.hidden ? vscode.l10n.t("excluded") : vscode.l10n.t("included")
 					),
 					vscode.l10n.t("VS Code Manage Models visibility is configured separately."),
@@ -219,13 +219,13 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 				item.iconPath = new vscode.ThemeIcon(
 					node.hidden ? "eye-closed" : node.imageInput ? "device-camera" : "symbol-method"
 				);
-				item.contextValue = node.hidden ? "infiniai.model.hidden" : "infiniai.model.visible";
+				item.contextValue = node.hidden ? "genstudio.model.hidden" : "genstudio.model.visible";
 				return item;
 			}
 			case "account-root": {
 				const item = new vscode.TreeItem(vscode.l10n.t("Provider Groups"), vscode.TreeItemCollapsibleState.Expanded);
 				item.iconPath = new vscode.ThemeIcon("account");
-				item.contextValue = "infiniai.account";
+				item.contextValue = "genstudio.account";
 				return item;
 			}
 			case "account": {
@@ -234,7 +234,7 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 					? vscode.l10n.t("Discovery failed")
 					: vscode.l10n.t("{0} models", node.modelCount);
 				item.iconPath = new vscode.ThemeIcon(node.lastError ? "error" : "key");
-				item.contextValue = "infiniai.accountKey";
+				item.contextValue = "genstudio.accountKey";
 				item.tooltip = node.lastError
 					? `${node.lastError}${
 							node.retryAt
@@ -255,9 +255,9 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 				const item = new vscode.TreeItem(vscode.l10n.t("Usage (Coming soon)"), vscode.TreeItemCollapsibleState.None);
 				item.iconPath = new vscode.ThemeIcon("graph");
 				item.tooltip = vscode.l10n.t(
-					"Account-wide usage will appear here once the InfiniAI usage / billing API is available."
+					"Account-wide usage will appear here once the GenStudio usage / billing API is available."
 				);
-				item.contextValue = "infiniai.usagePlaceholder";
+				item.contextValue = "genstudio.usagePlaceholder";
 				return item;
 			}
 			case "message": {
@@ -295,7 +295,7 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 						{
 							kind: "message",
 							label: vscode.l10n.t(
-								"No cached models are available. Add InfiniAI in VS Code Manage Models or retry discovery."
+								"No cached models are available. Add GenStudio in VS Code Manage Models or retry discovery."
 							),
 						},
 					];
@@ -342,38 +342,38 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 		if (children.length === 0) {
 			children.push({
 				kind: "message",
-				label: vscode.l10n.t("No InfiniAI provider group has been resolved in this window."),
+				label: vscode.l10n.t("No GenStudio provider group has been resolved in this window."),
 			});
 		}
 		children.push(
 			{
 				kind: "account-action",
 				label: vscode.l10n.t("Add Provider Group…"),
-				tooltip: vscode.l10n.t("Learn what Group Name means, then add an InfiniAI API key in VS Code."),
-				command: { command: ADD_PROVIDER_GROUP_COMMAND, title: vscode.l10n.t("Add InfiniAI Provider Group") },
+				tooltip: vscode.l10n.t("Learn what Group Name means, then add a GenStudio API key in VS Code."),
+				command: { command: ADD_PROVIDER_GROUP_COMMAND, title: vscode.l10n.t("Add GenStudio Provider Group") },
 			},
 			{
 				kind: "account-action",
 				label: vscode.l10n.t("Manage Provider Groups…"),
-				tooltip: vscode.l10n.t("Open VS Code Manage Models to add, edit, or remove InfiniAI provider groups."),
+				tooltip: vscode.l10n.t("Open VS Code Manage Models to add, edit, or remove GenStudio provider groups."),
 				command: { command: OPEN_MANAGE_MODELS_COMMAND, title: vscode.l10n.t("Open VS Code Manage Models") },
 			},
 			{
 				kind: "account-action",
 				label: vscode.l10n.t("Retry Model Discovery"),
-				tooltip: vscode.l10n.t("Cancel any existing discovery operation and retry all resolved InfiniAI groups."),
-				command: { command: "infiniai.refreshModels", title: vscode.l10n.t("Retry Model Discovery") },
+				tooltip: vscode.l10n.t("Cancel any existing discovery operation and retry all resolved GenStudio groups."),
+				command: { command: "genstudio.refreshModels", title: vscode.l10n.t("Retry Model Discovery") },
 			},
 			{
 				kind: "account-action",
 				label: vscode.l10n.t("Open Logs"),
-				tooltip: vscode.l10n.t("Open the InfiniAI output channel."),
-				command: { command: "infiniai.openLogs", title: vscode.l10n.t("Open InfiniAI Logs") },
+				tooltip: vscode.l10n.t("Open the GenStudio output channel."),
+				command: { command: "genstudio.openLogs", title: vscode.l10n.t("Open GenStudio Logs") },
 			},
 			{
 				kind: "account-action",
 				label: vscode.l10n.t("Open Dashboard"),
-				tooltip: vscode.l10n.t("Open the InfiniAI dashboard in a browser."),
+				tooltip: vscode.l10n.t("Open the GenStudio dashboard in a browser."),
 				command: {
 					command: "vscode.open",
 					title: vscode.l10n.t("Open Dashboard"),
@@ -397,7 +397,7 @@ export function registerGenStudioModelsTreeView(
 	const disposables: vscode.Disposable[] = [
 		treeDataProvider,
 		view,
-		vscode.commands.registerCommand("infiniai.refreshModels", async () => {
+		vscode.commands.registerCommand("genstudio.refreshModels", async () => {
 			try {
 				await provider.refreshProviderGroupsWithProgress();
 				treeDataProvider.refresh();
@@ -409,20 +409,20 @@ export function registerGenStudioModelsTreeView(
 				const logs = vscode.l10n.t("Open Logs");
 				const choice = await vscode.window.showErrorMessage(
 					vscode.l10n.t(
-						"InfiniAI model discovery failed: {0}",
+						"GenStudio model discovery failed: {0}",
 						sanitizeForLog(err instanceof Error ? err.message : String(err), 240)
 					),
 					manage,
 					logs
 				);
 				if (choice === manage) {
-					await vscode.commands.executeCommand("infiniai.openManageModels");
+					await vscode.commands.executeCommand("genstudio.openManageModels");
 				} else if (choice === logs) {
 					output?.show(true);
 				}
 			}
 		}),
-		vscode.commands.registerCommand("infiniai.hideModel", async (node?: InfiniNode) => {
+		vscode.commands.registerCommand("genstudio.hideModel", async (node?: InfiniNode) => {
 			const modelId = await resolveModelId(node, provider, false);
 			if (!modelId) {
 				return;
@@ -436,7 +436,7 @@ export function registerGenStudioModelsTreeView(
 			treeDataProvider.refresh();
 			const action = await vscode.window.showInformationMessage(
 				vscode.l10n.t(
-					"{0} is excluded by the InfiniAI provider filter. VS Code Manage Models visibility is separate.",
+					"{0} is excluded by the GenStudio provider filter. VS Code Manage Models visibility is separate.",
 					modelId
 				),
 				vscode.l10n.t("Reset Filters")
@@ -446,7 +446,7 @@ export function registerGenStudioModelsTreeView(
 				treeDataProvider.refresh();
 			}
 		}),
-		vscode.commands.registerCommand("infiniai.showModel", async (node?: InfiniNode) => {
+		vscode.commands.registerCommand("genstudio.showModel", async (node?: InfiniNode) => {
 			const modelId = await resolveModelId(node, provider, true);
 			if (!modelId) {
 				return;
@@ -459,7 +459,7 @@ export function registerGenStudioModelsTreeView(
 			await updateVisibleModelIds([...visibleModelIds]);
 			treeDataProvider.refresh();
 		}),
-		vscode.commands.registerCommand("infiniai.showAllModels", async () => {
+		vscode.commands.registerCommand("genstudio.showAllModels", async () => {
 			await showAllProviderModels();
 			treeDataProvider.refresh();
 		}),
@@ -467,24 +467,24 @@ export function registerGenStudioModelsTreeView(
 		vscode.commands.registerCommand(OPEN_MANAGE_MODELS_COMMAND, () =>
 			vscode.commands.executeCommand("workbench.action.chat.manage")
 		),
-		vscode.commands.registerCommand("infiniai.switchModelProtocol", async (node?: InfiniNode) => {
+		vscode.commands.registerCommand("genstudio.switchModelProtocol", async (node?: InfiniNode) => {
 			const model = await resolveProtocolModel(node, provider);
 			if (!model) {
 				return;
 			}
 			await switchModelProtocol(model, treeDataProvider);
 		}),
-		vscode.commands.registerCommand("infiniai.configureAgentEligibility", async (node?: InfiniNode) => {
+		vscode.commands.registerCommand("genstudio.configureAgentEligibility", async (node?: InfiniNode) => {
 			const model = await resolveAgentEligibilityModel(node, provider);
 			if (!model) {
 				return;
 			}
 			await configureAgentEligibility(model, treeDataProvider);
 		}),
-		vscode.commands.registerCommand("infiniai.openSettings", () =>
-			vscode.commands.executeCommand("workbench.action.openSettings", "infiniai")
+		vscode.commands.registerCommand("genstudio.openSettings", () =>
+			vscode.commands.executeCommand("workbench.action.openSettings", "genstudio")
 		),
-		vscode.commands.registerCommand("infiniai.openLogs", () => output?.show(true)),
+		vscode.commands.registerCommand("genstudio.openLogs", () => output?.show(true)),
 	];
 	return vscode.Disposable.from(...disposables);
 }
@@ -549,7 +549,7 @@ async function resolveAgentEligibilityModel(
 				model: entries[0],
 			}));
 		const pick = await vscode.window.showQuickPick(picks, {
-			placeHolder: vscode.l10n.t("Select an InfiniAI model to configure for Agent mode"),
+			placeHolder: vscode.l10n.t("Select a GenStudio model to configure for Agent mode"),
 			matchOnDescription: true,
 			matchOnDetail: true,
 		});
@@ -595,7 +595,7 @@ async function showWildcardOverrideConflict(modelId: string, patterns: readonly 
 		openSettings
 	);
 	if (choice === openSettings) {
-		await vscode.commands.executeCommand("workbench.action.openSettings", "infiniai tool calling models");
+		await vscode.commands.executeCommand("workbench.action.openSettings", "genstudio tool calling models");
 	}
 }
 
@@ -658,7 +658,7 @@ async function configureAgentEligibility(
 		const enable = vscode.l10n.t("Enable");
 		const confirmed = await vscode.window.showWarningMessage(
 			vscode.l10n.t(
-				"Enable {0} for Agent mode? Only continue if its InfiniAI route actually supports tool calling and tool-result replay.",
+				"Enable {0} for Agent mode? Only continue if its GenStudio route actually supports tool calling and tool-result replay.",
 				model.id
 			),
 			{ modal: true },
@@ -694,12 +694,12 @@ async function resolveProtocolModel(
 		if (node?.kind === "model") {
 			const model = models.find((candidate) => candidate.id === node.id && candidate.group === node.group);
 			if (!model) {
-				void vscode.window.showInformationMessage(vscode.l10n.t("InfiniAI model {0} is not available.", node.id));
+				void vscode.window.showInformationMessage(vscode.l10n.t("GenStudio model {0} is not available.", node.id));
 				return undefined;
 			}
 			if (!isProtocolSwitchCandidate(model, rawRoutes)) {
 				void vscode.window.showInformationMessage(
-					vscode.l10n.t("{0} does not look like a Claude-compatible InfiniAI model.", model.id)
+					vscode.l10n.t("{0} does not look like a Claude-compatible GenStudio model.", model.id)
 				);
 				return undefined;
 			}
@@ -715,11 +715,11 @@ async function resolveProtocolModel(
 				model,
 			}));
 		if (picks.length === 0) {
-			void vscode.window.showInformationMessage(vscode.l10n.t("No Claude-compatible InfiniAI models are available."));
+			void vscode.window.showInformationMessage(vscode.l10n.t("No Claude-compatible GenStudio models are available."));
 			return undefined;
 		}
 		const pick = await vscode.window.showQuickPick(picks, {
-			placeHolder: vscode.l10n.t("Select an InfiniAI model to switch protocol"),
+			placeHolder: vscode.l10n.t("Select a GenStudio model to switch protocol"),
 			matchOnDescription: true,
 			matchOnDetail: true,
 		});
@@ -800,15 +800,15 @@ async function resolveModelId(
 		if (picks.length === 0) {
 			void vscode.window.showInformationMessage(
 				hiddenOnly
-					? vscode.l10n.t("No InfiniAI models are excluded by the provider filter.")
-					: vscode.l10n.t("No included InfiniAI models are available to exclude.")
+					? vscode.l10n.t("No GenStudio models are excluded by the provider filter.")
+					: vscode.l10n.t("No included GenStudio models are available to exclude.")
 			);
 			return undefined;
 		}
 		const pick = await vscode.window.showQuickPick(picks, {
 			placeHolder: hiddenOnly
-				? vscode.l10n.t("Select an InfiniAI model to include")
-				: vscode.l10n.t("Select an InfiniAI model to exclude"),
+				? vscode.l10n.t("Select a GenStudio model to include")
+				: vscode.l10n.t("Select a GenStudio model to exclude"),
 		});
 		return pick?.label;
 	} finally {

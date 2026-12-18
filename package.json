@@ -11,7 +11,7 @@
 		"github-copilot",
 		"language-model",
 		"openai",
-		"infiniai",
+		"genstudio",
 		"anthropic",
 		"claude"
 	],
@@ -39,17 +39,29 @@
 	},
 	"license": "MIT",
 	"activationEvents": [
-		"onCommand:infiniai.manageThinkingReplayCache",
-		"onCommand:infiniai.clearThinkingReplayCache",
-		"onCommand:infiniai.configureAgentEligibility",
+		"onCommand:genstudio.manageThinkingReplayCache",
+		"onCommand:genstudio.clearThinkingReplayCache",
+		"onCommand:genstudio.configureAgentEligibility",
 		"onView:infiniai.modelsView",
-		"onView:infiniai.usageView"
+		"onView:infiniai.usageView",
+		"onCommand:infiniai.refreshModels",
+		"onCommand:infiniai.hideModel",
+		"onCommand:infiniai.showModel",
+		"onCommand:infiniai.showAllModels",
+		"onCommand:infiniai.switchModelProtocol",
+		"onCommand:infiniai.configureAgentEligibility",
+		"onCommand:infiniai.openSettings",
+		"onCommand:infiniai.addProviderGroup",
+		"onCommand:infiniai.openManageModels",
+		"onCommand:infiniai.openLogs",
+		"onCommand:infiniai.manageThinkingReplayCache",
+		"onCommand:infiniai.clearThinkingReplayCache"
 	],
 	"contributes": {
 		"languageModelChatProviders": [
 			{
 				"vendor": "infiniai",
-				"displayName": "InfiniAI",
+				"displayName": "GenStudio",
 				"configuration": {
 					"type": "object",
 					"properties": {
@@ -68,81 +80,81 @@
 		],
 		"commands": [
 			{
-				"command": "infiniai.refreshModels",
+				"command": "genstudio.refreshModels",
 				"title": "%command.refreshModels.title%",
-				"category": "InfiniAI",
+				"category": "GenStudio",
 				"icon": "$(refresh)"
 			},
 			{
-				"command": "infiniai.hideModel",
+				"command": "genstudio.hideModel",
 				"title": "%command.hideModel.title%",
-				"category": "InfiniAI",
+				"category": "GenStudio",
 				"icon": "$(eye-closed)"
 			},
 			{
-				"command": "infiniai.showModel",
+				"command": "genstudio.showModel",
 				"title": "%command.showModel.title%",
-				"category": "InfiniAI",
+				"category": "GenStudio",
 				"icon": "$(eye)"
 			},
 			{
-				"command": "infiniai.showAllModels",
+				"command": "genstudio.showAllModels",
 				"title": "%command.showAllModels.title%",
-				"category": "InfiniAI",
+				"category": "GenStudio",
 				"icon": "$(clear-all)"
 			},
 			{
-				"command": "infiniai.switchModelProtocol",
+				"command": "genstudio.switchModelProtocol",
 				"title": "%command.switchModelProtocol.title%",
-				"category": "InfiniAI"
+				"category": "GenStudio"
 			},
 			{
-				"command": "infiniai.configureAgentEligibility",
+				"command": "genstudio.configureAgentEligibility",
 				"title": "%command.configureAgentEligibility.title%",
-				"category": "InfiniAI",
+				"category": "GenStudio",
 				"icon": "$(tools)"
 			},
 			{
-				"command": "infiniai.openSettings",
+				"command": "genstudio.openSettings",
 				"title": "%command.openSettings.title%",
-				"category": "InfiniAI",
+				"category": "GenStudio",
 				"icon": "$(gear)"
 			},
 			{
-				"command": "infiniai.addProviderGroup",
+				"command": "genstudio.addProviderGroup",
 				"title": "%command.addProviderGroup.title%",
-				"category": "InfiniAI",
+				"category": "GenStudio",
 				"icon": "$(add)"
 			},
 			{
-				"command": "infiniai.openManageModels",
+				"command": "genstudio.openManageModels",
 				"title": "%command.openManageModels.title%",
-				"category": "InfiniAI",
+				"category": "GenStudio",
 				"icon": "$(list-selection)"
 			},
 			{
-				"command": "infiniai.openLogs",
+				"command": "genstudio.openLogs",
 				"title": "%command.openLogs.title%",
-				"category": "InfiniAI",
+				"category": "GenStudio",
 				"icon": "$(output)"
 			},
 			{
-				"command": "infiniai.manageThinkingReplayCache",
+				"command": "genstudio.manageThinkingReplayCache",
 				"title": "%command.manageThinkingReplayCache.title%",
-				"category": "InfiniAI",
+				"category": "GenStudio",
 				"icon": "$(history)"
 			},
 			{
-				"command": "infiniai.clearThinkingReplayCache",
+				"command": "genstudio.clearThinkingReplayCache",
 				"title": "%command.clearThinkingReplayCache.title%",
-				"category": "InfiniAI"
+				"category": "GenStudio"
 			}
 		],
 		"viewsContainers": {
 			"activitybar": [
 				{
 					"id": "infiniai",
-					"title": "InfiniAI",
+					"title": "GenStudio",
 					"icon": "assets/logo.png"
 				}
 			]
@@ -162,23 +174,23 @@
 		},
 		"walkthroughs": [
 			{
-				"id": "infiniai.gettingStarted",
+				"id": "genstudio.gettingStarted",
 				"title": "%walkthrough.title%",
 				"description": "%walkthrough.description%",
 				"steps": [
 					{
-						"id": "infiniai.gettingStarted.addProviderGroup",
+						"id": "genstudio.gettingStarted.addProviderGroup",
 						"title": "%walkthrough.addProviderGroup.title%",
 						"description": "%walkthrough.addProviderGroup.description%",
 						"media": {
 							"markdown": "walkthroughs/provider-group.md"
 						},
 						"completionEvents": [
-							"onCommand:infiniai.addProviderGroup"
+							"onCommand:genstudio.addProviderGroup"
 						]
 					},
 					{
-						"id": "infiniai.gettingStarted.verifyModels",
+						"id": "genstudio.gettingStarted.verifyModels",
 						"title": "%walkthrough.verifyModels.title%",
 						"description": "%walkthrough.verifyModels.description%",
 						"media": {
@@ -194,70 +206,70 @@
 		"menus": {
 			"view/title": [
 				{
-					"command": "infiniai.refreshModels",
+					"command": "genstudio.refreshModels",
 					"when": "view == infiniai.modelsView",
 					"group": "navigation@1"
 				},
 				{
-					"command": "infiniai.showAllModels",
+					"command": "genstudio.showAllModels",
 					"when": "view == infiniai.modelsView",
 					"group": "navigation@2"
 				},
 				{
-					"command": "infiniai.configureAgentEligibility",
+					"command": "genstudio.configureAgentEligibility",
 					"when": "view == infiniai.modelsView",
 					"group": "navigation@3"
 				},
 				{
-					"command": "infiniai.addProviderGroup",
+					"command": "genstudio.addProviderGroup",
 					"when": "view == infiniai.modelsView",
 					"group": "navigation@4"
 				},
 				{
-					"command": "infiniai.openManageModels",
+					"command": "genstudio.openManageModels",
 					"when": "view == infiniai.modelsView",
 					"group": "navigation@5"
 				},
 				{
-					"command": "infiniai.openSettings",
+					"command": "genstudio.openSettings",
 					"when": "view == infiniai.modelsView",
 					"group": "navigation@6"
 				},
 				{
-					"command": "infiniai.manageThinkingReplayCache",
+					"command": "genstudio.manageThinkingReplayCache",
 					"when": "view == infiniai.modelsView",
 					"group": "navigation@7"
 				}
 			],
 			"view/item/context": [
 				{
-					"command": "infiniai.hideModel",
-					"when": "view == infiniai.modelsView && viewItem == infiniai.model.visible",
+					"command": "genstudio.hideModel",
+					"when": "view == infiniai.modelsView && viewItem == genstudio.model.visible",
 					"group": "inline"
 				},
 				{
-					"command": "infiniai.showModel",
-					"when": "view == infiniai.modelsView && viewItem == infiniai.model.hidden",
+					"command": "genstudio.showModel",
+					"when": "view == infiniai.modelsView && viewItem == genstudio.model.hidden",
 					"group": "inline"
 				},
 				{
-					"command": "infiniai.switchModelProtocol",
-					"when": "view == infiniai.modelsView && viewItem == infiniai.model.visible",
+					"command": "genstudio.switchModelProtocol",
+					"when": "view == infiniai.modelsView && viewItem == genstudio.model.visible",
 					"group": "navigation@1"
 				},
 				{
-					"command": "infiniai.switchModelProtocol",
-					"when": "view == infiniai.modelsView && viewItem == infiniai.model.hidden",
+					"command": "genstudio.switchModelProtocol",
+					"when": "view == infiniai.modelsView && viewItem == genstudio.model.hidden",
 					"group": "navigation@1"
 				},
 				{
-					"command": "infiniai.configureAgentEligibility",
-					"when": "view == infiniai.modelsView && viewItem == infiniai.model.visible",
+					"command": "genstudio.configureAgentEligibility",
+					"when": "view == infiniai.modelsView && viewItem == genstudio.model.visible",
 					"group": "navigation@2"
 				},
 				{
-					"command": "infiniai.configureAgentEligibility",
-					"when": "view == infiniai.modelsView && viewItem == infiniai.model.hidden",
+					"command": "genstudio.configureAgentEligibility",
+					"when": "view == infiniai.modelsView && viewItem == genstudio.model.hidden",
 					"group": "navigation@2"
 				}
 			]
@@ -265,8 +277,8 @@
 		"chatParticipants": [
 			{
 				"id": "infiniai",
-				"name": "infiniai",
-				"fullName": "InfiniAI",
+				"name": "genstudio",
+				"fullName": "GenStudio",
 				"description": "%participant.description%",
 				"commands": [
 					{
@@ -689,7 +701,7 @@
 		"test:replay:cache": "npm run compile && node test/replay/cache/benchmark.mjs",
 		"test:replay:report": "node test/replay/report.mjs",
 		"validate:stable-gray": "node scripts/validate-stable-gray-surfaces.mjs",
-		"build": "npx @vscode/vsce package --baseContentUrl https://raw.githubusercontent.com/drewzhao/infini-ai-copilot/refs/heads/infini-ai-copilot/ -o infiniai-copilot-$(node -p \"require('./package.json').version\").vsix"
+		"build": "npx @vscode/vsce package --baseContentUrl https://raw.githubusercontent.com/drewzhao/infini-ai-copilot/refs/heads/infini-ai-copilot/ -o genstudio-copilot-$(node -p \"require('./package.json').version\").vsix"
 	},
 	"devDependencies": {
 		"@eslint/js": "^9.13.0",

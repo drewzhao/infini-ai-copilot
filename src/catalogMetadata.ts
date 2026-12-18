@@ -92,7 +92,7 @@ function normalizedCreated(value: number | undefined, fallback?: number): number
 }
 
 function normalizedOwner(value: string | undefined, fallback?: string): string {
-	return value?.trim() || fallback?.trim() || "InfiniAI";
+	return value?.trim() || fallback?.trim() || "GenStudio";
 }
 
 function refreshLiveTokenMetadata(

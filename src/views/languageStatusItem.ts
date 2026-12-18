@@ -14,20 +14,18 @@ interface ModelMeta {
 }
 
 /**
- * A LanguageStatusItem that surfaces the most recently used InfiniAI model and
+ * A LanguageStatusItem that surfaces the most recently used GenStudio model and
  * its token-window utilization. Only renders for code documents.
  */
-export function registerGenStudioLanguageStatus(
-	provider: GenStudioChatModelProvider
-): vscode.Disposable {
+export function registerGenStudioLanguageStatus(provider: GenStudioChatModelProvider): vscode.Disposable {
 	const item = vscode.languages.createLanguageStatusItem("infiniai.model", SELECTOR);
-	item.name = vscode.l10n.t("InfiniAI Model");
-	item.text = "$(rocket) InfiniAI";
+	item.name = vscode.l10n.t("GenStudio Model");
+	item.text = "$(rocket) GenStudio";
 	item.detail = vscode.l10n.t("No requests yet");
 	item.command = {
 		command: "workbench.action.openSettings",
-		title: vscode.l10n.t("Open InfiniAI Settings"),
-		arguments: ["infiniai"],
+		title: vscode.l10n.t("Open GenStudio Settings"),
+		arguments: ["genstudio"],
 	};
 
 	let lastUsage: ChatUsageEvent | undefined;
@@ -61,7 +59,7 @@ export function registerGenStudioLanguageStatus(
 
 	const render = (): void => {
 		if (!lastUsage) {
-			item.text = "$(rocket) InfiniAI";
+			item.text = "$(rocket) GenStudio";
 			item.detail = vscode.l10n.t("No requests yet");
 			item.severity = vscode.LanguageStatusSeverity.Information;
 			return;

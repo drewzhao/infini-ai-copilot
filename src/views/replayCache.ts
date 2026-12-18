@@ -35,10 +35,10 @@ async function switchMode(target: ThinkingReplayStoreMode, ready: () => Promise<
 	const temporary = target === "memory";
 	const detail = temporary
 		? vscode.l10n.t(
-				"This changes the setting for all workspaces. InfiniAI deletes its saved reasoning when a workspace opens in this mode. Open workspaces switch now. Reloading VS Code discards reasoning held in memory."
+				"This changes the setting for all workspaces. GenStudio deletes its saved reasoning when a workspace opens in this mode. Open workspaces switch now. Reloading VS Code discards reasoning held in memory."
 			)
 		: vscode.l10n.t(
-				"This changes the setting for all workspaces. InfiniAI starts a new encrypted cache for future replies. Reasoning held only in memory will be lost."
+				"This changes the setting for all workspaces. GenStudio starts a new encrypted cache for future replies. Reasoning held only in memory will be lost."
 			);
 	const message = temporary
 		? vscode.l10n.t("Keep reasoning in memory only?")
@@ -57,11 +57,11 @@ async function switchMode(target: ThinkingReplayStoreMode, ready: () => Promise<
 		);
 	} else if (active.mode !== target) {
 		void vscode.window.showWarningMessage(
-			vscode.l10n.t("The requested storage mode is not active. Run @infiniai /doctor to check the current mode.")
+			vscode.l10n.t("The requested storage mode is not active. Run @genstudio /doctor to check the current mode.")
 		);
 	} else {
 		void vscode.window.showInformationMessage(
-			vscode.l10n.t("InfiniAI reasoning storage updated. {0}", modeLabel(active, target))
+			vscode.l10n.t("GenStudio reasoning storage updated. {0}", modeLabel(active, target))
 		);
 	}
 }
@@ -73,7 +73,7 @@ export function registerReplayCacheCommands(
 ): vscode.Disposable {
 	const scope = hasWorkspace ? vscode.l10n.t("Current workspace") : vscode.l10n.t("Windows without a workspace");
 	const clearDetail = vscode.l10n.t(
-		"This clears local InfiniAI reasoning for all accounts in this scope. It does not delete your VS Code chats or data on the server. Earlier reasoning may be unavailable when you continue a chat."
+		"This clears local GenStudio reasoning for all accounts in this scope. It does not delete your VS Code chats or data on the server. Earlier reasoning may be unavailable when you continue a chat."
 	);
 
 	async function clear(selected?: { modelId: string; label: string }) {
@@ -87,7 +87,7 @@ export function registerReplayCacheCommands(
 		void vscode.window.showInformationMessage(
 			selected
 				? vscode.l10n.t("Cleared local reasoning for {0}.", selected.label)
-				: vscode.l10n.t("InfiniAI thinking replay cache cleared.")
+				: vscode.l10n.t("GenStudio thinking replay cache cleared.")
 		);
 	}
 
@@ -98,7 +98,7 @@ export function registerReplayCacheCommands(
 		const configured = configuredMode();
 		const limits = store.limits();
 		const stats = store.stats();
-		const title = vscode.l10n.t("InfiniAI reasoning history · {0}", scope);
+		const title = vscode.l10n.t("GenStudio reasoning history · {0}", scope);
 		const mode = modeLabel(active, configured);
 		const summary = vscode.l10n.t(
 			"{0} / {1} entries · {2} / {3} · up to {4} days",
@@ -134,7 +134,7 @@ export function registerReplayCacheCommands(
 						summary,
 						pending,
 						vscode.l10n.t(
-							"Sizes count reasoning data before encryption. Run @infiniai /doctor in chat to check replay."
+							"Sizes count reasoning data before encryption. Run @genstudio /doctor in chat to check replay."
 						),
 						active.cleanupFailed
 							? vscode.l10n.t(
@@ -180,13 +180,13 @@ export function registerReplayCacheCommands(
 				await run();
 			} catch {
 				void vscode.window.showErrorMessage(
-					vscode.l10n.t("InfiniAI could not update the reasoning cache. Check storage permissions and try again.")
+					vscode.l10n.t("GenStudio could not update the reasoning cache. Check storage permissions and try again.")
 				);
 			}
 		});
 	}
 	return vscode.Disposable.from(
-		register("infiniai.manageThinkingReplayCache", manage),
-		register("infiniai.clearThinkingReplayCache", () => clear())
+		register("genstudio.manageThinkingReplayCache", manage),
+		register("genstudio.clearThinkingReplayCache", () => clear())
 	);
 }

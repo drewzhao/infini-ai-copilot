@@ -13,7 +13,7 @@ function liveModel(id: string, overrides: Partial<GenStudioModelInfo> = {}): Gen
 	};
 }
 
-describe("built-in InfiniAI catalog metadata", () => {
+describe("built-in GenStudio catalog metadata", () => {
 	it("enriches known Claude-compatible models without overriding live fields", () => {
 		const enriched = enrichModelWithBuiltInMetadata(
 			liveModel("deepseek-v4-pro", {
@@ -81,7 +81,7 @@ describe("built-in InfiniAI catalog metadata", () => {
 		);
 
 		assert.equal(enriched.created, 0);
-		assert.equal(enriched.owned_by, "InfiniAI");
+		assert.equal(enriched.owned_by, "GenStudio");
 	});
 
 	it("defaults GLM models to the OpenClaw Z.AI OpenAI-compatible protocol", () => {

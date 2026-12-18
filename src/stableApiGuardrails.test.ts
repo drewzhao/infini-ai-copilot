@@ -50,7 +50,35 @@ function findObjectPathsWithKey(value: unknown, key: string, prefix = "$"): stri
 	];
 }
 
-describe("Stable API guardrails", () => {
+describe("GenStudio upgrade compatibility", () => {
+	it("preserves extension, vendor and participant identities while advertising GenStudio", () => {
+		const pkg = readPackageJson();
+		assert.equal(pkg.publisher + "." + pkg.name, "drewzhao.infiniai-copilot");
+		const { languageModelChatProviders, chatParticipants, viewsContainers } = pkg.contributes;
+		assert.deepEqual(
+			languageModelChatProviders.map(({ vendor, displayName }: Record<string, string>) => [vendor, displayName]),
+			[["infiniai", "GenStudio"]]
+		);
+		const participant = chatParticipants[0];
+		assert.deepEqual([participant.id, participant.name, participant.fullName], ["infiniai", "genstudio", "GenStudio"]);
+		assert.equal(viewsContainers.activitybar[0].title, "GenStudio");
+		for (const file of ["package.nls.json", "package.nls.zh-cn.json"]) {
+			const labels = JSON.parse(readFileSync(path.join(REPO_ROOT, file), "utf8"));
+			assert.equal(labels["extension.displayName"], "GenStudio Provider for Copilot");
+			assert.ok(labels["configuration.legacy.description"]);
+			assert.match(labels["walkthrough.addProviderGroup.description"], /command:genstudio\.addProviderGroup/);
+		}
+	});
+
+	it("keeps legacy shortcut activation without adding duplicate command palette entries", () => {
+		const { contributes, activationEvents } = readPackageJson();
+		for (const { command, category } of contributes.commands) {
+			assert.match(command, /^genstudio\./);
+			assert.equal(category, "GenStudio");
+			assert.ok(activationEvents.includes("onCommand:" + command.replace(/^genstudio\./, "infiniai.")));
+		}
+	});
+
 	it("keeps the previous settings registered at the original scope without shadowing new defaults", () => {
 		const { properties } = readPackageJson().contributes.configuration;
 		const legacyKeys = Object.keys(properties).filter((k) => k.startsWith("infiniai."));
@@ -72,7 +100,7 @@ describe("Stable API guardrails", () => {
 		assert.equal(pkg.contributes?.authentication, undefined);
 		assert.equal(
 			pkg.contributes?.commands?.some((command: Record<string, unknown>) =>
-				["infiniai.setApikey", "infiniai.signOut"].includes(String(command.command))
+				["genstudio.setApikey", "genstudio.signOut"].includes(String(command.command))
 			),
 			false
 		);
@@ -113,19 +141,19 @@ describe("Stable API guardrails", () => {
 	it("contributes guided provider-group onboarding without replacing VS Code credential management", () => {
 		const pkg = readPackageJson();
 		const commandIds = pkg.contributes?.commands?.map((command: Record<string, unknown>) => command.command) ?? [];
-		assert.ok(commandIds.includes("infiniai.addProviderGroup"));
+		assert.ok(commandIds.includes("genstudio.addProviderGroup"));
 
 		const walkthrough = pkg.contributes?.walkthroughs?.find(
-			(candidate: Record<string, unknown>) => candidate.id === "infiniai.gettingStarted"
+			(candidate: Record<string, unknown>) => candidate.id === "genstudio.gettingStarted"
 		);
 		assert.ok(walkthrough);
 		const steps = walkthrough.steps as Array<Record<string, unknown>>;
-		const providerGroupStep = steps.find((step) => step.id === "infiniai.gettingStarted.addProviderGroup") as Record<
+		const providerGroupStep = steps.find((step) => step.id === "genstudio.gettingStarted.addProviderGroup") as Record<
 			string,
 			unknown
 		>;
 		assert.ok(providerGroupStep);
-		assert.deepEqual(providerGroupStep.completionEvents, ["onCommand:infiniai.addProviderGroup"]);
+		assert.deepEqual(providerGroupStep.completionEvents, ["onCommand:genstudio.addProviderGroup"]);
 		assert.equal((providerGroupStep.media as Record<string, unknown>).markdown, "walkthroughs/provider-group.md");
 	});
 

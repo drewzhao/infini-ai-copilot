@@ -98,7 +98,7 @@ export function registerGenStudioChatParticipant(
 						: vscode.l10n.t("Replay history stays in memory and is lost on reload.");
 				stream.markdown(
 					[
-						`## ${vscode.l10n.t("InfiniAI Doctor")}`,
+						`## ${vscode.l10n.t("GenStudio Doctor")}`,
 						"",
 						`- ${vscode.l10n.t("VS Code")}: ${diagnostic.vscodeVersion}`,
 						`- ${vscode.l10n.t("Provider groups")}: ${diagnostic.providerGroupCount}`,
@@ -151,8 +151,8 @@ export function registerGenStudioChatParticipant(
 						`- ${vscode.l10n.t("Entries")}: ${replayStats.entryCount} (${Math.round(replayStats.totalBytes / 1024)} KB)`,
 						`- ${vscode.l10n.t(
 							"Switch modes with the {0} setting; clear the cache with the {1} command.",
-							"`infiniai.thinkingReplayStore`",
-							"`InfiniAI: Clear Thinking Replay Cache`"
+							"`genstudio.thinkingReplayStore`",
+							"`GenStudio: Clear Thinking Replay Cache`"
 						)}`,
 					].join("\n")
 				);
@@ -165,7 +165,7 @@ export function registerGenStudioChatParticipant(
 				if (models.length === 0) {
 					stream.markdown(
 						vscode.l10n.t(
-							"No InfiniAI models are cached. Add a provider group in VS Code Manage Models or retry discovery."
+							"No GenStudio models are cached. Add a provider group in VS Code Manage Models or retry discovery."
 						)
 					);
 					return;
@@ -178,7 +178,7 @@ export function registerGenStudioChatParticipant(
 					);
 				stream.markdown(
 					[
-						`## ${vscode.l10n.t("InfiniAI Models")}`,
+						`## ${vscode.l10n.t("GenStudio Models")}`,
 						"",
 						`| ${vscode.l10n.t("Provider group")} | ${vscode.l10n.t("Model")} | ${vscode.l10n.t("Route")} | ${vscode.l10n.t("Source")} | ${vscode.l10n.t("Tools")} | ${vscode.l10n.t("Images")} | ${vscode.l10n.t("Input/Output Tokens")} |`,
 						"|---|---|---:|---:|---:|---:|---:|",
@@ -191,13 +191,13 @@ export function registerGenStudioChatParticipant(
 
 			if (request.command === "test") {
 				const result = await provider.testRoute(request.prompt.trim(), token);
-				stream.markdown(vscode.l10n.t("InfiniAI test passed: {0}", result));
+				stream.markdown(vscode.l10n.t("GenStudio test passed: {0}", result));
 				return;
 			}
 
 			stream.markdown(
 				[
-					vscode.l10n.t("Use one of the InfiniAI diagnostics commands:"),
+					vscode.l10n.t("Use one of the GenStudio diagnostics commands:"),
 					"",
 					`- \`/doctor\` ${vscode.l10n.t("checks configuration and provider health.")}`,
 					`- \`/models\` ${vscode.l10n.t("lists discovered models and capabilities.")}`,
@@ -207,11 +207,11 @@ export function registerGenStudioChatParticipant(
 			);
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
-			logError(output, `InfiniAI participant failed: ${sanitizeForLog(message)}`);
+			logError(output, `GenStudio participant failed: ${sanitizeForLog(message)}`);
 			if (err instanceof vscode.CancellationError) {
 				throw err;
 			}
-			stream.markdown(vscode.l10n.t("InfiniAI command failed: {0}", sanitizeForLog(message, 240)));
+			stream.markdown(vscode.l10n.t("GenStudio command failed: {0}", sanitizeForLog(message, 240)));
 		}
 	});
 	participant.iconPath = new vscode.ThemeIcon("sparkle");

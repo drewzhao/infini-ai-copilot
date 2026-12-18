@@ -841,7 +841,7 @@ describe("decideThinkingReplayRequest", () => {
 		);
 	});
 
-	it("tolerates K3 tool-call replay misses because the InfiniAI endpoint accepts absent reasoning", async () => {
+	it("tolerates K3 tool-call replay misses because the GenStudio endpoint accepts absent reasoning", async () => {
 		const profile = resolveReasoningDialectProfile({ modelId: "kimi-k3", transport: "openai" });
 		const miss = applyThinkingReplay({
 			modelId: "kimi-k3",

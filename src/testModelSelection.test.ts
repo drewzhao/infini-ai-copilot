@@ -29,16 +29,16 @@ function info(id: string): LanguageModelChatInformation {
 }
 
 describe("getVisibleGenStudioTestModels", () => {
-	it("keeps only visible models from the InfiniAI discovery cache", () => {
+	it("keeps only visible models from the GenStudio discovery cache", () => {
 		const result = getVisibleGenStudioTestModels(
-			[info("infiniai-chat"), info("other-provider-model"), info("hidden-infiniai-chat")],
-			[model("infiniai-chat"), model("hidden-infiniai-chat")],
-			(modelId) => modelId === "hidden-infiniai-chat"
+			[info("genstudio-chat"), info("other-provider-model"), info("hidden-genstudio-chat")],
+			[model("genstudio-chat"), model("hidden-genstudio-chat")],
+			(modelId) => modelId === "hidden-genstudio-chat"
 		);
 
 		assert.deepEqual(
 			result.map((item) => item.id),
-			["infiniai-chat"]
+			["genstudio-chat"]
 		);
 	});
 

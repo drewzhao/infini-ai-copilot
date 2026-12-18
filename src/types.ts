@@ -102,7 +102,7 @@ export interface HFExtraModelInfo {
 }
 
 /**
- * InfiniAI model information (standard OpenAI format)
+ * GenStudio model information (standard OpenAI format)
  */
 export interface GenStudioModelInfo {
 	id: string;
@@ -138,7 +138,7 @@ export interface GenStudioModelInfo {
 }
 
 /**
- * InfiniAI model listing response (standard OpenAI format)
+ * GenStudio model listing response (standard OpenAI format)
  */
 export interface GenStudioModelResponse {
 	object: string;

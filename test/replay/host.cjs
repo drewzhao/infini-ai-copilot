@@ -52,7 +52,7 @@ exports.run = async () => {
 		console.log("Replay host storage", diagnostics);
 		console.log("No matching registry entry. Running direct provider check. Picker support unverified.");
 		const { GenStudioChatModelProvider } = require("../../out/provider");
-		provider = new GenStudioChatModelProvider("infiniai-host-test", { show() {}, hide() {} }, { appendLine() {} });
+		provider = new GenStudioChatModelProvider("genstudio-host-test", { show() {}, hide() {} }, { appendLine() {} });
 		for (let i = 0; i < 50; i++) {
 			models = await provider.provideLanguageModelChatInformation(
 				{ silent: true, configuration: { apiKey } },

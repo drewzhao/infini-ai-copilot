@@ -41,7 +41,7 @@ export function evaluate(rows) {
 
 export function print(data) {
 	if (data.format !== 1 || !Array.isArray(data.results) || !data.results.length)
-		throw Error("Expected an InfiniAI replay report");
+		throw Error("Expected a GenStudio replay report");
 	console.log(data.mode, "extension", data.extension, "at", data.at, data.vscode ?? "", data.paths?.join(",") ?? "");
 	const { sessions, gaps } = evaluate(data.results);
 	for (const { row, pass, matched, expected, ordinary, tool, signatures, empty } of sessions) {

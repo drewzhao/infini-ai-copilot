@@ -105,7 +105,7 @@ describe("chat participant", () => {
 					lastError: "authorization: Bearer secret-token",
 					groups: [
 						{
-							name: "InfiniAI",
+							name: "GenStudio",
 							modelCount: 2,
 							lastError: "authorization: Bearer secret-token",
 						},
@@ -120,7 +120,7 @@ describe("chat participant", () => {
 
 		assert.equal(participant.id, "infiniai");
 		assert.equal(participant.iconPath.id, "sparkle");
-		assert.match(out.chunks[0], /InfiniAI Doctor/);
+		assert.match(out.chunks[0], /GenStudio Doctor/);
 		assert.match(out.chunks[0], /localEncrypted.*Encrypted replay history/);
 		assert.match(out.chunks[0], /Provider groups: 1/);
 		assert.match(out.chunks[0], /Discovery summary: 5 rows; 2 chat-eligible; 2 non-chat filtered/);
@@ -195,7 +195,7 @@ describe("chat participant", () => {
 					return [
 						{
 							id: "model-a",
-							group: "InfiniAI",
+							group: "GenStudio",
 							transport: "anthropic",
 							routeSource: "metadata",
 							toolCalling: true,
@@ -213,7 +213,7 @@ describe("chat participant", () => {
 		await loaded.getHandler()({ command: "models", prompt: "refresh" }, {}, out.stream, token());
 
 		assert.equal(refreshValue, true);
-		assert.match(out.chunks[0], /InfiniAI Models/);
+		assert.match(out.chunks[0], /GenStudio Models/);
 		assert.match(out.chunks[0], /model-a/);
 		assert.match(out.chunks[0], /anthropic/);
 		assert.match(out.chunks[0], /metadata/);

@@ -54,7 +54,7 @@ async function openWindow(root: string, options?: ThinkingReplayStoreOptions) {
 describe("Replay concurrency, deletion and cache management", () => {
 	let root: string;
 	beforeEach(async () => {
-		root = await mkdtemp(join(tmpdir(), "infiniai-concurrent-"));
+		root = await mkdtemp(join(tmpdir(), "genstudio-concurrent-"));
 	});
 	afterEach(async () => {
 		configureReplayIdentity("");

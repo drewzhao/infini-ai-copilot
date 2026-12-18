@@ -50,21 +50,20 @@ async function configureThinkingReplayStore(context: vscode.ExtensionContext, ou
 
 export async function activate(context: vscode.ExtensionContext) {
 	// Build a descriptive User-Agent to help quantify API usage
-	const ext = vscode.extensions.getExtension("drewzhao.infiniai-copilot");
-	const extVersion = ext?.packageJSON?.version ?? "unknown";
+	const extVersion = context.extension.packageJSON.version ?? "unknown";
 	const vscodeVersion = vscode.version;
 	// Keep UA minimal: only extension version and VS Code version
-	const ua = `infiniai-copilot/${extVersion} VSCode/${vscodeVersion}`;
+	const ua = `genstudio-copilot/${extVersion} VSCode/${vscodeVersion}`;
 
 	const tokenCountStatusBarItem: vscode.StatusBarItem = initStatusBar(context);
 	// Create an output channel for logging and add it to subscriptions so it is disposed with the extension
-	const output = vscode.window.createOutputChannel("InfiniAI", { log: true });
+	const output = vscode.window.createOutputChannel("GenStudio", { log: true });
 	context.subscriptions.push(output);
 	let replayStorage = await configureThinkingReplayStore(context, output);
 	let replaySetup = Promise.resolve();
 
 	const provider = new GenStudioChatModelProvider(ua, tokenCountStatusBarItem, output);
-	// Register the InfiniAI provider under the vendor id used in package.json
+	// Register the GenStudio provider under the vendor id used in package.json
 	context.subscriptions.push(
 		provider,
 		vscode.lm.registerLanguageModelChatProvider("infiniai", provider),
@@ -104,7 +103,16 @@ export async function activate(context: vscode.ExtensionContext) {
 		})
 	);
 
-	logInfo(output, "InfiniAI Chat Model Provider activated.");
+	// Preserve existing keybindings without listing duplicate commands in the palette.
+	for (const { command } of context.extension.packageJSON.contributes.commands as { command: string }[]) {
+		if (!command.startsWith("genstudio.")) continue;
+		const legacy = command.replace(/^genstudio\./, "infiniai.");
+		context.subscriptions.push(
+			vscode.commands.registerCommand(legacy, (...args: unknown[]) => vscode.commands.executeCommand(command, ...args))
+		);
+	}
+
+	logInfo(output, "GenStudio Chat Model Provider activated.");
 }
 
 export function deactivate() {}

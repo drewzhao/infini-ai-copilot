@@ -138,7 +138,7 @@ export class GenStudioUsageDashboardProvider implements vscode.WebviewViewProvid
 			return;
 		}
 		const target = await vscode.window.showSaveDialog({
-			defaultUri: vscode.Uri.file("infiniai-usage.csv"),
+			defaultUri: vscode.Uri.file("genstudio-usage.csv"),
 			filters: { CSV: ["csv"] },
 			saveLabel: vscode.l10n.t("Export"),
 		});

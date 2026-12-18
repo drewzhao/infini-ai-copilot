@@ -1,6 +1,6 @@
-# Verify InfiniAI model discovery
+# Verify GenStudio model discovery
 
-Open the **InfiniAI** activity bar after adding the provider group.
+Open the **GenStudio** activity bar after adding the provider group.
 
 1. Expand **Provider Groups** and confirm that a provider configuration appears.
 2. Run **Refresh Models** if model discovery has not completed.
@@ -8,7 +8,7 @@ Open the **InfiniAI** activity bar after adding the provider group.
    and token limits.
 4. If a model needs an exact Agent override, run **Configure Agent Eligibility** from its context menu and choose
    **Automatic**, **Enable for Agent**, or **Disable for Agent**. Enabling metadata cannot add upstream tool support.
-5. In Chat, run `@infiniai /doctor` for provider status or `@infiniai /test` for a minimal connectivity request.
+5. In Chat, run `@genstudio /doctor` for provider status or `@genstudio /test` for a minimal connectivity request.
 
 Use **Open VS Code Manage Models** to update the API key, rename or delete the group, and control VS Code picker
 visibility.

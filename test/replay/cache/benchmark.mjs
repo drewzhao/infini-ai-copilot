@@ -24,7 +24,7 @@ const baseUrl = "http://127.0.0.1:1"; // intercepted in-process, no listener
 const user = (text) => ({ role: 1, content: [new host.LanguageModelTextPart(text)] });
 
 async function trial(model, scenario, run, live) {
-	const workspace = await mkdtemp(join(tmpdir(), "infiniai-cache-"));
+	const workspace = await mkdtemp(join(tmpdir(), "genstudio-cache-"));
 	const key = randomBytes(32),
 		conversation = randomUUID();
 	const transport = model.startsWith("glm-") ? "anthropic" : "openai";
