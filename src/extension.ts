@@ -22,6 +22,7 @@ const DISCOVERY_CONFIGURATION_KEYS = [
 ] as const;
 
 const MODEL_METADATA_CONFIGURATION_KEYS = [
+	"genstudio.gemini.longDecodeMaxTokens",
 	"genstudio.modelRoutes",
 	"genstudio.imageInputModels",
 	"genstudio.disableImageInputModels",

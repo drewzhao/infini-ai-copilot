@@ -340,6 +340,13 @@
 					"markdownDeprecationMessage": "%configuration.legacyEndpoint.markdownDeprecation%",
 					"deprecationMessageSeverity": "info"
 				},
+				"genstudio.gemini.longDecodeMaxTokens": {
+					"type": "number",
+					"scope": "application",
+					"default": 0,
+					"enum": [0, 131072, 262144, 524288],
+					"description": "%configuration.gemini.longDecodeMaxTokens.description%"
+				},
 				"genstudio.retry": {
 					"type": "object",
 					"default": {

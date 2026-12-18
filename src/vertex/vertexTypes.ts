@@ -56,6 +56,7 @@ export interface VertexContent {
 }
 
 export interface VertexRequestBody {
+	continuationToken?: string;
 	contents: VertexContent[];
 	systemInstruction?: {
 		parts: VertexTextPart[];
@@ -98,6 +99,7 @@ export interface VertexToolConfig {
 }
 
 export interface VertexCandidate {
+	continuationToken?: string;
 	content?: VertexContent;
 	finishReason?: string;
 	safetyRatings?: {

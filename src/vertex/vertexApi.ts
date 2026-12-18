@@ -2,13 +2,12 @@ import { randomUUID } from "crypto";
 import * as vscode from "vscode";
 import { CommonApi } from "../commonApi";
 import { applyVertexModelConfiguration, resolveGenStudioModelConfiguration } from "../modelConfiguration";
-import { projectGeminiHistory } from "./input";
-import { readSseEvents } from "../sse";
+import { readVertexStream, type LongDecode } from "./stream";
 import type { GenStudioModelInfo } from "../types";
 import { convertToolsToOpenAI, StreamParseError } from "../utils";
-import { isModelPart, validateGeminiRequest, vertexCodec, vertexContents } from "./codec";
-import { vertexUsage } from "./vertexOptions";
-import type { VertexOutput, VertexRequestBody, VertexStreamChunk } from "./vertexTypes";
+import { validateGeminiRequest, vertexCodec, vertexContents } from "./codec";
+import { projectGeminiHistory } from "./input";
+import type { VertexOutput, VertexRequestBody, VertexModelPart } from "./vertexTypes";
 
 export class VertexApi extends CommonApi {
 	private systemInstruction?: VertexRequestBody["systemInstruction"];
@@ -49,69 +48,54 @@ export class VertexApi extends CommonApi {
 		return body;
 	}
 
+	private acceptPart(part: VertexModelPart, progress: vscode.Progress<vscode.LanguageModelResponsePart>) {
+		if ("text" in part && part.thought) {
+			if (part.text) this.bufferThinkingContent(part.text, progress);
+			// Unsigned thought summaries are for display only.
+			if (part.thoughtSignature) this.output.push({ part });
+			return;
+		}
+		this.reportEndThinking();
+		if ("functionCall" in part) {
+			// A local handle is unique even if the provider reuses an ID.
+			this.output.push({ part, callId: "gemini_" + randomUUID() });
+		} else {
+			this.output.push({ part });
+			if ("text" in part && part.text) progress.report(new vscode.LanguageModelTextPart(part.text));
+		}
+	}
+
 	async processStreamingResponse(
 		responseBody: ReadableStream<Uint8Array>,
 		progress: vscode.Progress<vscode.LanguageModelResponsePart>,
 		token: vscode.CancellationToken,
-		requireSignature = false
+		requireSignature = false,
+		long?: LongDecode
 	): Promise<void> {
-		let finish: string | undefined;
-		let usage: Partial<VertexStreamChunk["usageMetadata"]> = {};
 		try {
-			for await (const event of readSseEvents(responseBody, token)) {
-				const data = event.data.trim();
-				if (!data || data === "[DONE]") continue;
-				let chunk: VertexStreamChunk;
-				try {
-					chunk = JSON.parse(data);
-				} catch {
-					throw new StreamParseError("Invalid Gemini SSE data.");
-				}
-				if (!chunk || chunk.error || chunk.promptFeedback?.blockReason || (chunk.candidates?.length ?? 0) > 1)
-					throw new StreamParseError("Gemini rejected the request or returned an invalid stream.");
-				if (chunk.modelVersion) this.lastResponseModel = chunk.modelVersion;
-				if (chunk.usageMetadata) {
-					usage = { ...usage, ...chunk.usageMetadata };
-					this.lastUsage = vertexUsage(usage) ?? this.lastUsage;
-				}
-				const candidate = chunk.candidates?.[0];
-				if (!candidate) continue;
-				if (finish && (candidate.finishReason || candidate.content?.parts?.length))
-					throw new StreamParseError("Unexpected Gemini content after finish.");
-				for (const part of candidate.content?.parts ?? []) {
-					if (!isModelPart(part)) throw new StreamParseError("Invalid Gemini response part.");
-					// Some streams append a content-free delimiter after a tool call.
-					// Replaying it as a Part can fail oneof validation. A signed
-					// empty part, on the other hand, carries real protocol state.
-					if ("text" in part && part.text === "" && !part.thoughtSignature) continue;
-					this.firstToken();
-					if ("text" in part && part.thought) {
-						if (part.text) this.bufferThinkingContent(part.text, progress);
-						// Unsigned thought summaries are for display only.
-						if (part.thoughtSignature) this.output.push({ part });
-						continue;
-					}
-					this.reportEndThinking();
-					if ("functionCall" in part) {
-						// A local handle is unique even when two tools have the same
-						// name, arguments or a provider ID reused in a later turn.
-						this.output.push({ part, callId: "gemini_" + randomUUID() });
-					} else {
-						this.output.push({ part });
-						if ("text" in part && part.text) progress.report(new vscode.LanguageModelTextPart(part.text));
-					}
-				}
-				if (candidate.finishReason) finish = candidate.finishReason;
-			}
+			const { finish, usage, modelVersion } = await readVertexStream(
+				responseBody,
+				token,
+				(part) => this.acceptPart(part, progress),
+				() => this.firstToken(),
+				long
+			);
+			this.lastUsage = usage;
+			this.lastResponseModel = modelVersion;
 			if (token.isCancellationRequested) throw new vscode.CancellationError();
-			if (finish !== "STOP" && finish !== "MAX_TOKENS")
-				throw new StreamParseError("Gemini stream ended without a successful finish reason.");
-			if (!vertexCodec.valid(this.output)) throw new StreamParseError("Empty or invalid Gemini response.");
+			if (!vertexCodec.valid(this.output)) {
+				if (finish === "MAX_TOKENS")
+					throw new StreamParseError(
+						"Gemini reached its output limit before answering. Lower the reasoning effort or raise the output limit."
+					);
+				throw new StreamParseError("Empty or invalid Gemini response.");
+			}
 			const firstCall = this.output.find((o) => "functionCall" in o.part);
 			if (requireSignature && firstCall && !firstCall.part.thoughtSignature)
 				throw new StreamParseError("Gemini returned a tool call without its required signature. No tools were run.");
 			// Never execute a tool from a truncated, blocked or malformed stream.
 			for (const { part, callId } of this.output) {
+				if (token.isCancellationRequested) throw new vscode.CancellationError();
 				if ("functionCall" in part && callId) {
 					if (finish !== "STOP") throw new StreamParseError("Incomplete Gemini tool call.");
 					progress.report(

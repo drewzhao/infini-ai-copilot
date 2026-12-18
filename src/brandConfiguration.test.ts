@@ -43,6 +43,20 @@ function settings(entries: Record<string, Setting>, withInspect = true) {
 	return { config, writes };
 }
 
+describe("Gemini long decode", () => {
+	it("requires user opt-in and ignores workspace or legacy limits", () => {
+		const option = "gemini.longDecodeMaxTokens";
+		const overrides = { workspaceValue: 262144, workspaceFolderValue: 524288 };
+		for (const globalValue of [undefined, 131072]) {
+			const { config } = settings({
+				["genstudio." + option]: { ...overrides, globalValue },
+				["infiniai." + option]: { globalValue: 524288 },
+			});
+			assert.equal(config.get(option, 0), globalValue ?? 0);
+		}
+	});
+});
+
 describe("Thinking overrides across GenStudio upgrades", () => {
 	const replay = "genstudio.enableThinkingRoundTripForModels";
 	const disable = "genstudio.disableThinkingForModels";

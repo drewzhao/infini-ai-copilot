@@ -169,7 +169,7 @@ describe("Gemini SSE on a stable host", () => {
 		CancellationError: class extends Error {},
 	};
 	beforeEach(() => {
-		for (const file of ["./vertex/vertexApi", "./sse", "./commonApi", "./proposedApi", "./utils"]) {
+		for (const file of ["./vertex/vertexApi", "./vertex/stream", "./sse", "./commonApi", "./proposedApi", "./utils"]) {
 			const id = require.resolve(file);
 			saved.set(id, require.cache[id]);
 			delete require.cache[id];

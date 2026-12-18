@@ -89,7 +89,13 @@ import { nativeReplay } from "./nativeReplay";
 import { isGenStudioCloudRoute } from "./verifiedReplay";
 import { retryWithoutEmptyTextSignatures } from "./vertex/retry";
 import { vertexCodec, vertexContents } from "./vertex/codec";
-import { isNativeGeminiModel, vertexAutomaticEffort } from "./vertex/vertexOptions";
+import {
+	GEMINI_STREAM_LIMIT,
+	isNativeGeminiModel,
+	supportsVertexLongDecode,
+	vertexAutomaticEffort,
+} from "./vertex/vertexOptions";
+import type { LongDecode } from "./vertex/stream";
 import {
 	type ToolCallingCapabilityConfig,
 	type ToolCallingCapabilitySource,
@@ -1040,6 +1046,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				disabled: getEffectiveDisableThinkingPatterns(cfg),
 				enabledReplay: getThinkingRoundTripPatterns(cfg),
 				explicitDisable: isThinkingExplicitlyDisabled(model.id, cfg),
+				longDecodeMaxTokens: cfg.get<number>("gemini.longDecodeMaxTokens", 0),
 			},
 			isCloudProfile(profile)
 		);
@@ -1713,7 +1720,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		try {
 			const requireSignature = enabled && isNativeGeminiModel(model.id);
 			const native = vertexContents(visible, replay.lookup, requireSignature);
-			const body = api.prepareRequestBody(
+			let body = api.prepareRequestBody(
 				{ ...native, generationConfig: { maxOutputTokens: policy.budget.maxOutputTokens } },
 				genStudioModel,
 				options,
@@ -1739,10 +1746,33 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				logWarn(this.output, "Gemini rejected empty text. Retrying without optional empty text signatures.");
 				finish("failed");
 				finish = this.replayStatus.record(retry.snapshot);
-				response = await this.postJsonWithRetry(endpoint, headers, retry.body, token);
+				body = retry.body;
+				response = await this.postJsonWithRetry(endpoint, headers, body, token);
 			}
 			if (!response.body) throw new Error("Missing Gemini stream.");
-			await api.processStreamingResponse(response.body, progress, token, requireSignature);
+			const maxOutputTokens = body.generationConfig?.maxOutputTokens ?? 0;
+			let long: LongDecode | undefined;
+			if (
+				supportsVertexLongDecode(model.id) &&
+				maxOutputTokens > GEMINI_STREAM_LIMIT &&
+				maxOutputTokens === policy.budget.maxOutputTokens
+			) {
+				const config = createRetryConfig();
+				const attempts = config.max_attempts ?? 1;
+				long = {
+					maxOutputTokens,
+					retries: config.enabled && Number.isSafeInteger(attempts) ? Math.min(2, Math.max(0, attempts - 1)) : 0,
+					resume: async (continuationToken) => {
+						// Preserve the accepted request, including any empty-text workaround.
+						// A continuation token is opaque and must never enter replay storage.
+						const next = continuationToken ? { ...body, continuationToken } : body;
+						const reply = await this.postJsonWithRetry(endpoint, headers, next, token, !!continuationToken);
+						if (!reply.body) throw new StreamParseError("Missing Gemini continuation stream.");
+						return reply.body;
+					},
+				};
+			}
+			await api.processStreamingResponse(response.body, progress, token, requireSignature, long);
 			if (token.isCancellationRequested) throw new vscode.CancellationError();
 			// Without a host session ID only randomly keyed tool calls are safe
 			// to match. Their scope is process-local and never written to disk.
@@ -1812,7 +1842,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		url: string,
 		headers: Record<string, string>,
 		body: unknown,
-		token: CancellationToken
+		token: CancellationToken,
+		omitErrorBody = false
 	): Promise<Response> {
 		return executeWithRetry(
 			async (attempt) => {
@@ -1837,7 +1868,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 						(traceContext ? ` ${traceContext}` : "")
 				);
 				if (!response.ok) {
-					throw await readHttpErrorResponse(response);
+					// A continuation error can echo the opaque token.
+					throw await readHttpErrorResponse(response, omitErrorBody);
 				}
 				return response;
 			},
@@ -2182,6 +2214,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			disable: cfg.get<string[]>("disableImageInputModels", []),
 		});
 		const thinkingConfig = JSON.stringify({
+			longDecodeMaxTokens: cfg.get<number>("gemini.longDecodeMaxTokens", 0),
 			disabled: cfg.get("disableThinkingForModels", []),
 			explicit: cfg.inspect?.("disableThinkingForModels"),
 			replay: cfg.get("enableThinkingRoundTripForModels", []),

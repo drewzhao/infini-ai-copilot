@@ -83,6 +83,7 @@ describe("Test Model Connection", () => {
 			"./provider",
 			"./utils",
 			"./vertex/vertexApi",
+			"./vertex/stream",
 			"./sse",
 			"./modelVisibility",
 			"./views/formatTransport",
