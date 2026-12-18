@@ -123,6 +123,30 @@ describe("Models view protocol switch", () => {
 		]);
 	});
 
+	it("offers native Gemini for matching models and deployments without adding it to unrelated models", async () => {
+		const native = {
+			id: "gemini-example",
+			transport: "vertex" as const,
+			defaultTransport: "vertex" as const,
+			warnOnChatTools: false,
+		};
+		assert.deepEqual(await switchProtocol("vertex", true, native), [
+			["genstudio", "modelRoutes", [{ pattern: native.id, transport: "vertex" }], 1],
+			"refresh",
+			"info",
+		]);
+		assert.deepEqual(await switchProtocol("vertex", true, { ...native, transport: "openai", deploymentId: "test" }), [
+			["deployment", "test", native.id, "vertex"],
+			"refresh",
+			"info",
+		]);
+		assert.deepEqual(await switchProtocol("vertex", true, { supportedTransports: ["vertex"] }), [
+			["genstudio", "modelRoutes", [{ pattern: "test-model", transport: "vertex" }], 1],
+			"refresh",
+			"info",
+		]);
+		assert.deepEqual(await switchProtocol("vertex", true), []);
+	});
 	it("also warns before reset exposes a wildcard Chat route", async () => {
 		const events = await switchProtocol("reset", false, {
 			deploymentId: "cloud",

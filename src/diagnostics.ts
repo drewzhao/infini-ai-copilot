@@ -67,6 +67,7 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 	// Coverage for an unidentified session is not evidence that pre-restart turns were restored.
 	const measured = snapshot.identified && ["complete", "partial", "missing"].includes(snapshot.coverage);
 	const encrypted = snapshot.protocol === "Responses";
+	const gemini = snapshot.protocol === "Gemini";
 	const count = (n: ReplaySnapshot["tools"]) =>
 		measured && n.eligible ? n.included + "/" + n.eligible : String(n.included);
 	lines.push(
@@ -77,10 +78,20 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 				: vscode.l10n.t("Model controls thinking"),
 		encrypted
 			? vscode.l10n.t("Encrypted reasoning in the request body (encrypted_content)")
-			: vscode.l10n.t("Reasoning in the request body")
+			: gemini
+				? vscode.l10n.t("Gemini turns with a thoughtSignature in the request")
+				: vscode.l10n.t("Reasoning in the request body")
 	);
 	if (snapshot.ordinary) lines.push("  " + vscode.l10n.t("Replies without tools: {0}", count(snapshot.ordinary)));
 	lines.push("  " + vscode.l10n.t("Tool turns: {0}", count(snapshot.tools)));
+	if (snapshot.omittedEmptySignatures) {
+		lines.push(
+			vscode.l10n.t(
+				"The service rejected empty text. The retry omitted {0} empty text signatures and kept all tool signatures.",
+				snapshot.omittedEmptySignatures
+			)
+		);
+	}
 	if (snapshot.signedThinkingBlocks) {
 		const { included, eligible } = snapshot.signedThinkingBlocks;
 		lines.push(
@@ -93,7 +104,9 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 			"  " +
 				(encrypted
 					? vscode.l10n.t("Turns with no encrypted reasoning in the original response (excluded): {0}", snapshot.empty)
-					: vscode.l10n.t("Turns with no reasoning in the original response (excluded): {0}", snapshot.empty))
+					: gemini
+						? vscode.l10n.t("Turns without an original signature (excluded): {0}", snapshot.empty)
+						: vscode.l10n.t("Turns with no reasoning in the original response (excluded): {0}", snapshot.empty))
 		);
 	}
 	if (snapshot.identified || snapshot.coverage !== "complete") lines.push(coverage[snapshot.coverage]);

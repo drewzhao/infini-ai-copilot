@@ -120,11 +120,6 @@ function formatToolCallingSource(source: ToolCallingCapabilitySource): string {
 	}
 }
 
-function isProtocolSwitchCandidate(model: GenStudioModelDescription, rawRoutes: unknown): boolean {
-	const exact = getExactModelRouteOverride(model.deploymentId ? model.deploymentRoutes : rawRoutes, model.id);
-	return model.defaultTransport !== "vertex" || !!exact;
-}
-
 function effectiveRouteAfterChange(
 	model: GenStudioModelDescription,
 	rawRoutes: unknown
@@ -725,30 +720,21 @@ async function resolveProtocolModel(
 	const cancel = new vscode.CancellationTokenSource();
 	try {
 		const models = await provider.getModelDescriptions(false, cancel.token);
-		const rawRoutes = getGenStudioConfiguration(vscode.workspace).get<unknown>("modelRoutes", []);
 		if (node?.kind === "model") {
 			const model = models.find((candidate) => candidate.id === node.id && candidate.group === node.group);
 			if (!model) {
 				void vscode.window.showInformationMessage(vscode.l10n.t("GenStudio model {0} is not available.", node.id));
 				return undefined;
 			}
-			if (!isProtocolSwitchCandidate(model, rawRoutes)) {
-				void vscode.window.showInformationMessage(
-					vscode.l10n.t("{0} follows the protocol of its deployment.", model.id)
-				);
-				return undefined;
-			}
 			return model;
 		}
 
-		const picks = models
-			.filter((model) => isProtocolSwitchCandidate(model, rawRoutes))
-			.map<ProtocolModelPick>((model) => ({
-				label: model.id,
-				description: formatTransport(model.transport),
-				detail: vscode.l10n.t("{0}: effective route {1} ({2})", model.group, model.transport, model.routeSource),
-				model,
-			}));
+		const picks = models.map<ProtocolModelPick>((model) => ({
+			label: model.id,
+			description: formatTransport(model.transport),
+			detail: vscode.l10n.t("{0}: effective route {1} ({2})", model.group, model.transport, model.routeSource),
+			model,
+		}));
 		if (picks.length === 0) {
 			void vscode.window.showInformationMessage(vscode.l10n.t("No models with configurable protocols are available."));
 			return undefined;
@@ -777,24 +763,20 @@ async function switchModelProtocol(
 				"Tool requests may fail. Chat Completions cannot replay reasoning from Responses. Use Responses for Agent mode."
 			)
 		: undefined;
-	const picks: ProtocolActionPick[] = [
-		{
-			label: `${model.transport === "openai" ? "$(check) " : ""}${formatTransport("openai")}`,
-			description: exact?.transport === "openai" ? vscode.l10n.t("Exact override") : undefined,
-			detail: chatWarning,
-			transport: "openai",
-		},
-		{
-			label: `${model.transport === "anthropic" ? "$(check) " : ""}${formatTransport("anthropic")}`,
-			description: exact?.transport === "anthropic" ? vscode.l10n.t("Exact override") : undefined,
-			transport: "anthropic",
-		},
-		{
-			label: (model.transport === "responses" ? "$(check) " : "") + formatTransport("responses"),
-			description: exact?.transport === "responses" ? vscode.l10n.t("Exact override") : undefined,
-			transport: "responses",
-		},
-	];
+	const protocols: ProtocolSwitchTransport[] = ["openai", "anthropic", "responses"];
+	if (
+		model.transport === "vertex" ||
+		model.defaultTransport === "vertex" ||
+		model.supportedTransports?.includes("vertex") ||
+		/^gemini-/i.test(model.id)
+	)
+		protocols.push("vertex");
+	const picks = protocols.map<ProtocolActionPick>((transport) => ({
+		label: (model.transport === transport ? "$(check) " : "") + formatTransport(transport),
+		description: exact?.transport === transport ? vscode.l10n.t("Exact override") : undefined,
+		detail: transport === "openai" ? chatWarning : undefined,
+		transport,
+	}));
 	if (model.supportedTransports?.length) {
 		for (const pick of picks)
 			if (pick.transport && !model.supportedTransports.includes(pick.transport) && !pick.description)

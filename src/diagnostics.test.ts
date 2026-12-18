@@ -163,6 +163,23 @@ describe("GenStudio diagnostics", () => {
 		});
 		assert.match(missing, /Tool turns: 0\/2/);
 	});
+	it("reports Gemini signature coverage for the actual retry and keeps summaries out of the report", () => {
+		const text = report({
+			latestReplay: {
+				...last,
+				protocol: "Gemini",
+				coverage: "partial",
+				ordinary: { included: 1, eligible: 2 },
+				omittedEmptySignatures: 1,
+			},
+		});
+		assert.match(text, /Gemini turns with a thoughtSignature/);
+		assert.match(text, /Replies without tools: 1\/2/);
+		assert.match(text, /Tool turns: 1\/1/);
+		assert.match(text, /retry omitted 1 empty text signatures/);
+		assert.match(text, /without an original signature/);
+		assert.doesNotMatch(text, /encrypted_content/);
+	});
 	it("separates signed Messages blocks from tool turn coverage", () => {
 		const text = report({
 			latestReplay: { ...last, protocol: "Messages", signedThinkingBlocks: { included: 2, eligible: 3 } },

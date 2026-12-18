@@ -331,7 +331,7 @@ export class GenStudioUsageDashboardProvider implements vscode.WebviewViewProvid
 			if (!records.length) add(target, 'p', labels.empty, 'empty');
 			for (const r of records) {
 				const row = add(target, 'details');
-				const summary = add(row, 'summary', r.modelId + ' · ' + r.transport);
+				const summary = add(row, 'summary', r.modelId + ' · ' + (r.transport === 'vertex' ? 'Gemini' : r.transport));
 				const title = r.ts != null ? new Date(r.ts).toLocaleString() : labels.totalRequests + ' ' + fmt(r.requests);
 				add(summary, 'small', title + ' · ' + labels.share + ' ' + share(r));
 				row.addEventListener('toggle', () => {
