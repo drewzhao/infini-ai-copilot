@@ -1,5 +1,6 @@
 import assert from "assert/strict";
-import { buildAnthropicReplayHistoryKey } from "./anthropicReplay";
+import type { AnthropicContentBlock, AnthropicMessage } from "./anthropic/anthropicTypes";
+import { anthropicReplayPrefix } from "./anthropicReplay";
 import { applyAnthropicThinkingReplay } from "./thinkingReplay";
 import { resolveReasoningDialectProfile } from "./reasoningDialect";
 
@@ -205,6 +206,66 @@ describe("AnthropicApi.prepareRequestBody MiniMax request controls", () => {
 				},
 			},
 		});
+	});
+});
+
+describe("AnthropicApi parallel tool result grouping", () => {
+	const assistant = (...ids: string[]): AnthropicMessage => ({
+		role: "assistant",
+		content: ids.map((id) => ({ type: "tool_use", id, name: "view", input: { path: id } })),
+	});
+	const user = (...content: AnthropicContentBlock[]): AnthropicMessage => ({ role: "user", content });
+	const calls = assistant("a", "b");
+	const a = { type: "tool_result", tool_use_id: "a", content: "147" } as const;
+	const b = {
+		type: "tool_result" as const,
+		tool_use_id: "b",
+		content: [{ type: "text" as const, text: "read failed" }],
+		is_error: true,
+		cache_control: { type: "ephemeral" as const },
+	};
+	const next = { type: "text", text: "continue" } as const;
+
+	function wire(messages: AnthropicMessage[]) {
+		const { anthropic } = loadAnthropicApi();
+		const body = { model: "glm-5.3", messages };
+		const before = structuredClone(messages);
+		const sent = new anthropic.AnthropicApi().prepareRequestBody(body, undefined, { toolMode: 1 });
+		assert.deepEqual(messages, before);
+		return sent.messages;
+	}
+
+	it("keeps errors and cache markers and puts the last message's text after all results", () => {
+		assert.deepEqual(wire([calls, user(a), user(next, b)]), [calls, user(a, b, next)]);
+	});
+
+	it("preserves grouped results and separates sequential calls and later user instructions", () => {
+		const later = [user(next), assistant("c"), user({ ...a, tool_use_id: "c" })];
+		const expected = [calls, user(a, b), ...later];
+		assert.deepEqual(wire(expected), expected);
+		assert.deepEqual(wire([calls, user(a), user(b), ...later]), expected);
+	});
+
+	it("keeps a later final error for a running tool in its original turn", () => {
+		const running = { type: "tool_result", tool_use_id: "b", status: "running", content: "" } as const;
+		const later: AnthropicMessage[] = [{ role: "assistant", content: "Waiting" }, user(b)];
+		assert.deepEqual(wire([calls, user(a), user(running), ...later]), [calls, user(a, running), ...later]);
+	});
+
+	it("leaves interrupted, incomplete and ambiguous batches unchanged", () => {
+		for (const messages of [
+			[calls, user(a), user(next), user(b)],
+			[calls, user(a, next), user(b)],
+			[calls, user(a), assistant("b"), user(b)],
+			[assistant("a", "b", "c"), user(a), user(b)],
+			[assistant("a", "a", "b"), user(a), user(b)],
+			[assistant("", "b"), user({ ...a, tool_use_id: "" }), user(b)],
+			[calls, user(a), user(a)],
+			[calls, user(a), user({ ...b, tool_use_id: "other" })],
+			[user(a), user(b)],
+		]) {
+			assert.deepEqual(wire(messages), messages);
+		}
 	});
 });
 
@@ -445,7 +506,7 @@ describe("AnthropicApi thinking replay streaming capture", () => {
 	});
 });
 
-describe("Anthropic ordinary replies on stable VS Code", () => {
+describe("Anthropic reasoning replay on stable VS Code", () => {
 	const history = [{ role: "user" as const, content: "start" }];
 	const events = [
 		{ type: "content_block_start", index: 0, content_block: { type: "thinking", thinking: "a", signature: "s" } },
@@ -470,7 +531,7 @@ describe("Anthropic ordinary replies on stable VS Code", () => {
 		return streamFromChunks(input.map((event) => "data: " + JSON.stringify(event) + "\n\n"));
 	}
 	async function setup(maxPendingTurnBytes?: number, replayScopeKey = "v3:" + "a".repeat(64)) {
-		const { anthropic, replayStore } = loadAnthropicApi();
+		const { anthropic, replayStore, TextPart } = loadAnthropicApi();
 		const store = new replayStore.ThinkingReplayStore({ maxPendingTurnBytes });
 		const modelId = "glm-5.4";
 		const profile = resolveReasoningDialectProfile({ modelId, transport: "anthropic" });
@@ -494,7 +555,7 @@ describe("Anthropic ordinary replies on stable VS Code", () => {
 			transport: "anthropic",
 			carrier: "anthropic_thinking_block",
 			replayScopeKey,
-			historyKey: buildAnthropicReplayHistoryKey(history),
+			...anthropicReplayPrefix(history),
 			captureAssistantMessages: !replayScopeKey.startsWith("unidentified:"),
 		});
 		const api = new anthropic.AnthropicApi({
@@ -502,8 +563,58 @@ describe("Anthropic ordinary replies on stable VS Code", () => {
 			pendingThinkingTurn,
 			emitThinkingParts: false,
 		});
-		return { api, store, storage, replayStore, modelId, profile, replayScopeKey };
+		return { api, store, storage, replayStore, modelId, profile, replayScopeKey, TextPart };
 	}
+
+	it("sends one user message for three separate VS Code results after reloading signed parallel calls", async () => {
+		const { api, storage, replayStore, modelId, profile, replayScopeKey, TextPart } = await setup();
+		const calls = ["a", "b", "c"].map((id) => ({ type: "tool_use", id, name: "view", input: { path: id } }));
+		const parts: import("vscode").LanguageModelResponsePart[] = [];
+		await api.processStreamingResponse(
+			stream([
+				...events.slice(0, 4),
+				...calls.flatMap((content_block, i) => [
+					{ type: "content_block_start", index: i + 1, content_block },
+					{ type: "content_block_stop", index: i + 1 },
+				]),
+				{ type: "message_stop" },
+			]),
+			{ report: (part) => parts.push(part) },
+			token()
+		);
+		const store = new replayStore.ThinkingReplayStore();
+		await store.initialize(storage);
+		// Tools need not finish in the order in which the model requested them.
+		const results = [
+			["c", "401"],
+			["a", "147"],
+			["b", "282"],
+		];
+		const messages = api.convertMessages(
+			[
+				{ role: 1, name: undefined, content: [new TextPart("start")] },
+				{ role: 2, name: undefined, content: parts },
+				...results.map(([callId, value]) => ({
+					role: 1 as const,
+					name: undefined,
+					content: [{ callId, content: [new TextPart(value)] }],
+				})),
+			],
+			{ includeReasoningInRequest: false, supportParameters: "" }
+		);
+		const replay = applyAnthropicThinkingReplay({ modelId, profile, replayScopeKey, store, messages });
+		assert.equal(replay.replayedCount, 1);
+		const before = structuredClone(replay.messages);
+		const body = api.prepareRequestBody({ model: modelId, messages: replay.messages }, undefined, { toolMode: 1 });
+		assert.deepEqual(body.messages.slice(1), [
+			{ role: "assistant", content: [{ type: "thinking", thinking: "a b", signature: "s1" }, ...calls] },
+			{
+				role: "user",
+				content: results.map(([tool_use_id, content]) => ({ type: "tool_result", tool_use_id, content })),
+			},
+		]);
+		assert.deepEqual(replay.messages, before);
+	});
 
 	it("restores multiple independent signed and redacted blocks after a storage reload and merged visible text", async () => {
 		const { api, storage, replayStore, modelId, profile, replayScopeKey } = await setup();
