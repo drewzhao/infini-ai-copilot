@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Keep an opaque session identifier across restarts for Chat Completions, Messages and Responses.
+- Use native Gemini streaming on GenStudio Cloud. Match parallel tool results by call ID and restore
+  `thoughtSignature` on the original parts after restart. Check that a connection test returns a complete reply.
+- Show model-specific Gemini thinking levels, image support and reported cache reads. Diagnostics show when
+  the service rejected optional empty text signatures. Tool signatures are preserved.
+- Keep an opaque session identifier across restarts for Chat Completions, Messages, Responses and Gemini.
   Supported GPT models on GenStudio Cloud also use a separate per-conversation Responses prompt cache key.
 - Default supported GPT models on GenStudio Cloud to Responses with Agent tools and encrypted reasoning replay.
   Confirm before switching them to Chat Completions. Existing protocol and tool overrides still apply.

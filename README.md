@@ -202,7 +202,7 @@ hidden in Manage Models can still appear as included in the GenStudio Models tre
 The Settings editor shows these settings only when configured. If you need separate URLs, keep
 `genstudio.gatewayUrl` empty and edit the following entries in your user `settings.json`.
 
-- `genstudio.baseUrl` supplies the base for Chat Completions, Responses and Vertex. It usually ends in `/v1`.
+- `genstudio.baseUrl` supplies the base for Chat Completions and Responses, usually ending in `/v1`. Private Gemini endpoints also use this base unless overridden.
 - `genstudio.anthropic.baseUrl` supplies the Messages base. The extension appends `/v1/messages`.
 - `genstudio.modelDiscoveryUrl` specifies the full URL for the model list. When empty, the extension appends
   `/models` to the Chat Completions base.
@@ -248,7 +248,9 @@ VS Code renders these controls after model discovery returns the model's configu
 control updates when that model is selected; Manage Models shows the complete schema. A changed value is included in
 the next request, not retroactively applied to a request already in flight.
 
-Vertex routes map max output tokens into `generationConfig.maxOutputTokens`.
+For native Gemini, **Reasoning effort** sets `thinkingLevel`. Leave **Automatic** selected to let the model
+choose. Available levels depend on the model. **Max output tokens** sets `generationConfig.maxOutputTokens`.
+The extension keeps returned thought summaries separate from the answer. Their display depends on the host.
 
 These controls work in VS Code Stable without enabling proposed APIs.
 
@@ -296,7 +298,11 @@ replay of encrypted reasoning from Responses. Explicit protocol and tool setting
 | OpenAI Chat Completions | `openai` | `/v1/chat/completions` |
 | Anthropic Messages | `anthropic` | `/v1/messages` |
 | OpenAI Responses | `responses` | `/v1/responses` |
-| Vertex GenerateContent | `vertex` | `/v1/models/{model}:streamGenerateContent` |
+| Gemini GenerateContent | `vertex` | `/v1beta/models/{model}:streamGenerateContent?alt=sse` on GenStudio Cloud |
+
+For Gemini on GenStudio Cloud, leave the protocol on automatic. The extension adds the streaming path
+and query string. Private deployments keep their configured API base. The Models view shows tool and image
+support separately. If a model cannot reliably read attachments, choose a model with image input enabled.
 
 An explicit protocol choice takes priority. Otherwise the extension uses the model's preferred route, metadata
 or model family, falling back to Chat Completions. If the deployment lists protocols in `supported_protocols`
@@ -317,6 +323,7 @@ back in the format the model expects. The following replay settings apply to the
 | `kimi-k3`, `kimi-k3.1-pro`, `deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` for ordinary replies and tool calls |
 | `glm-5.3`, `glm-5.4` | Anthropic Messages | Ordered `thinking` blocks and their signatures, when present, for ordinary replies and tool calls |
 | GPT models that default to Responses | OpenAI Responses | Original output items, including `encrypted_content` when returned with a reply or tool call |
+| Supported Gemini models | Gemini GenerateContent | `thoughtSignature` on the original text or function call part |
 
 For example, when an Agent reads two files in parallel over Messages, the extension returns both results
 in one message. Each result keeps its call ID so the model can tell which file it came from.
@@ -363,6 +370,11 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
   calls, including parallel calls. It resends the original items with their IDs, summaries and
   `encrypted_content` when present. For unmatched turns, the extension sends only visible messages and tool data.
   Seeing `encrypted_content` in the request confirms client replay. It cannot tell you whether the server used it.
+- **Gemini GenerateContent** returns parallel tool results together in the original call order. The extension
+  matches each result with the original function name and ID, when present. If the required tool signature
+  is missing, start a new chat. When GenStudio Cloud explicitly rejects an empty text part in an ordinary
+  reply and retries are enabled, the extension retries once without those empty text signatures. It keeps
+  all tool signatures and the original local history. **Show Diagnostics** reports any omissions.
 
 ## Common procedures
 
@@ -385,7 +397,7 @@ VS Code keeps the names of its provider groups private. The extension shows numb
 **Provider configuration 1** in the Models view and the confirmation dialog. For multiple accounts,
 start the test from the model row for the intended group.
 
-A successful test means the endpoint accepted the request. To check tool use, ask Agent to read a file.
+A successful test means the endpoint accepted the request. Gemini also checks for a complete streamed text reply. To check tool use, ask Agent to read a file.
 
 ### Include, exclude, or restore models
 
@@ -413,9 +425,8 @@ than silently changing a rule that may affect other models.
 ### Change a model's protocol
 
 1. Run **GenStudio: Switch Model Protocol**. Choose the model under the intended deployment or group.
-2. Choose **OpenAI Chat Completions**, **Anthropic Messages** or **OpenAI Responses**. Use **Reset exact override**
-   to restore automatic selection or the next matching rule. Vertex is available through automatic selection
-   or a `vertex` rule in the default groups' `genstudio.modelRoutes`.
+2. Choose **OpenAI Chat Completions**, **Anthropic Messages**, **OpenAI Responses** or, where available,
+   **Gemini GenerateContent**. Use **Reset exact override** to restore automatic selection or the next matching rule.
 3. Hover over the model in **GenStudio** > **Models** to check its protocol, then start a new chat.
 
 For an additional deployment, the command saves only that model's choice in its profile. For default groups,
@@ -444,10 +455,10 @@ turns with `encrypted_content`. A response can complete even when replay is part
 In **GenStudio** > **Usage**, expand a model and protocol to review cache reads, writes and first-token latency.
 **Cache read share** divides total tokens read from the service’s prompt cache by total input tokens across
 requests with complete cache counts. **Cache coverage** shows how many requests qualified. A dash means the
-data was unavailable. These figures do not measure local reasoning recovery.
+data was unavailable. Gemini reports cache reads through `cachedContentTokenCount` when available. These figures do not measure local reasoning recovery.
 
 When VS Code supplies a conversation ID, the extension sends an opaque `session-id` with Chat Completions,
-Messages and Responses requests, including requests to custom gateways. Supported GPT models on GenStudio
+Messages, Responses and Gemini requests, including requests to custom gateways. Supported GPT models on GenStudio
 Cloud also receive a separate `prompt_cache_key` over Responses. Both values stay stable across restarts,
 even in memory-only mode. Changing the API key, workspace, model, protocol or endpoint changes them.
 The extension never sends the original conversation ID. Cache reuse depends on the service and the shared prompt prefix.

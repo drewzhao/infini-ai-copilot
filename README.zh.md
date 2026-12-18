@@ -151,7 +151,7 @@ npm run build
 
 以下设置仅在已配置时显示。使用独立地址的用户可以继续在用户设置 `settings.json` 中编辑这些地址，并将 `genstudio.gatewayUrl` 留空。
 
-- `genstudio.baseUrl` 用于 Chat Completions、Responses 和 Vertex，通常以 `/v1` 结尾。
+- `genstudio.baseUrl` 用于 Chat Completions 和 Responses，通常以 `/v1` 结尾。私有部署的 Gemini 接口默认也使用这个基础地址。
 - `genstudio.anthropic.baseUrl` 用于 Messages。扩展会追加 `/v1/messages`。
 - `genstudio.modelDiscoveryUrl` 用于单独指定模型列表的完整地址。留空时，扩展会在 Chat Completions 基础地址后追加 `/models`。
 
@@ -175,7 +175,7 @@ VS Code 在模型发现返回配置 schema 后渲染这些控制项。修改后�
 已经发送的请求。Agents 窗口当前不会渲染该 schema；需要非自动值时，请先在普通 **Manage Models**
 中保存。
 
-Vertex 路由会把最大输出 token 映射到 `generationConfig.maxOutputTokens`。
+通过 Gemini 原生协议接入时，**Reasoning effort** 对应 `thinkingLevel`。保留 **Automatic** 时，由模型决定推理强度。可选档位因模型而异。**Max output tokens** 对应 `generationConfig.maxOutputTokens`。扩展会把推理摘要和回答分开处理，能否显示摘要取决于宿主。
 
 这些选项可在 VS Code 稳定版中使用，无需启用提案阶段的 API。
 
@@ -208,7 +208,9 @@ Vertex 路由会把最大输出 token 映射到 `generationConfig.maxOutputToken
 | OpenAI Chat Completions | `openai` | `/v1/chat/completions` |
 | Anthropic Messages | `anthropic` | `/v1/messages` |
 | OpenAI Responses | `responses` | `/v1/responses` |
-| Vertex GenerateContent | `vertex` | `/v1/models/{model}:streamGenerateContent` |
+| Gemini GenerateContent | `vertex` | `/v1beta/models/{model}:streamGenerateContent?alt=sse`（GenStudio 公有云） |
+
+在 GenStudio 公有云上使用 Gemini 时，保留自动选择即可。扩展会自动补齐流式接口路径和查询参数。私有部署沿用已配置的基础地址。工具调用和图片输入是两项独立的能力。需要让模型看图时，请在**模型**视图中选择支持图片输入的模型。
 
 扩展优先使用您指定的协议。未指定时，扩展根据该模型的优先协议、模型信息或模型系列选择，无法确定时使用 Chat Completions。如果部署通过 `supported_protocols` 声明了部分协议，且首选协议不在其中，扩展会优先选择列表中已确认支持工具调用的协议。未列出的协议仍可手动选择。所选协议的 `protocol_capabilities` 声明优先于模型通用的能力标记，包括明确返回 `false` 的情况。
 
@@ -217,7 +219,7 @@ Vertex 路由会把最大输出 token 映射到 `generationConfig.maxOutputToken
 例如，某个模型默认使用 Chat Completions，而您的部署也支持 Responses。您可以按以下步骤为该模型选择 **OpenAI Responses**。
 
 1. 运行 **GenStudio: 切换模型协议**，根据部署名或分组名选中对应的模型。
-2. 选择 **OpenAI Chat Completions**、**Anthropic Messages** 或 **OpenAI Responses**。要撤销这次选择，请选择 **重置精确覆盖**，让其他匹配的规则或默认设置生效。Vertex 可由扩展自动选择，也可在默认分组的 `genstudio.modelRoutes` 中指定 `vertex`。
+2. 选择 **OpenAI Chat Completions**、**Anthropic Messages** 或 **OpenAI Responses**。使用 Gemini 模型时，还可以选择 **Gemini GenerateContent**。要撤销这次选择，请选择 **重置精确覆盖**，让其他匹配的规则或默认设置生效。
 3. 在 GenStudio 的**模型**视图中，将鼠标指针移到模型名称上，核对协议后新建对话。
 
 如果是通过**管理部署和账号**添加的模型，切换协议只影响当前部署下的这款模型。对于默认分组，命令会将模型 ID 写入用户设置 `genstudio.modelRoutes`，排在匹配的通配符规则之前。更换协议时，扩展会移除这条规则中原先指定的 `baseUrl`。
@@ -231,6 +233,7 @@ Vertex 路由会把最大输出 token 映射到 `generationConfig.maxOutputToken
 | `kimi-k3`、`kimi-k3.1-pro`、`deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` 中的推理正文 |
 | `glm-5.3`、`glm-5.4` | Anthropic Messages | 按原顺序排列的 `thinking` 内容块，以及模型返回的签名 |
 | 默认使用 Responses 的 GPT 模型 | OpenAI Responses | 模型返回的原始输出项，包括其中的加密推理内容（如有） |
+| 支持原生协议的 Gemini 模型 | Gemini GenerateContent | 普通回复或工具调用中原位置上的推理签名 `thoughtSignature` |
 
 例如，通过 Messages 使用上表中的 GLM 模型时，Agent 可能同时读取两个文件。扩展会把两份结果放在同一条消息中发回模型，并保留各自的调用 ID，方便模型区分每份内容来自哪个文件。
 
@@ -268,6 +271,7 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 - 使用 MiniMax 的分离推理模式时，扩展会发送 `reasoning_split: true`，并回传 `assistant.reasoning_details`。
 - 通过 Anthropic Messages 接入时，扩展会回传原有的推理内容块和对应的签名。上表中的两款 GLM 模型还支持回传普通回复的推理内容。其他支持回传的 Messages 模型按工具调用 ID 恢复推理内容。
 - 通过 Responses 接入时，扩展设置 `store: false`，每次请求都带上会话历史，省略 `previous_response_id`。启用推理回传后，扩展会从 `response.completed` 保存普通回复和工具调用的原始输出项，包括并行工具调用。匹配成功时，扩展会原样发回这些输出项，保留其中的 ID、摘要和 `encrypted_content`。对于没有匹配记录的那一轮，扩展只发送可见的历史消息和工具数据。请求中带有 `encrypted_content` 只能证明扩展已回传该字段，服务端是否用它恢复推理仍需单独确认。
+- 通过 Gemini GenerateContent 接入时，扩展会按原调用顺序一起提交并行工具的结果，保留每个工具的名称和模型返回的调用 ID（如有）。如果缺少必要的工具签名，请新建对话。在 GenStudio 公有云上，如果服务端明确拒绝普通回复中的空文本，且已开启重试，扩展会省略这类空文本及其签名后重试一次。所有工具签名和本地原始历史都会保留。您可以在**查看诊断信息**中检查省略的签名数量。
 
 ## 检查配置和测试模型连接
 
@@ -284,7 +288,7 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 
 VS Code 不会把您填写的分组名称传给扩展。模型视图和确认窗口可能显示“提供方配置 1”这样的编号。使用多个账号时，请从模型视图中右键点击相应分组的模型，避免选错账号。
 
-测试通过表示接口接受了请求。要检查工具调用，请让 Agent 读取一个文件。
+测试通过表示接口接受了请求。使用 Gemini 原生协议时，扩展还会确认收到了完整的流式文本回复。要检查工具调用，请让 Agent 读取一个文件。
 
 ## 管理本地推理历史
 
@@ -300,9 +304,9 @@ VS Code 不会把您填写的分组名称传给扩展。模型视图和确认窗
 
 在 **GenStudio** 的**用量**视图中，展开对应的模型和协议，可查看缓存读取量、写入量和首个 Token 的延迟。
 
-**缓存读取比例**反映模型服务端复用了多少输入内容。扩展用缓存读取的 Token 总数除以输入 Token 总数。只有缓存数据完整的请求才计入这两项总数。破折号表示数据不可用。要查看本地推理历史是否已回传，请运行 **GenStudio: 查看诊断信息**。
+**缓存读取比例**反映模型服务端复用了多少输入内容。扩展用缓存读取的 Token 总数除以输入 Token 总数。只有缓存数据完整的请求才计入这两项总数。Gemini 通过 `cachedContentTokenCount` 报告缓存读取量。破折号表示数据不可用。要查看本地推理历史是否已回传，请运行 **GenStudio: 查看诊断信息**。
 
-当 VS Code 提供会话 ID 时，扩展会生成匿名标识，随 Chat Completions、Messages 和 Responses 请求发送给网关，包括自定义网关。请求头 `session-id` 使用这个标识。通过 Responses 调用 GenStudio 公有云中适用的 GPT 模型时，扩展还会发送独立的 `prompt_cache_key`。
+当 VS Code 提供会话 ID 时，扩展会生成匿名标识，随 Chat Completions、Messages、Responses 和 Gemini 请求发送给网关，包括自定义网关。请求头 `session-id` 使用这个标识。通过 Responses 调用 GenStudio 公有云中适用的 GPT 模型时，扩展还会发送独立的 `prompt_cache_key`。
 
 即使选择仅在内存中保存推理历史，重启后继续原会话时，这两个标识也会保持不变。更换 API Key、工作区、模型、协议或服务地址后，标识会随之改变。扩展不会发送原始会话 ID。能否命中缓存还取决于服务端和请求开头有多少内容保持一致。
 
