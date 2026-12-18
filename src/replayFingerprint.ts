@@ -73,6 +73,7 @@ export interface ReplayPrefix {
 	readonly historyKey: string;
 	readonly relocatedHistoryKey?: string;
 	readonly toolHistoryKey: string;
+	readonly relocatedToolHistoryKey?: string;
 }
 
 // Copilot can move this stand-alone tool inventory across assistant turns on
@@ -168,17 +169,20 @@ export function replayPrefixes<T extends { role: string; content?: unknown }>(
 	const exact = createHash("sha256").update("exact-v3");
 	const tools = createHash("sha256").update("tool-history-v1");
 	const moved = binding && !ambiguous ? createHash("sha256").update("relocated-v3").update(binding) : undefined;
-	const prefix = (): ReplayPrefix => ({
-		historyKey: exact.copy().digest("hex"),
-		toolHistoryKey: tools.copy().digest("hex"),
-		relocatedHistoryKey: moved?.copy().digest("hex"),
-	});
+	const prefix = (): ReplayPrefix => {
+		const relocatedHistoryKey = moved?.copy().digest("hex");
+		return {
+			historyKey: exact.copy().digest("hex"),
+			toolHistoryKey: tools.copy().digest("hex"),
+			relocatedHistoryKey,
+			relocatedToolHistoryKey: hasMcp ? relocatedHistoryKey : undefined,
+		};
+	};
 	for (const [index, message] of messages.entries()) {
 		if (prefixes && message.role === "assistant") prefixes.set(index, prefix());
 		const value = JSON.stringify(project(message));
 		exact.update(value);
-		// Chat Completions and Messages use a separate, single-key tool
-		// index. Preserve its existing prefix even if later lists change.
+		// Keep the original tool index stable even if later inventories change.
 		if (inventories.get(message) !== "plain") tools.update(value);
 		if (!moved || inventories.has(message)) continue;
 		if (hasMcp && index === 0 && message.role === "system" && typeof message.content === "string") {
@@ -219,18 +223,33 @@ export function needsToolHistory(scope: string | undefined): boolean {
 	return !!scope && /^(?:v3|memory|unidentified):[0-9a-f]{64}$/.test(scope);
 }
 
-export function toolReplayId(
+export interface ToolReplayKeys {
+	readonly exact?: string;
+	readonly relocated?: string;
+}
+
+export function toolReplayKeys(
 	scope: string | undefined,
-	historyKey: string | undefined,
+	prefix: Partial<ReplayPrefix> | undefined,
 	id: string,
 	name?: string,
-	args?: unknown,
-	toolHistoryKey?: string
-): string | undefined {
-	if (!needsToolHistory(scope)) return id;
+	args?: unknown
+): ToolReplayKeys {
+	if (!needsToolHistory(scope)) return { exact: id };
 	const anonymous = scope!.startsWith("unidentified:");
 	// Without a host hint require the exact prompt and a non-trivial ID.
-	const prefix = anonymous ? historyKey : (toolHistoryKey ?? historyKey);
-	if (!prefix || !id || !name || args === undefined || (anonymous && id.length < 16)) return undefined;
-	return digest(JSON.stringify([prefix, id, name, stableValue(args)]));
+	const key = anonymous ? prefix?.historyKey : (prefix?.toolHistoryKey ?? prefix?.historyKey);
+	if (!key || !id || !name || args === undefined || (anonymous && id.length < 16)) return {};
+	const normalized = stableValue(args);
+	const bind = (history: string) => digest(JSON.stringify([history, id, name, normalized]));
+	return {
+		exact: bind(key),
+		relocated: !anonymous && prefix?.relocatedToolHistoryKey ? bind(prefix.relocatedToolHistoryKey) : undefined,
+	};
+}
+
+/** One binding for the entire ordered turn, never an alias for an individual call. */
+export function relocatedToolGroupKey(ids: readonly (string | undefined)[], textKey: string): string | undefined {
+	if (!ids.length || ids.some((id) => !id) || new Set(ids).size !== ids.length) return;
+	return digest(JSON.stringify([textKey, ids]));
 }

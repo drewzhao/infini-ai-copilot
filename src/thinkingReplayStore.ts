@@ -4,7 +4,12 @@ import { dirname } from "path";
 
 import { isStoredAnthropicThinkingBlock, type StoredAnthropicThinkingBlock } from "./anthropicReplay";
 import { isPersistentReplayScope } from "./replayIdentity";
-import { buildOpenAIAssistantReplayKey, toolAssistantTextKey, toolReplayId } from "./replayFingerprint";
+import {
+	buildOpenAIAssistantReplayKey,
+	toolAssistantTextKey,
+	toolReplayKeys,
+	relocatedToolGroupKey,
+} from "./replayFingerprint";
 export { buildOpenAIReplayHistoryKey, buildOpenAIAssistantReplayKey } from "./replayFingerprint";
 import type { ReplayCarrier } from "./reasoningDialect";
 import type { ModelTransport } from "./types";
@@ -26,6 +31,7 @@ export interface ThinkingReplayEntry {
 	readonly originalToolGroupSize?: number;
 	/** Digest of visible assistant text accompanying this tool group, including an empty turn. */
 	readonly toolAssistantTextKey?: string;
+	readonly relocatedToolGroupKey?: string;
 	readonly assistantMessageKey?: string;
 	readonly relocatedAssistantKey?: string;
 	readonly profileId?: string;
@@ -49,6 +55,7 @@ export interface PendingThinkingTurn {
 
 export interface BeginThinkingReplayTurnInput {
 	readonly toolHistoryKey?: string;
+	readonly relocatedToolHistoryKey?: string;
 	readonly replayScopeKey?: string;
 	readonly modelId: string;
 	readonly profileId: string;
@@ -116,12 +123,13 @@ export interface ThinkingReplayStoreOptions {
 
 interface PendingTurn {
 	readonly toolHistoryKey?: string;
+	readonly relocatedToolHistoryKey?: string;
 	readonly replayScopeKey?: string;
 	readonly modelId: string;
 	readonly profileId: string;
 	readonly transport: ModelTransport;
 	readonly carrier: StoredReplayCarrier;
-	readonly callIds: Set<string>;
+	readonly callIds: Map<string, string | undefined>;
 	readonly chunks: string[];
 	readonly detailChunks: unknown[];
 	readonly signatureChunks: string[];
@@ -184,6 +192,11 @@ export function isReplayEntry(value: unknown): value is ThinkingReplayEntry {
 			(Array.isArray(v.callIds) &&
 				v.callIds.length > 0 &&
 				v.callIds.every((callId) => typeof callId === "string" && callId.length > 0))) &&
+		(v.relocatedToolGroupKey === undefined ||
+			(v.callIds !== undefined &&
+				v.toolAssistantTextKey !== undefined &&
+				typeof v.relocatedToolGroupKey === "string" &&
+				/^[0-9a-f]{64}$/.test(v.relocatedToolGroupKey))) &&
 		(v.originalToolGroupSize === undefined ||
 			(v.callIds !== undefined &&
 				Number.isSafeInteger(v.originalToolGroupSize) &&
@@ -513,11 +526,12 @@ export class ThinkingReplayStore {
 			replayScopeKey: config.replayScopeKey,
 			relocatedHistoryKey: config.relocatedHistoryKey,
 			toolHistoryKey: config.toolHistoryKey,
+			relocatedToolHistoryKey: config.relocatedToolHistoryKey,
 			anthropicBlocks: [],
 			profileId: config.profileId,
 			transport: config.transport,
 			carrier: config.carrier,
-			callIds: new Set<string>(),
+			callIds: new Map(),
 			chunks: [],
 			detailChunks: [],
 			signatureChunks: [],
@@ -650,15 +664,16 @@ export class ThinkingReplayStore {
 		if (!pending) {
 			return;
 		}
-		const key =
+		const keys =
 			pending.toolHistoryKey || pending.historyKey
-				? toolReplayId(pending.replayScopeKey, pending.historyKey, callId, name, args, pending.toolHistoryKey)
-				: callId;
-		if (!key) {
+				? toolReplayKeys(pending.replayScopeKey, pending, callId, name, args)
+				: { exact: callId };
+		// A duplicate would collapse the original group into a smaller replayable turn.
+		if (!keys.exact || pending.callIds.has(keys.exact)) {
 			pending.invalid = true;
 			return;
 		}
-		pending.callIds.add(key);
+		pending.callIds.set(keys.exact, keys.relocated);
 	}
 
 	async commit(turnId: string): Promise<void> {
@@ -717,7 +732,12 @@ export class ThinkingReplayStore {
 		const entry: ThinkingReplayEntry = { ...identity, ...payload, byteLength: payloadSize };
 		if (pending.callIds.size) {
 			// A parallel turn owns one payload. Never silently overwrite a conflicting call id.
-			const callIds = [...pending.callIds];
+			const callIds = [...pending.callIds.keys()];
+			const textKey =
+				pending.toolHistoryKey || pending.historyKey
+					? toolAssistantTextKey(pending.assistantContentChunks.join(""))
+					: undefined;
+			const groupKey = textKey && relocatedToolGroupKey([...pending.callIds.values()], textKey);
 			const keys = callIds.map((id) => callReplayKey(modelId, id, replayScopeKey));
 			const conflict = keys.some((key) => {
 				const existing = this.entries.get(key);
@@ -727,15 +747,12 @@ export class ThinkingReplayStore {
 					replayPayloadIdentity(existing) !== replayPayloadIdentity(entry)
 				);
 			});
-			const shared: ThinkingReplayEntry = conflict
-				? { ...identity, callIds, conflictingReplayPayload: true, byteLength: 0 }
-				: {
-						...entry,
-						callIds,
-						...(pending.toolHistoryKey || pending.historyKey
-							? { toolAssistantTextKey: toolAssistantTextKey(pending.assistantContentChunks.join("")) }
-							: {}),
-					};
+			const shared: ThinkingReplayEntry = {
+				...(conflict ? { ...identity, conflictingReplayPayload: true, byteLength: 0 } : entry),
+				callIds,
+				toolAssistantTextKey: textKey,
+				relocatedToolGroupKey: groupKey,
+			};
 			for (const key of keys) this.entries.set(key, shared);
 			return this.persistCommitted(shared);
 		}
@@ -789,6 +806,40 @@ export class ThinkingReplayStore {
 			return normalized;
 		}
 		return entry;
+	}
+
+	/** A moved MCP inventory may recover one complete, still-live tool group. */
+	lookupRelocatedToolGroup(
+		input: Omit<ThinkingReplayLookupInput, "callId">,
+		groupKey: string,
+		size: number
+	): ThinkingReplayEntry | undefined {
+		let match: ThinkingReplayEntry | undefined;
+		const now = this.now();
+		for (const entry of this.entries.values()) {
+			if (
+				entry === match ||
+				entry.relocatedToolGroupKey !== groupKey ||
+				entry.replayScopeKey !== input.replayScopeKey ||
+				entry.modelId !== input.modelId ||
+				entry.profileId !== input.profileId ||
+				entry.carrier !== input.carrier ||
+				!this.isFresh(entry, now)
+			)
+				continue;
+			// Partially superseded parallel groups must not be revived via the alias.
+			if (
+				match ||
+				entry.conflictingReplayPayload ||
+				entry.callIds?.length !== size ||
+				(entry.originalToolGroupSize ?? size) !== size ||
+				entry.callIds.some((id) => this.entries.get(callReplayKey(input.modelId, id, input.replayScopeKey)) !== entry)
+			) {
+				return { modelId: input.modelId, conflictingReplayPayload: true, capturedAt: now, byteLength: 0 };
+			}
+			match = entry;
+		}
+		return match;
 	}
 
 	lookupAssistant(input: AssistantThinkingReplayLookupInput): ThinkingReplayEntry | undefined {

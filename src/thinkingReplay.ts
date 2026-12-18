@@ -4,7 +4,9 @@ import {
 	openAIReplayPrefix,
 	type ReplayPrefix,
 	toolAssistantTextKey,
-	toolReplayId,
+	toolReplayKeys,
+	type ToolReplayKeys,
+	relocatedToolGroupKey,
 } from "./replayFingerprint";
 import type { OpenAIChatMessage, ProviderReasoningDetail } from "./openai/openaiTypes";
 import type { ReasoningDialectProfile, ReplayCarrier } from "./reasoningDialect";
@@ -99,24 +101,44 @@ function resolveReplayCarrier(profile: ReasoningDialectProfile | undefined): Sto
 	return isStoredReplayCarrier(carrier) ? carrier : "reasoning_content";
 }
 
-function lookupReplayEntry(input: {
-	readonly modelId: string;
-	readonly callId: string;
-	readonly carrier: StoredReplayCarrier;
-	readonly profile?: ReasoningDialectProfile;
-	readonly store: ThinkingReplayStore;
-	readonly replayScopeKey?: string;
-}): ThinkingReplayEntry | undefined {
-	if (!input.profile && !input.replayScopeKey) {
-		return input.store.lookup(input.modelId, input.callId);
-	}
-	return input.store.lookup({
+function lookupToolGroup(
+	input: {
+		readonly modelId: string;
+		readonly profile?: ReasoningDialectProfile;
+		readonly store: ThinkingReplayStore;
+		readonly replayScopeKey?: string;
+	},
+	carrier: StoredReplayCarrier,
+	keys: readonly ToolReplayKeys[],
+	textKey: string
+): (ThinkingReplayEntry | undefined)[] {
+	const scope = {
 		modelId: input.modelId,
-		callId: input.callId,
 		profileId: input.profile?.id ?? "legacy-reasoning-content",
 		replayScopeKey: input.replayScopeKey,
-		carrier: input.carrier,
-	});
+		carrier,
+	};
+	const ids = keys.map((key) => key.exact);
+	const exact = ids.map((callId) =>
+		!callId
+			? undefined
+			: !input.profile && !input.replayScopeKey
+				? input.store.lookup(input.modelId, callId)
+				: input.store.lookup({ ...scope, callId })
+	);
+	if (!needsToolHistory(input.replayScopeKey)) return exact;
+	// Exact evidence, even a partial group or conflict, rules out a fallback.
+	if (exact.some(Boolean))
+		return exact.map((entry) =>
+			entry && !sameToolGroup(entry, ids, textKey) ? { ...entry, conflictingReplayPayload: true } : entry
+		);
+	const groupKey = relocatedToolGroupKey(
+		keys.map((key) => key.relocated),
+		textKey
+	);
+	if (!groupKey) return exact;
+	const entry = input.store.lookupRelocatedToolGroup(scope, groupKey, keys.length);
+	return keys.map(() => entry);
 }
 
 function replayPayloadKey(entry: ThinkingReplayEntry, carrier: StoredReplayCarrier): string | undefined {
@@ -202,35 +224,22 @@ export function applyThinkingReplay(input: {
 					: (message.content ?? []).map((part) => part.text ?? "").join("")
 			);
 			const keys = message.tool_calls.map((call) =>
-				toolReplayId(
+				toolReplayKeys(
 					input.replayScopeKey,
-					prefix?.historyKey,
+					prefix,
 					call.id,
 					call.function.name,
-					normalizeToolArguments(call.function.arguments),
-					prefix?.toolHistoryKey
+					normalizeToolArguments(call.function.arguments)
 				)
 			);
+			const entries = lookupToolGroup(input, carrier, keys, textKey);
 			for (const [index, toolCall] of message.tool_calls.entries()) {
 				if (!toolCall.id) {
 					missingCallIds.push("<missing>");
 					continue;
 				}
-				const replayId = keys[index];
-				const entry = replayId
-					? lookupReplayEntry({
-							modelId: input.modelId,
-							callId: replayId,
-							carrier,
-							profile: input.profile,
-							store: input.store,
-							replayScopeKey: input.replayScopeKey,
-						})
-					: undefined;
-				if (
-					entry?.conflictingReplayPayload ||
-					(entry && needsToolHistory(input.replayScopeKey) && !sameToolGroup(entry, keys, textKey))
-				) {
+				const entry = entries[index];
+				if (entry?.conflictingReplayPayload) {
 					conflictingCallIds.push(toolCall.id);
 					continue;
 				}
@@ -449,25 +458,16 @@ export function applyAnthropicThinkingReplay(input: {
 		const payloads: (readonly StoredAnthropicThinkingBlock[] | undefined)[] = [];
 		const prefix = prefixes.get(messageIndex);
 		const textKey = toolAssistantTextKey(content.map((block) => (block.type === "text" ? block.text : "")).join(""));
-		const keys = toolUses.map((tool) =>
-			toolReplayId(input.replayScopeKey, prefix?.historyKey, tool.id, tool.name, tool.input, prefix?.toolHistoryKey)
-		);
+		const keys = toolUses.map((tool) => toolReplayKeys(input.replayScopeKey, prefix, tool.id, tool.name, tool.input));
+		const entries = lookupToolGroup(input, lookupScope.carrier, keys, textKey);
 		for (const [index, tool] of toolUses.entries()) {
 			if (!tool.id) {
 				missingCallIds.push("<missing>");
 				continue;
 			}
-			const replayId = keys[index];
-			const entry = !replayId
-				? undefined
-				: input.profile || input.replayScopeKey
-					? input.store.lookup({ ...lookupScope, callId: replayId })
-					: input.store.lookup(input.modelId, tool.id);
+			const entry = entries[index];
 			const blocks = entry && anthropicReplayBlocks(entry, firstToolIndex);
-			if (
-				entry?.conflictingReplayPayload ||
-				(entry && needsToolHistory(input.replayScopeKey) && !sameToolGroup(entry, keys, textKey))
-			) {
+			if (entry?.conflictingReplayPayload) {
 				conflictingCallIds.push(tool.id);
 			} else if (entry?.observedWithoutReplayPayload) {
 				observedWithoutReplayPayloadCount++;
