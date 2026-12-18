@@ -320,7 +320,17 @@ export async function runResponses({ live = false, model, defaults = false } = {
 		const baseUrl = "http://127.0.0.1:" + server.address().port;
 		let history = [];
 		for (const [i, batch] of rounds.entries()) {
-			history = await worker({ baseUrl, workspace, key, apiKey, id, history, steps: batch, defaults });
+			history = await worker({
+				baseUrl,
+				workspace,
+				servingWindow: i % 2 ? "B" : "A",
+				key,
+				apiKey,
+				id,
+				history,
+				steps: batch,
+				defaults,
+			});
 			result.completedRestarts = i;
 		}
 		result.complete = result.completed === steps.length && result.discoveries === rounds.length;

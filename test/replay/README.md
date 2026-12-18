@@ -12,6 +12,12 @@ Use Node 24 or newer and npm from the extension root. The host stub uses Node’
 
 The protocol verifier derives expected history from each original response stream, independently of extension telemetry. It compares the reasoning parts, signature, order, tool IDs, names, arguments and result pairing on subsequent requests. Totals count the reasoning resubmitted on each restart. An already counted part may appear again. Empty turns must remain empty. A failed request, missing history or unexpected injection fails its session. A model needs at least one ordinary and one tool sample with reasoning across the sessions in the report. Messages also needs a signature sample. A missing sample fails coverage even if every observed part matched.
 
+## Cross-window replay
+
+The Node session runners for Chat Completions, Messages, Responses and Gemini alternate between two simulated serving windows on each provider restart. The first window handles the original request, the second resumes the conversation, and the first resumes it again. Use at least two restarts to exercise both transitions.
+
+Each window has its own workspace storage directory. Both use the same temporary global storage, credential and encryption key. The fixture files stay in place. The caller supplies the visible transcript, a conversation UUID and the thinking hint. The verifier checks that earlier reasoning and tool calls survive both transitions and that the session identifier stays stable. A manual run is still needed to observe how VS Code assigns real requests to windows.
+
 ## Local and Stable host checks
 
 ```sh

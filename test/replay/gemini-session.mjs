@@ -246,7 +246,10 @@ export async function runGemini({ live = false, model, simulateRejection = false
 		const usage = [];
 		for (const [i, batch] of batches.entries()) {
 			active = { step: "discovery" };
-			const replies = await worker({ ...common, history, steps: batch.map(({ prompt }) => ({ prompt })) }, dispatch);
+			const replies = await worker(
+				{ ...common, servingWindow: i % 2 ? "B" : "A", history, steps: batch.map(({ prompt }) => ({ prompt })) },
+				dispatch
+			);
 			result.completedRestarts = i;
 			history = replies.history;
 			usage.push(...replies.usage);

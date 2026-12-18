@@ -1,6 +1,7 @@
 // Runs in a dedicated Node test process. Only the host is simulated. Discovery,
 // routing, encrypted storage, history reconstruction, HTTP and SSE are production code.
 const { registerHooks } = require("node:module");
+const { join } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { setTimeout: delay } = require("node:timers/promises");
 
@@ -61,7 +62,7 @@ const vscode = {
 	window: { showWarningMessage: async () => {}, showErrorMessage: async () => {} },
 };
 
-async function openProvider({ baseUrl, workspace, key, apiKey = "local-replay-only" }) {
+async function openProvider({ baseUrl, workspace, servingWindow, key, apiKey = "local-replay-only" }) {
 	if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw Error("Local replay server required");
 	Object.assign(settings, {
 		"genstudio.modelDiscoveryUrl": baseUrl + "/v1/models",
@@ -77,22 +78,20 @@ async function openProvider({ baseUrl, workspace, key, apiKey = "local-replay-on
 		},
 	});
 	const { GenStudioChatModelProvider } = require("../../out/provider");
-	const { openReplayStorage } = require("../../out/replayEncryption");
-	const { thinkingReplayStore } = require("../../out/thinkingReplayStore");
-	const storage = await openReplayStorage(
-		workspace,
-		"localEncrypted",
-		{
-			get: async () => Buffer.from(key).toString("base64"),
-			store: async () => {
-				throw Error("Test key not installed");
-			},
+	const { initializeWindowReplay } = require("../../out/windowReplay");
+	// The chat and marker files stay put while another window can serve the next request.
+	const workspaceRoot = servingWindow ? join(workspace, "window-" + servingWindow) : workspace;
+	const globalRoot = join(workspace, "global");
+	const secrets = {
+		get: async () => Buffer.from(key).toString("base64"),
+		store: async () => {
+			throw Error("Test key not installed");
 		},
-		() => {
-			throw Error("Encrypted replay storage unavailable");
-		}
-	);
-	await thinkingReplayStore.initialize(storage);
+	};
+	const warn = () => {
+		throw Error("Encrypted replay storage unavailable");
+	};
+	await initializeWindowReplay(workspaceRoot, globalRoot, "localEncrypted", secrets, warn);
 	const provider = new GenStudioChatModelProvider(
 		"genstudio-replay-test",
 		{ show() {}, hide() {} },

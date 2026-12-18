@@ -4,7 +4,7 @@ const { readFile } = require("node:fs/promises");
 const { join } = require("node:path");
 const host = require("./provider.cjs");
 
-async function invoke({ baseUrl, workspace, key, apiKey, id, history, steps, defaults }) {
+async function invoke({ baseUrl, workspace, servingWindow, key, apiKey, id, history, steps, defaults }) {
 	if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw Error("relay");
 	// Intercept fetch after route resolution. Never give the worker a real key.
 	const config = { retry: { enabled: false } };
@@ -30,6 +30,7 @@ async function invoke({ baseUrl, workspace, key, apiKey, id, history, steps, def
 	const { vscode, provider, models, token, dispose } = await host.openProvider({
 		baseUrl,
 		workspace,
+		servingWindow,
 		key: Buffer.from(key, "base64"),
 		apiKey,
 	});
@@ -38,8 +39,7 @@ async function invoke({ baseUrl, workspace, key, apiKey, id, history, steps, def
 		if (!model?.capabilities?.toolCalling) throw Error("eligibility");
 		if (defaults) {
 			const row = (await provider.getModelDescriptions(false, token)).find((m) => m.id === id);
-			if (row?.transport !== "responses" || row.routeSource === "user" || !row.toolCalling)
-				throw Error("eligibility");
+			if (row?.transport !== "responses" || row.routeSource === "user" || !row.toolCalling) throw Error("eligibility");
 		}
 		const tool = {
 			name: "read_marker",
@@ -71,7 +71,7 @@ async function invoke({ baseUrl, workspace, key, apiKey, id, history, steps, def
 			history.push({ role: 1, parts: [input] });
 			const parts = [];
 			const options = {
-				modelOptions: { _conversationId: step.session },
+				modelOptions: { _conversationId: step.session, _enableThinking: true },
 				tools: step.name === "call" || step.name === "result" ? [tool] : [],
 				toolMode:
 					step.name === "call" && !defaults

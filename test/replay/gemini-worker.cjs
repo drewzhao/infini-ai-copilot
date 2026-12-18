@@ -5,7 +5,7 @@ const { readFile } = require("node:fs/promises");
 const { join } = require("node:path");
 const host = require("./provider.cjs");
 
-async function invoke({ workspace, key, apiKey, id, history, steps, session, live }) {
+async function invoke({ workspace, servingWindow, key, apiKey, id, history, steps, session, live }) {
 	const config = { retry: { enabled: true, max_attempts: 1 } };
 	if (!live) {
 		config.modelRoutes = [{ pattern: id, transport: "vertex" }];
@@ -32,6 +32,7 @@ async function invoke({ workspace, key, apiKey, id, history, steps, session, liv
 	const { vscode, provider, models, token, dispose } = await host.openProvider({
 		baseUrl: "http://127.0.0.1:1",
 		workspace,
+		servingWindow,
 		key: Buffer.from(key, "base64"),
 		apiKey,
 	});
@@ -87,7 +88,11 @@ async function invoke({ workspace, key, apiKey, id, history, steps, session, liv
 			await provider.provideLanguageModelChatResponse(
 				model,
 				history.map(restore),
-				{ tools, toolMode: vscode.LanguageModelChatToolMode.Auto, modelOptions: { _conversationId: session } },
+				{
+					tools,
+					toolMode: vscode.LanguageModelChatToolMode.Auto,
+					modelOptions: { _conversationId: session, _enableThinking: true },
+				},
 				{
 					report(part) {
 						if (part instanceof vscode.LanguageModelTextPart) parts.push({ kind: "text", value: part.value });

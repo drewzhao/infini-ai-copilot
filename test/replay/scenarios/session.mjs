@@ -89,7 +89,16 @@ export async function runSession({ id, live = false, restarts = 3 }) {
 	let history = [];
 	try {
 		for (const [i, steps] of batches.entries()) {
-			history = await worker({ baseUrl: server.baseUrl, workspace, apiKey: server.apiKey, key, id, history, steps });
+			history = await worker({
+				baseUrl: server.baseUrl,
+				workspace,
+				servingWindow: i % 2 ? "B" : "A",
+				apiKey: server.apiKey,
+				key,
+				id,
+				history,
+				steps,
+			});
 			result.completedRestarts = i;
 		}
 		if (server.checks.length !== batches.flat().length) throw Error("Unexpected request count");
