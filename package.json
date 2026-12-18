@@ -305,17 +305,30 @@
 		"configuration": {
 			"title": "%configuration.title%",
 			"properties": {
+				"genstudio.gatewayUrl": {
+					"type": "string",
+					"scope": "application",
+					"default": "",
+					"description": "%configuration.gatewayUrl.description%",
+					"order": 1
+				},
 				"genstudio.baseUrl": {
 					"type": "string",
 					"default": "https://cloud.infini-ai.com/maas/v1",
 					"description": "%configuration.baseUrl.description%",
-					"scope": "application"
+					"scope": "application",
+					"deprecationMessage": "%configuration.legacyEndpoint.deprecation%",
+					"markdownDeprecationMessage": "%configuration.legacyEndpoint.markdownDeprecation%",
+					"deprecationMessageSeverity": "info"
 				},
 				"genstudio.anthropic.baseUrl": {
 					"type": "string",
 					"default": "https://cloud.infini-ai.com/maas",
 					"description": "%configuration.anthropic.baseUrl.description%",
-					"scope": "application"
+					"scope": "application",
+					"deprecationMessage": "%configuration.legacyEndpoint.deprecation%",
+					"markdownDeprecationMessage": "%configuration.legacyEndpoint.markdownDeprecation%",
+					"deprecationMessageSeverity": "info"
 				},
 				"genstudio.retry": {
 					"type": "object",
@@ -356,13 +369,18 @@
 					"type": "number",
 					"default": 0,
 					"minimum": 0,
-					"description": "%configuration.delay.description%"
+					"description": "%configuration.delay.description%",
+					"deprecationMessage": "%configuration.delay.deprecation%",
+					"deprecationMessageSeverity": "info"
 				},
 				"genstudio.modelDiscoveryUrl": {
 					"type": "string",
 					"default": "",
 					"description": "%configuration.modelDiscoveryUrl.description%",
-					"scope": "application"
+					"scope": "application",
+					"deprecationMessage": "%configuration.legacyEndpoint.deprecation%",
+					"markdownDeprecationMessage": "%configuration.legacyEndpoint.markdownDeprecation%",
+					"deprecationMessageSeverity": "info"
 				},
 				"genstudio.modelDiscoveryTimeoutMs": {
 					"type": "number",
@@ -503,13 +521,17 @@
 				},
 				"infiniai.baseUrl": {
 					"type": "string",
-					"deprecationMessage": "%configuration.legacy.description%",
-					"scope": "application"
+					"deprecationMessage": "%configuration.legacyEndpoint.deprecation%",
+					"scope": "application",
+					"markdownDeprecationMessage": "%configuration.legacyEndpoint.markdownDeprecation%",
+					"deprecationMessageSeverity": "info"
 				},
 				"infiniai.anthropic.baseUrl": {
 					"type": "string",
-					"deprecationMessage": "%configuration.legacy.description%",
-					"scope": "application"
+					"deprecationMessage": "%configuration.legacyEndpoint.deprecation%",
+					"scope": "application",
+					"markdownDeprecationMessage": "%configuration.legacyEndpoint.markdownDeprecation%",
+					"deprecationMessageSeverity": "info"
 				},
 				"infiniai.retry": {
 					"type": "object",
@@ -544,12 +566,15 @@
 				"infiniai.delay": {
 					"type": "number",
 					"minimum": 0,
-					"deprecationMessage": "%configuration.legacy.description%"
+					"deprecationMessage": "%configuration.delay.deprecation%",
+					"deprecationMessageSeverity": "info"
 				},
 				"infiniai.modelDiscoveryUrl": {
 					"type": "string",
-					"deprecationMessage": "%configuration.legacy.description%",
-					"scope": "application"
+					"deprecationMessage": "%configuration.legacyEndpoint.deprecation%",
+					"scope": "application",
+					"markdownDeprecationMessage": "%configuration.legacyEndpoint.markdownDeprecation%",
+					"deprecationMessageSeverity": "info"
 				},
 				"infiniai.modelDiscoveryTimeoutMs": {
 					"type": "number",
@@ -662,12 +687,6 @@
 						"memory"
 					],
 					"deprecationMessage": "%configuration.legacy.description%"
-				},
-				"genstudio.gatewayUrl": {
-					"type": "string",
-					"scope": "application",
-					"default": "",
-					"description": "%configuration.gatewayUrl.description%"
 				}
 			}
 		}

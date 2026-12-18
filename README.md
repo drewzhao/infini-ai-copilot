@@ -148,16 +148,22 @@ Useful log fields include request id, model id, provider transport, endpoint hos
 
 ## Configuration
 
-For GenStudio Cloud, keep the default gateway (`https://cloud.infini-ai.com/maas`). To change the gateway for **all**
-VS Code provider groups, set `genstudio.gatewayUrl` in **User Settings**. Check that each group's key belongs
-to that gateway. To keep several gateways active, [add a deployment](#add-a-deployment-or-account) instead.
+For GenStudio Cloud, leave `genstudio.gatewayUrl` empty. The extension connects to `https://cloud.infini-ai.com/maas` by default.
 
-- `genstudio.gatewayUrl` accepts the gateway root with or without a trailing `/v1`. It supplies the model list
-  and every protocol URL. It supersedes the legacy URLs below and any `baseUrl` in `genstudio.modelRoutes`,
-  while preserving the selected protocols.
-- With this field empty, `genstudio.baseUrl` sets the Chat Completions, Responses and Vertex base.
-  `genstudio.anthropic.baseUrl` sets the Messages base. `genstudio.modelDiscoveryUrl` overrides model discovery,
-  which otherwise uses `/models` under the Chat Completions base.
+To use one custom gateway for all GenStudio groups added through **Language Models**, check that each group's
+key belongs to that gateway. Add the following setting to your VS Code user `settings.json`, replacing the
+example URL with your gateway root. A trailing `/v1` is optional.
+
+```json
+{
+  "genstudio.gatewayUrl": "https://gateway.example.com/maas"
+}
+```
+
+The extension builds the model list and protocol URLs from this root. Setting it overrides the
+[legacy URLs](#legacy-settings) and any `baseUrl` in `genstudio.modelRoutes` while preserving the protocol
+selection rules. To use multiple gateways, [add a deployment](#add-a-deployment-or-account).
+
 - Gateway URLs and routes in workspace settings are ignored. To retain an older project configuration, review
   those values before moving trusted addresses and rules to **User Settings**.
 - `genstudio.modelDiscoveryTimeoutMs`: Full model-discovery timeout, including response-body download and parsing. Defaults to 15 seconds.
@@ -182,7 +188,6 @@ to that gateway. To keep several gateways active, [add a deployment](#add-a-depl
   `deepseek-v3.2-thinking`, `mimo-v2*`, `glm-5*`, `glm-4.7*`, and `minimax*`.
 - `genstudio.thinkingReplayStore` controls local reasoning history. The default `"localEncrypted"` encrypts each record in `thinking-replay-v3.jsonl` with AES-256-GCM using a key derived from a secret in VS Code SecretStorage. If key storage is unavailable, the extension uses memory only. The cache retains up to 2,000 entries or 16 MB for up to seven days. On upgrade, the extension removes old unencrypted caches in the active storage directory. Previous `"localPlaintext"` settings use encrypted storage.
 - `genstudio.retry`: Retry policy for retryable network and HTTP failures.
-- `genstudio.delay`: Fixed delay between requests, in milliseconds.
 
 Model visibility has two independent layers:
 
@@ -194,6 +199,19 @@ Model visibility has two independent layers:
 
 An extension-filtered model cannot appear in Manage Models because VS Code never receives it. Conversely, a model
 hidden in Manage Models can still appear as included in the GenStudio Models tree.
+
+### Legacy settings
+
+The Settings editor shows these settings only when configured. If you need separate URLs, keep
+`genstudio.gatewayUrl` empty and edit the following entries in your user `settings.json`.
+
+- `genstudio.baseUrl` supplies the base for Chat Completions, Responses and Vertex. It usually ends in `/v1`.
+- `genstudio.anthropic.baseUrl` supplies the Messages base. The extension appends `/v1/messages`.
+- `genstudio.modelDiscoveryUrl` specifies the full URL for the model list. When empty, the extension appends
+  `/models` to the Chat Completions base.
+
+`genstudio.delay` sets the minimum time in milliseconds between the end of one chat request and the start
+of the next. Keep the default of `0` unless the service requires a gap. Adding a delay can slow down consecutive tool calls.
 
 ## Model Picker Controls
 

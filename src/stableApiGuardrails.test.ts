@@ -79,6 +79,44 @@ describe("GenStudio upgrade compatibility", () => {
 		}
 	});
 
+	it("promotes the gateway and keeps only split endpoints and pacing as legacy GenStudio settings", () => {
+		const { properties } = readPackageJson().contributes.configuration;
+		const gateway = properties["genstudio.gatewayUrl"];
+		assert.equal(gateway.scope, "application");
+		assert.equal(gateway.default, "");
+		assert.equal(gateway.order, 1);
+		const names = ["anthropic.baseUrl", "baseUrl", "delay", "modelDiscoveryUrl"];
+		const deprecated = Object.keys(properties).filter(
+			(key) =>
+				key.startsWith("genstudio.") &&
+				(properties[key].deprecationMessage || properties[key].markdownDeprecationMessage)
+		);
+		assert.deepEqual(
+			deprecated.sort(),
+			names.map((name) => "genstudio." + name)
+		);
+		assert.equal(properties["genstudio.delay"].default, 0);
+		assert.equal(properties["genstudio.delay"].minimum, 0);
+		for (const file of ["package.nls.json", "package.nls.zh-cn.json"]) {
+			const labels = JSON.parse(readFileSync(path.join(REPO_ROOT, file), "utf8"));
+			for (const name of names) {
+				const current = properties["genstudio." + name];
+				const legacy = properties["infiniai." + name];
+				for (const setting of [current, legacy]) {
+					assert.equal(setting.deprecationMessageSeverity, "info", name);
+					const hint = labels[setting.deprecationMessage.slice(1, -1)];
+					assert.ok(hint && hint !== labels["configuration.legacy.description"], name);
+					if (name === "delay") {
+						assert.match(hint, /0/);
+					} else {
+						assert.match(hint, /genstudio\.gatewayUrl/);
+						assert.match(labels[setting.markdownDeprecationMessage.slice(1, -1)], /`#genstudio\.gatewayUrl#`/);
+					}
+				}
+			}
+		}
+	});
+
 	it("keeps the previous settings registered at the original scope without shadowing new defaults", () => {
 		const { properties } = readPackageJson().contributes.configuration;
 		const legacyKeys = Object.keys(properties).filter((k) => k.startsWith("infiniai."));

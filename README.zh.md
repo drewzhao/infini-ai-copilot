@@ -117,10 +117,18 @@ npm run build
 
 ## 配置
 
-使用 GenStudio 公有云时，保留默认网关地址 `https://cloud.infini-ai.com/maas` 即可。要为通过 **Language Models** 添加的**所有分组**更换网关，请在 VS Code **用户设置**中填写 `genstudio.gatewayUrl`。更换前请确认每个分组的密钥都适用于这个网关。要同时使用多个网关，请[添加部署](#添加部署或账号)。
+使用 GenStudio 公有云时，请将 `genstudio.gatewayUrl` 留空。扩展默认连接 `https://cloud.infini-ai.com/maas`。
 
-- `genstudio.gatewayUrl` 填写网关根地址，末尾的 `/v1` 可以省略。扩展会据此生成模型列表和所有协议的接口地址，忽略下列旧版地址设置和 `genstudio.modelRoutes` 中的 `baseUrl`，保留原先选定的协议。
-- 该项留空时，Chat Completions、Responses 和 Vertex 使用 `genstudio.baseUrl`，Messages 使用 `genstudio.anthropic.baseUrl`。扩展默认在 Chat Completions 基础地址后追加 `/models` 获取模型列表，也可通过 `genstudio.modelDiscoveryUrl` 单独指定模型列表地址。
+要为通过 **Language Models** 添加的所有 GenStudio 分组更换网关，请先确认每个分组的密钥都适用于新网关。在 VS Code 的用户设置文件 `settings.json` 中添加以下设置，将示例地址替换为实际的网关根地址。末尾的 `/v1` 可以省略。
+
+```json
+{
+  "genstudio.gatewayUrl": "https://gateway.example.com/maas"
+}
+```
+
+扩展会自动生成模型列表和各协议的接口地址。填写后，扩展会忽略[旧版地址设置](#旧版设置)和 `genstudio.modelRoutes` 中的 `baseUrl`，保留原有的协议选择规则。要同时使用多个网关，请[添加部署](#添加部署或账号)。
+
 - 工作区设置中的网关地址和路由规则不生效。原先在项目中配置过这些内容的用户，请先确认地址可信，再将需要保留的设置移至**用户设置**。
 - `genstudio.modelDiscoveryTimeoutMs`: 完整模型发现超时，包括响应体下载与解析。默认 15 秒。
 - `genstudio.modelCacheTtlMs`: 模型发现缓存 TTL，单位毫秒。设为 `0` 表示每次请求都刷新。
@@ -139,7 +147,16 @@ npm run build
   `deepseek-v3.2-thinking`、`mimo-v2*`、`glm-5*`、`glm-4.7*` 和 `minimax*`。
 - `genstudio.thinkingReplayStore` 控制推理历史的保存方式。默认值为 `"localEncrypted"`。扩展使用 VS Code SecretStorage 中的密钥派生加密密钥，按条目使用 AES-256-GCM 加密后写入 `thinking-replay-v3.jsonl`。密钥存储不可用时，扩展仅在内存中保存推理历史。缓存最多保留 7 天，上限为 2,000 条或 16 MB。升级后，扩展会删除当前存储目录中旧版未加密的缓存。原来选择了 `"localPlaintext"` 的用户会改用加密存储。
 - `genstudio.retry`: 可重试网络错误和 HTTP 错误的重试策略。
-- `genstudio.delay`: 请求之间的固定延迟，单位毫秒。
+
+### 旧版设置
+
+以下设置仅在已配置时显示。使用独立地址的用户可以继续在用户设置 `settings.json` 中编辑这些地址，并将 `genstudio.gatewayUrl` 留空。
+
+- `genstudio.baseUrl` 用于 Chat Completions、Responses 和 Vertex，通常以 `/v1` 结尾。
+- `genstudio.anthropic.baseUrl` 用于 Messages。扩展会追加 `/v1/messages`。
+- `genstudio.modelDiscoveryUrl` 用于单独指定模型列表的完整地址。留空时，扩展会在 Chat Completions 基础地址后追加 `/models`。
+
+`genstudio.delay` 指定上一次对话请求结束到下一次请求开始之间的最短间隔，单位为毫秒。除非服务要求两次请求之间留出间隔，否则建议保留默认值 `0`，避免拖慢连续工具调用。
 
 ## 模型选择器控制项
 
