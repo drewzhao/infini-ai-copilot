@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Apply model-specific Gemini thinking defaults and output limits. Gemini 4 supports opt-in long replies
+  on endpoints with continuation support. Check Gemini messages and tool declarations before sending.
+- Forward PNG, JPEG and WebP tool results to native Gemini models with image input.
+
 - Use native Gemini streaming on GenStudio Cloud. Match parallel tool results by call ID and restore
   `thoughtSignature` on the original parts after restart. Check that a connection test returns a complete reply.
 - Show model-specific Gemini thinking levels, image support and reported cache reads. Diagnostics show when

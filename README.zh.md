@@ -162,7 +162,7 @@ npm run build
 在 **Manage Models** 中可以查看和调整模型设置。
 
 - **Max output tokens** 用于限制回复长度，最高可设为模型支持的输出上限。已保存的值超过当前上限时，扩展会忽略该值。
-- **输入和输出预算**共用一个上下文窗口。扩展最多为输出预留四分之一的上下文，且不超过 32,768 个 Token 或模型的输出上限。未获取到输出上限时，按 4,096 计算。其余 Token 留给输入。例如，上下文长度为 128,000、输出上限为 64,000 时，VS Code 显示的输入和输出预算分别为 96,000 和 32,000。请求中实际发送的输出限制取决于协议和 **Max output tokens** 设置。
+- **输入和输出预算**共用一个上下文窗口。默认情况下，扩展最多为输出预留四分之一的上下文，上限为 32,768 个 Token。通过原生协议使用 Gemini 4 时，上限为 65,536 个 Token。模型的输出上限更低时，以模型为准。除 Gemini 原生协议外，未获取到输出上限时，按 4,096 计算。其余 Token 留给输入。例如，上下文长度为 128,000、输出上限为 64,000 时，VS Code 显示的输入和输出预算分别为 96,000 和 32,000。请求中实际发送的输出限制取决于协议和 **Max output tokens** 设置。
 - **Reasoning effort** 用于设置推理强度。通过 Chat Completions 使用 `kimi-k3.1-pro` 或 `deepseek-v4.1-flash-1214` 时，可选择 `Low`、`Medium`、`High` 或 `Max`。保留 **Automatic** 时，扩展会省略 `reasoning_effort`，由服务端决定推理强度。
   使用同一协议时，`kimi-k3`、GLM-5.3 和 GLM-5.3-flash 提供 `Low`、`High` 和 `Max`，默认值为 `Max`。
   `deepseek-v4.1-flash`、`deepseek-v4-flash-0731` 和 `deepseek-v4-pro-0813` 提供 `Low`、`High` 和 `Max`，开启思考后默认使用 `High`。
@@ -175,7 +175,9 @@ VS Code 在模型发现返回配置 schema 后渲染这些控制项。修改后�
 已经发送的请求。Agents 窗口当前不会渲染该 schema；需要非自动值时，请先在普通 **Manage Models**
 中保存。
 
-通过 Gemini 原生协议接入时，**Reasoning effort** 对应 `thinkingLevel`。保留 **Automatic** 时，由模型决定推理强度。可选档位因模型而异。**Max output tokens** 对应 `generationConfig.maxOutputTokens`。扩展会把推理摘要和回答分开处理，能否显示摘要取决于宿主。
+通过 Gemini 原生协议接入时，**Reasoning effort** 对应 `thinkingLevel`。保留 **Automatic** 时，Gemini 3 自行决定推理强度。对于 Gemini 4，扩展为 Argon 指定 `MEDIUM`，为 Hydrogen 和 Neon 指定 `HIGH`。Neon 在 GenStudio 上的 Agent 能力尚未验证。**Max output tokens** 对应 `generationConfig.maxOutputTokens`。扩展会把推理摘要和回答分开处理，能否显示摘要取决于宿主。
+
+需要 Gemini 4 生成超长回复时，请将 **Max output tokens** 保持为 **Model default**，在用户设置中将 `genstudio.gemini.longDecodeMaxTokens` 设为 `131072`、`262144` 或 `524288`。服务端返回的输出上限和上下文长度需要满足所选额度，接口也需要支持[续传](https://ai.google.dev/gemini-api/docs/long-decode?generate-content=true)。提高额度后，推理和回答会占用更多上下文，能输入的内容相应减少。回复可能分批显示，并产生多次计费请求。保留默认值 `0` 可关闭续传。
 
 这些选项可在 VS Code 稳定版中使用，无需启用提案阶段的 API。
 
@@ -271,7 +273,7 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 - 使用 MiniMax 的分离推理模式时，扩展会发送 `reasoning_split: true`，并回传 `assistant.reasoning_details`。
 - 通过 Anthropic Messages 接入时，扩展会回传原有的推理内容块和对应的签名。上表中的两款 GLM 模型还支持回传普通回复的推理内容。其他支持回传的 Messages 模型按工具调用 ID 恢复推理内容。
 - 通过 Responses 接入时，扩展设置 `store: false`，每次请求都带上会话历史，省略 `previous_response_id`。启用推理回传后，扩展会从 `response.completed` 保存普通回复和工具调用的原始输出项，包括并行工具调用。匹配成功时，扩展会原样发回这些输出项，保留其中的 ID、摘要和 `encrypted_content`。对于没有匹配记录的那一轮，扩展只发送可见的历史消息和工具数据。请求中带有 `encrypted_content` 只能证明扩展已回传该字段，服务端是否用它恢复推理仍需单独确认。
-- 通过 Gemini GenerateContent 接入时，扩展会按原调用顺序一起提交并行工具的结果，保留每个工具的名称和模型返回的调用 ID（如有）。如果缺少必要的工具签名，请新建对话。在 GenStudio 公有云上，如果服务端明确拒绝普通回复中的空文本，且已开启重试，扩展会省略这类空文本及其签名后重试一次。所有工具签名和本地原始历史都会保留。您可以在**查看诊断信息**中检查省略的签名数量。
+- 通过 Gemini GenerateContent 接入时，扩展会按原调用顺序一起提交并行工具的结果，保留每个工具的名称和模型返回的调用 ID（如有）。对于支持图片输入的模型，工具还可以返回 PNG、JPEG 和 WebP 图片。如果缺少必要的工具签名，请新建对话。在 GenStudio 公有云上，如果服务端明确拒绝普通回复中的空文本，且已开启重试，扩展会省略这类空文本及其签名后重试一次。所有工具签名和本地原始历史都会保留。您可以在**查看诊断信息**中检查省略的签名数量。
 
 ## 检查配置和测试模型连接
 

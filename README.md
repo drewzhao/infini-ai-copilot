@@ -216,9 +216,9 @@ The extension exposes stable-safe model configuration through VS Code:
 
 - **Max output tokens** in **Manage Models** lets you set a response limit up to the provider's ceiling.
   A saved value above the current limit is ignored.
-- **Input and output budgets** share one context window. The output budget shown to VS Code is at most
-  one quarter of the window, capped at 32,768 tokens and the model's output limit. When no output limit
-  is known, the extension uses 4,096 before applying those caps. The rest is available for input.
+- **Input and output budgets** share one context window. By default the extension reserves up to a quarter
+  of the window for output, capped at 32,768 tokens (65,536 for native Gemini 4). A lower model limit
+  takes precedence. Outside native Gemini, a missing output limit defaults to 4,096. The rest is available for input.
   For example, a 128,000-token window with a 64,000-token output limit gives VS Code 96,000 input and
   32,000 output tokens. These figures describe the picker budget. The request limit depends on the protocol
   and your **Max output tokens** setting.
@@ -248,9 +248,16 @@ VS Code renders these controls after model discovery returns the model's configu
 control updates when that model is selected; Manage Models shows the complete schema. A changed value is included in
 the next request, not retroactively applied to a request already in flight.
 
-For native Gemini, **Reasoning effort** sets `thinkingLevel`. Leave **Automatic** selected to let the model
-choose. Available levels depend on the model. **Max output tokens** sets `generationConfig.maxOutputTokens`.
+For native Gemini, **Reasoning effort** sets `thinkingLevel`. With **Automatic**, Gemini 3 chooses its
+own level. The extension sends `MEDIUM` for Gemini 4 Argon and `HIGH` for Hydrogen and Neon.
+Neon's Agent support on GenStudio is unverified. **Max output tokens** sets `generationConfig.maxOutputTokens`.
 The extension keeps returned thought summaries separate from the answer. Their display depends on the host.
+
+For very long Gemini 4 replies, leave **Max output tokens** on **Model default** and set
+`genstudio.gemini.longDecodeMaxTokens` in User Settings to `131072`, `262144` or `524288`.
+The service must report enough output and context capacity and support [continuation](https://ai.google.dev/gemini-api/docs/long-decode?generate-content=true).
+This reserves more room for thinking and output, leaves less room for input and can trigger multiple billable requests.
+Text may arrive in batches. Keep `0` (default) to disable continuation.
 
 These controls work in VS Code Stable without enabling proposed APIs.
 
@@ -371,7 +378,8 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
   `encrypted_content` when present. For unmatched turns, the extension sends only visible messages and tool data.
   Seeing `encrypted_content` in the request confirms client replay. It cannot tell you whether the server used it.
 - **Gemini GenerateContent** returns parallel tool results together in the original call order. The extension
-  matches each result with the original function name and ID, when present. If the required tool signature
+  matches each result with the original function name and ID, when present. On models with image input,
+  tools can also return PNG, JPEG and WebP images. If the required tool signature
   is missing, start a new chat. When GenStudio Cloud explicitly rejects an empty text part in an ordinary
   reply and retries are enabled, the extension retries once without those empty text signatures. It keeps
   all tool signatures and the original local history. **Show Diagnostics** reports any omissions.
