@@ -287,17 +287,17 @@
 		"configuration": {
 			"title": "%configuration.title%",
 			"properties": {
-				"infiniai.baseUrl": {
+				"genstudio.baseUrl": {
 					"type": "string",
 					"default": "https://cloud.infini-ai.com/maas/v1",
 					"description": "%configuration.baseUrl.description%"
 				},
-				"infiniai.anthropic.baseUrl": {
+				"genstudio.anthropic.baseUrl": {
 					"type": "string",
 					"default": "https://cloud.infini-ai.com/maas",
 					"description": "%configuration.anthropic.baseUrl.description%"
 				},
-				"infiniai.retry": {
+				"genstudio.retry": {
 					"type": "object",
 					"default": {
 						"enabled": true,
@@ -332,31 +332,31 @@
 					},
 					"description": "%configuration.retry.description%"
 				},
-				"infiniai.delay": {
+				"genstudio.delay": {
 					"type": "number",
 					"default": 0,
 					"minimum": 0,
 					"description": "%configuration.delay.description%"
 				},
-				"infiniai.modelDiscoveryUrl": {
+				"genstudio.modelDiscoveryUrl": {
 					"type": "string",
 					"default": "",
 					"description": "%configuration.modelDiscoveryUrl.description%"
 				},
-				"infiniai.modelDiscoveryTimeoutMs": {
+				"genstudio.modelDiscoveryTimeoutMs": {
 					"type": "number",
 					"default": 15000,
 					"minimum": 1000,
 					"maximum": 120000,
 					"description": "%configuration.modelDiscoveryTimeoutMs.description%"
 				},
-				"infiniai.modelCacheTtlMs": {
+				"genstudio.modelCacheTtlMs": {
 					"type": "number",
 					"default": 300000,
 					"minimum": 0,
 					"description": "%configuration.modelCacheTtlMs.description%"
 				},
-				"infiniai.hiddenModels": {
+				"genstudio.hiddenModels": {
 					"type": "array",
 					"default": [],
 					"items": {
@@ -364,7 +364,7 @@
 					},
 					"description": "%configuration.hiddenModels.description%"
 				},
-				"infiniai.hiddenModelPatterns": {
+				"genstudio.hiddenModelPatterns": {
 					"type": "array",
 					"default": [
 						"*vidu*",
@@ -380,7 +380,7 @@
 					},
 					"description": "%configuration.hiddenModelPatterns.description%"
 				},
-				"infiniai.visibleModels": {
+				"genstudio.visibleModels": {
 					"type": "array",
 					"default": [],
 					"items": {
@@ -388,7 +388,7 @@
 					},
 					"description": "%configuration.visibleModels.description%"
 				},
-				"infiniai.modelRoutes": {
+				"genstudio.modelRoutes": {
 					"type": "array",
 					"default": [],
 					"items": {
@@ -416,7 +416,7 @@
 					},
 					"description": "%configuration.modelRoutes.description%"
 				},
-				"infiniai.imageInputModels": {
+				"genstudio.imageInputModels": {
 					"type": "array",
 					"default": [],
 					"items": {
@@ -424,7 +424,7 @@
 					},
 					"description": "%configuration.imageInputModels.description%"
 				},
-				"infiniai.disableImageInputModels": {
+				"genstudio.disableImageInputModels": {
 					"type": "array",
 					"default": [],
 					"items": {
@@ -432,7 +432,7 @@
 					},
 					"description": "%configuration.disableImageInputModels.description%"
 				},
-				"infiniai.toolCallingModels": {
+				"genstudio.toolCallingModels": {
 					"type": "array",
 					"default": [],
 					"items": {
@@ -440,7 +440,7 @@
 					},
 					"description": "%configuration.toolCallingModels.description%"
 				},
-				"infiniai.disableToolCallingModels": {
+				"genstudio.disableToolCallingModels": {
 					"type": "array",
 					"default": [],
 					"items": {
@@ -448,7 +448,7 @@
 					},
 					"description": "%configuration.disableToolCallingModels.description%"
 				},
-				"infiniai.disableThinkingForModels": {
+				"genstudio.disableThinkingForModels": {
 					"type": "array",
 					"default": [
 						"mimo-v2-pro",
@@ -463,7 +463,7 @@
 					},
 					"description": "%configuration.disableThinkingForModels.description%"
 				},
-				"infiniai.enableThinkingRoundTripForModels": {
+				"genstudio.enableThinkingRoundTripForModels": {
 					"type": "array",
 					"default": [
 						"mimo-v2*",
@@ -488,7 +488,7 @@
 					},
 					"description": "%configuration.enableThinkingRoundTripForModels.description%"
 				},
-				"infiniai.thinkingReplayStore": {
+				"genstudio.thinkingReplayStore": {
 					"scope": "application",
 					"type": "string",
 					"default": "localEncrypted",
@@ -501,6 +501,163 @@
 						"%configuration.thinkingReplayStore.enum.memory%"
 					],
 					"description": "%configuration.thinkingReplayStore.description%"
+				},
+				"infiniai.baseUrl": {
+					"type": "string",
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.anthropic.baseUrl": {
+					"type": "string",
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.retry": {
+					"type": "object",
+					"properties": {
+						"enabled": {
+							"type": "boolean",
+							"default": true,
+							"description": "%configuration.retry.enabled.description%"
+						},
+						"max_attempts": {
+							"type": "number",
+							"default": 3,
+							"minimum": 1,
+							"description": "%configuration.retry.maxAttempts.description%"
+						},
+						"interval_ms": {
+							"type": "number",
+							"default": 1000,
+							"minimum": 1,
+							"description": "%configuration.retry.intervalMs.description%"
+						},
+						"status_codes": {
+							"type": "array",
+							"items": {
+								"type": "number"
+							},
+							"description": "%configuration.retry.statusCodes.description%"
+						}
+					},
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.delay": {
+					"type": "number",
+					"minimum": 0,
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.modelDiscoveryUrl": {
+					"type": "string",
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.modelDiscoveryTimeoutMs": {
+					"type": "number",
+					"minimum": 1000,
+					"maximum": 120000,
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.modelCacheTtlMs": {
+					"type": "number",
+					"minimum": 0,
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.hiddenModels": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.hiddenModelPatterns": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.visibleModels": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.modelRoutes": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"properties": {
+							"pattern": {
+								"type": "string"
+							},
+							"transport": {
+								"type": "string",
+								"enum": [
+									"openai",
+									"anthropic",
+									"vertex"
+								]
+							},
+							"baseUrl": {
+								"type": "string"
+							}
+						},
+						"required": [
+							"pattern",
+							"transport"
+						]
+					},
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.imageInputModels": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.disableImageInputModels": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.toolCallingModels": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.disableToolCallingModels": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.disableThinkingForModels": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.enableThinkingRoundTripForModels": {
+					"type": "array",
+					"items": {
+						"type": "string"
+					},
+					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"infiniai.thinkingReplayStore": {
+					"scope": "application",
+					"type": "string",
+					"enum": [
+						"localEncrypted",
+						"memory"
+					],
+					"deprecationMessage": "%configuration.legacy.description%"
 				}
 			}
 		}

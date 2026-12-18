@@ -1,3 +1,4 @@
+import { getGenStudioConfiguration } from "./brandConfiguration";
 import { ReplayDiagnostics, replaySnapshot, type ReplaySnapshot } from "./replayDiagnostics";
 import * as vscode from "vscode";
 import {
@@ -568,7 +569,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		}
 		const discoveryUrl = this.getModelDiscoveryUrl();
 		const routeCounts = countModelRouteOverrides(
-			vscode.workspace.getConfiguration("infiniai").get<unknown>("modelRoutes", [])
+			getGenStudioConfiguration(vscode.workspace).get<unknown>("modelRoutes", [])
 		);
 		const groups = this.getProviderGroupDiagnostics(true);
 		const caches = this.uniqueProviderGroupCaches();
@@ -893,7 +894,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		return this.policyFor(model, model, resolveModelRoute(model, this.getRouteConfigs()));
 	}
 	private policyFor(raw: GenStudioModelInfo, model: GenStudioModelInfo, route: ModelRoute): ResolvedModelPolicy {
-		const cfg = vscode.workspace.getConfiguration("infiniai");
+		const cfg = getGenStudioConfiguration(vscode.workspace);
 		return resolveModelPolicy(raw, model, route, {
 			images: {
 				enablePatterns: cfg.get<string[]>("imageInputModels", []),
@@ -1004,7 +1005,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	}
 
 	private getToolCallingCapabilityConfig(): ToolCallingCapabilityConfig {
-		const cfg = vscode.workspace.getConfiguration("infiniai");
+		const cfg = getGenStudioConfiguration(vscode.workspace);
 		return {
 			enablePatterns: cfg.get<string[]>("toolCallingModels", []),
 			verifiedPatterns: DEFAULT_TOOL_CALLING_MODEL_PATTERNS,
@@ -1616,8 +1617,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	}
 
 	private async applyRequestDelay(token: CancellationToken): Promise<void> {
-		const config = vscode.workspace.getConfiguration();
-		const delayMs = config.get<number>("infiniai.delay", 0);
+		const config = getGenStudioConfiguration(vscode.workspace);
+		const delayMs = config.get<number>("delay", 0);
 		if (delayMs > 0 && this._lastRequestTime !== null) {
 			const elapsed = Date.now() - this._lastRequestTime;
 			if (elapsed < delayMs) {
@@ -1946,7 +1947,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	}
 
 	private buildCacheKey(apiKey: string): string {
-		const cfg = vscode.workspace.getConfiguration("infiniai");
+		const cfg = getGenStudioConfiguration(vscode.workspace);
 		const routeConfig = JSON.stringify(cfg.get<ModelRouteConfig[]>("modelRoutes", []));
 		const imageConfig = JSON.stringify({
 			enable: cfg.get<string[]>("imageInputModels", []),
@@ -1972,7 +1973,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	}
 
 	private getModelDiscoveryUrl(): string {
-		const configured = vscode.workspace.getConfiguration("infiniai").get<string>("modelDiscoveryUrl", "").trim();
+		const configured = getGenStudioConfiguration(vscode.workspace).get<string>("modelDiscoveryUrl", "").trim();
 		if (configured) {
 			return configured;
 		}
@@ -1982,11 +1983,11 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	private getCacheTtlMs(): number {
 		return Math.max(
 			0,
-			vscode.workspace.getConfiguration("infiniai").get<number>("modelCacheTtlMs", DEFAULT_CACHE_TTL_MS)
+			getGenStudioConfiguration(vscode.workspace).get<number>("modelCacheTtlMs", DEFAULT_CACHE_TTL_MS)
 		);
 	}
 
 	private getRouteConfigs(): ModelRouteConfig[] {
-		return parseModelRouteConfigs(vscode.workspace.getConfiguration("infiniai").get<unknown>("modelRoutes", []));
+		return parseModelRouteConfigs(getGenStudioConfiguration(vscode.workspace).get<unknown>("modelRoutes", []));
 	}
 }

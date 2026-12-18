@@ -51,6 +51,22 @@ function findObjectPathsWithKey(value: unknown, key: string, prefix = "$"): stri
 }
 
 describe("Stable API guardrails", () => {
+	it("keeps the previous settings registered at the original scope without shadowing new defaults", () => {
+		const { properties } = readPackageJson().contributes.configuration;
+		const legacyKeys = Object.keys(properties).filter((k) => k.startsWith("infiniai."));
+		assert.equal(legacyKeys.length, 18);
+		for (const key of legacyKeys) {
+			const legacy = properties[key];
+			const current = properties[key.replace(/^infiniai\./, "genstudio.")];
+			assert.equal(legacy.type, current.type, key);
+			assert.equal(legacy.scope, current.scope, key);
+			assert.ok(legacy.deprecationMessage, key);
+			assert.equal(legacy.default, undefined, key);
+		}
+	});
+});
+
+describe("Stable API guardrails", () => {
 	it("uses only VS Code provider-group authentication", () => {
 		const pkg = readPackageJson();
 		assert.equal(pkg.contributes?.authentication, undefined);
@@ -65,12 +81,12 @@ describe("Stable API guardrails", () => {
 	it("declares the unified endpoint defaults", () => {
 		const pkg = readPackageJson();
 		const properties = pkg.contributes?.configuration?.properties ?? {};
-		assert.equal(properties["infiniai.baseUrl"]?.default, "https://cloud.infini-ai.com/maas/v1");
-		assert.equal(properties["infiniai.anthropic.baseUrl"]?.default, "https://cloud.infini-ai.com/maas");
-		assert.equal(properties["infiniai.modelDiscoveryUrl"]?.default, "");
-		assert.equal(properties["infiniai.modelDiscoveryTimeoutMs"]?.default, 15000);
-		assert.deepEqual(properties["infiniai.toolCallingModels"]?.default, []);
-		assert.deepEqual(properties["infiniai.disableToolCallingModels"]?.default, []);
+		assert.equal(properties["genstudio.baseUrl"]?.default, "https://cloud.infini-ai.com/maas/v1");
+		assert.equal(properties["genstudio.anthropic.baseUrl"]?.default, "https://cloud.infini-ai.com/maas");
+		assert.equal(properties["genstudio.modelDiscoveryUrl"]?.default, "");
+		assert.equal(properties["genstudio.modelDiscoveryTimeoutMs"]?.default, 15000);
+		assert.deepEqual(properties["genstudio.toolCallingModels"]?.default, []);
+		assert.deepEqual(properties["genstudio.disableToolCallingModels"]?.default, []);
 	});
 
 	it("uses VS Code provider configuration instead of the deprecated management command", () => {
@@ -139,7 +155,7 @@ describe("Stable API guardrails", () => {
 	it("keeps replay persistence a user choice that workspace settings cannot override", () => {
 		const settings = readPackageJson().contributes.configuration;
 		const replay = (Array.isArray(settings) ? settings : [settings])
-			.map((section) => section.properties?.["infiniai.thinkingReplayStore"])
+			.map((section) => section.properties?.["genstudio.thinkingReplayStore"])
 			.find(Boolean);
 		assert.equal(replay?.scope, "application");
 		assert.equal(replay?.default, "localEncrypted");

@@ -51,5 +51,6 @@
 	"configuration.enableThinkingRoundTripForModels.description": "Add model IDs to replay reasoning on supported API routes. The extension already enables replay for verified models, including kimi-k3.1-pro and deepseek-v4.1-flash-1214 over Chat Completions. Patterns support '*' and ignore case. Manage local storage with infiniai.thinkingReplayStore.",
 	"configuration.thinkingReplayStore.description": "Choose how to save reasoning history. The extension discards old unencrypted caches on upgrade.",
 	"configuration.thinkingReplayStore.enum.localEncrypted": "Save encrypted history locally to restore it after restarting VS Code. If secure key storage is unavailable, use memory only.",
-	"configuration.thinkingReplayStore.enum.memory": "Keep reasoning in memory only. Switching to this mode removes the local replay cache. Restarting VS Code clears the history."
+	"configuration.thinkingReplayStore.enum.memory": "Keep reasoning in memory only. Switching to this mode removes the local replay cache. Restarting VS Code clears the history.",
+	"configuration.legacy.description": "This setting still works. Use the same setting under genstudio.* for changes. At the same scope, the new setting takes precedence."
 }

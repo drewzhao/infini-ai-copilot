@@ -54,7 +54,7 @@ if (!values.executable && executable && process.platform === "darwin" && !exists
 	executable = ["Code", "Code - Insiders"].map((name) => join(dirname(executable), name)).find(existsSync);
 }
 if (!executable || !existsSync(executable)) throw Error("Supply --executable with the installed Code executable");
-const folder = await mkdtemp(join(tmpdir(), "infiniai-host-"));
+const folder = await mkdtemp(join(tmpdir(), "genstudio-host-"));
 const profile = join(folder, "profile"),
 	user = join(profile, "User"),
 	workspace = join(folder, "workspace");
@@ -155,9 +155,9 @@ try {
 		join(user, "settings.json"),
 		JSON.stringify({
 			"telemetry.telemetryLevel": "off",
-			"infiniai.baseUrl": server.baseUrl + "/v1",
-			"infiniai.anthropic.baseUrl": server.baseUrl,
-			"infiniai.modelDiscoveryUrl": server.baseUrl + "/v1/models",
+			"genstudio.baseUrl": server.baseUrl + "/v1",
+			"genstudio.anthropic.baseUrl": server.baseUrl,
+			"genstudio.modelDiscoveryUrl": server.baseUrl + "/v1/models",
 		})
 	);
 	await writeFile(

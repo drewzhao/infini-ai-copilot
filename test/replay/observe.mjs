@@ -18,7 +18,7 @@ export async function observe(
 	const controller = new AbortController();
 	rl.on("SIGINT", () => controller.abort());
 	const ask = (text) => rl.question(text, { signal: controller.signal });
-	const root = await mkdtemp(join(tmpdir(), "infiniai-observe-"));
+	const root = await mkdtemp(join(tmpdir(), "genstudio-observe-"));
 	const project = join(root, "project"),
 		profile = join(root, "profile"),
 		user = join(profile, "User");
@@ -112,9 +112,9 @@ export async function observe(
 				"extensions.autoUpdate": false,
 				"chat.agentHost.byokModels.enabled": true,
 				"chat.sessionSync.enabled": false,
-				"infiniai.baseUrl": base + "/v1",
-				"infiniai.anthropic.baseUrl": base,
-				"infiniai.modelDiscoveryUrl": base + "/v1/models",
+				"genstudio.baseUrl": base + "/v1",
+				"genstudio.anthropic.baseUrl": base,
+				"genstudio.modelDiscoveryUrl": base + "/v1/models",
 			})
 		);
 		await writeFile(

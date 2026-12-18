@@ -168,7 +168,7 @@ describe("getThinkingRoundTripPatterns", () => {
 		const { DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS } = loadThinkingMode();
 		const pkg = JSON.parse(readFileSync(path.join(process.cwd(), "package.json"), "utf8"));
 		const manifestDefault =
-			pkg.contributes?.configuration?.properties?.["infiniai.enableThinkingRoundTripForModels"]?.default;
+			pkg.contributes?.configuration?.properties?.["genstudio.enableThinkingRoundTripForModels"]?.default;
 
 		assert.deepEqual(manifestDefault, DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS);
 	});

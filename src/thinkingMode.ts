@@ -1,3 +1,5 @@
+import { getGenStudioConfiguration } from "./brandConfiguration";
+
 /**
  * Conservative guard for request paths that cannot safely replay tool history.
  * A verified profile with its own replay preflight can override this fallback.
@@ -41,13 +43,6 @@ export type ThinkingReplayStoreMode = "localEncrypted" | "memory";
 export const DEFAULT_THINKING_REPLAY_STORE_MODE: ThinkingReplayStoreMode = "localEncrypted";
 
 type GenStudioConfiguration = Pick<import("vscode").WorkspaceConfiguration, "get" | "inspect">;
-
-function getGenStudioConfiguration(): GenStudioConfiguration {
-	// Delay the `vscode` require so pure unit tests for pattern matching can run
-	// under Node without the VS Code extension host module.
-	const vscode = require("vscode") as typeof import("vscode");
-	return vscode.workspace.getConfiguration("infiniai");
-}
 
 function uniquePatterns(patterns: readonly string[]): string[] {
 	return [...new Set(patterns)];
@@ -111,7 +106,9 @@ export function isThinkingExplicitlyDisabled(
  * Read the effective disable-thinking pattern list from VS Code settings. User
  * patterns are additions to the built-in safety defaults, not replacements.
  */
-export function getEffectiveDisableThinkingPatterns(cfg: GenStudioConfiguration = getGenStudioConfiguration()): string[] {
+export function getEffectiveDisableThinkingPatterns(
+	cfg: GenStudioConfiguration = getGenStudioConfiguration()
+): string[] {
 	const user = asPatternList(cfg.get<unknown>("disableThinkingForModels", []));
 	return uniquePatterns([...DEFAULT_DISABLE_THINKING_PATTERNS, ...user]);
 }

@@ -1,3 +1,4 @@
+import { getGenStudioConfiguration } from "./brandConfiguration";
 import * as vscode from "vscode";
 import { testedProtocol } from "./verifiedReplay";
 
@@ -195,15 +196,15 @@ function getCatalogPreferredTransport(model: GenStudioModelInfo): ModelTransport
 }
 
 function defaultBaseUrl(transport: ModelTransport): string {
-	const config = vscode.workspace.getConfiguration();
+	const config = getGenStudioConfiguration(vscode.workspace);
 	switch (transport) {
 		case "anthropic":
-			return config.get<string>("infiniai.anthropic.baseUrl", "https://cloud.infini-ai.com/maas");
+			return config.get<string>("anthropic.baseUrl", "https://cloud.infini-ai.com/maas");
 		case "vertex":
-			return config.get<string>("infiniai.baseUrl", "https://cloud.infini-ai.com/maas/v1");
+			return config.get<string>("baseUrl", "https://cloud.infini-ai.com/maas/v1");
 		case "openai":
 		default:
-			return config.get<string>("infiniai.baseUrl", "https://cloud.infini-ai.com/maas/v1");
+			return config.get<string>("baseUrl", "https://cloud.infini-ai.com/maas/v1");
 	}
 }
 

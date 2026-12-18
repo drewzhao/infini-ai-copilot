@@ -1,3 +1,4 @@
+import { getGenStudioConfiguration } from "../brandConfiguration";
 import * as vscode from "vscode";
 
 import {
@@ -164,7 +165,7 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 		this._disposables.push(
 			provider.onDidChangeLanguageModelChatInformation(() => this._onDidChangeTreeData.fire(undefined)),
 			vscode.workspace.onDidChangeConfiguration((event) => {
-				if (event.affectsConfiguration("infiniai")) {
+				if (event.affectsConfiguration("genstudio") || event.affectsConfiguration("infiniai")) {
 					this._onDidChangeTreeData.fire(undefined);
 				}
 			})
@@ -633,7 +634,7 @@ async function configureAgentEligibility(
 		return;
 	}
 
-	const config = vscode.workspace.getConfiguration("infiniai");
+	const config = getGenStudioConfiguration(vscode.workspace);
 	const effectiveEnable = config.get<string[]>(TOOL_CALLING_ENABLE_SETTING, []);
 	const effectiveDisable = config.get<string[]>(TOOL_CALLING_DISABLE_SETTING, []);
 	const enableWildcards = matchingToolCallingPatterns(model.id, effectiveEnable).filter(
@@ -689,7 +690,7 @@ async function resolveProtocolModel(
 	const cancel = new vscode.CancellationTokenSource();
 	try {
 		const models = await provider.getModelDescriptions(false, cancel.token);
-		const rawRoutes = vscode.workspace.getConfiguration("infiniai").get<unknown>("modelRoutes", []);
+		const rawRoutes = getGenStudioConfiguration(vscode.workspace).get<unknown>("modelRoutes", []);
 		if (node?.kind === "model") {
 			const model = models.find((candidate) => candidate.id === node.id && candidate.group === node.group);
 			if (!model) {
@@ -732,7 +733,7 @@ async function switchModelProtocol(
 	model: GenStudioModelDescription,
 	treeDataProvider: GenStudioModelsTreeProvider
 ): Promise<void> {
-	const config = vscode.workspace.getConfiguration("infiniai");
+	const config = getGenStudioConfiguration(vscode.workspace);
 	const rawRoutes = config.get<unknown>("modelRoutes", []);
 	const exact = getExactModelRouteOverride(rawRoutes, model.id);
 	const picks: ProtocolActionPick[] = [

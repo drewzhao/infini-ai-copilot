@@ -1,3 +1,4 @@
+import { getGenStudioConfiguration } from "./brandConfiguration";
 import * as vscode from "vscode";
 import { RetryConfig } from "./types";
 import { OpenAIFunctionToolDef } from "./openai/openaiTypes";
@@ -262,11 +263,11 @@ export async function fetchModels(
 	output: GenStudioLogger,
 	token: vscode.CancellationToken
 ): Promise<NormalizedGenStudioModelsResponse> {
-	const configured = vscode.workspace.getConfiguration("infiniai").get<string>("modelDiscoveryUrl", "").trim();
+	const configured = getGenStudioConfiguration(vscode.workspace).get<string>("modelDiscoveryUrl", "").trim();
 	const modelsUrl = configured || "https://cloud.infini-ai.com/maas/v1/models";
 	const timeoutMs = Math.max(
 		1000,
-		vscode.workspace.getConfiguration("infiniai").get<number>("modelDiscoveryTimeoutMs", 15000)
+		getGenStudioConfiguration(vscode.workspace).get<number>("modelDiscoveryTimeoutMs", 15000)
 	);
 	logInfo(output, `Fetching models from ${endpointForLog(modelsUrl)}`);
 
@@ -471,8 +472,8 @@ export function createDataUrl(dataPart: vscode.LanguageModelDataPart): string {
  * @returns Retry configuration with default values.
  */
 export function createRetryConfig(): RetryConfig {
-	const config = vscode.workspace.getConfiguration();
-	const retryConfig = config.get<RetryConfig>("infiniai.retry", {
+	const config = getGenStudioConfiguration(vscode.workspace);
+	const retryConfig = config.get<RetryConfig>("retry", {
 		enabled: true,
 		max_attempts: RETRY_MAX_ATTEMPTS,
 		interval_ms: RETRY_INTERVAL_MS,

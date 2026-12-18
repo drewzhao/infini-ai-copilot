@@ -55,7 +55,7 @@ const vscode = {
 	workspace: {
 		getConfiguration: (section) => ({
 			get: (k, d) => settings[section ? section + "." + k : k] ?? d,
-			inspect: () => ({}),
+			inspect: (k) => ({ globalValue: settings[section ? section + "." + k : k] }),
 		}),
 	},
 	window: { showWarningMessage: async () => {}, showErrorMessage: async () => {} },
@@ -64,10 +64,10 @@ const vscode = {
 async function openProvider({ baseUrl, workspace, key, apiKey = "local-replay-only" }) {
 	if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw Error("Local replay server required");
 	Object.assign(settings, {
-		"infiniai.modelDiscoveryUrl": baseUrl + "/v1/models",
-		"infiniai.baseUrl": baseUrl + "/v1",
-		"infiniai.anthropic.baseUrl": baseUrl,
-		"infiniai.retry": { enabled: false },
+		"genstudio.modelDiscoveryUrl": baseUrl + "/v1/models",
+		"genstudio.baseUrl": baseUrl + "/v1",
+		"genstudio.anthropic.baseUrl": baseUrl,
+		"genstudio.retry": { enabled: false },
 	});
 	const hook = registerHooks({
 		resolve(specifier, context, next) {
@@ -93,7 +93,7 @@ async function openProvider({ baseUrl, workspace, key, apiKey = "local-replay-on
 		}
 	);
 	await thinkingReplayStore.initialize(storage);
-	const provider = new GenStudioChatModelProvider("infiniai-replay-test", { show() {}, hide() {} }, { appendLine() {} });
+	const provider = new GenStudioChatModelProvider("genstudio-replay-test", { show() {}, hide() {} }, { appendLine() {} });
 	const dispose = () => {
 		provider.dispose();
 		hook.deregister();

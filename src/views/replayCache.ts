@@ -1,3 +1,4 @@
+import { getGenStudioConfiguration } from "../brandConfiguration";
 import * as vscode from "vscode";
 import type { ThinkingReplayStoreMode } from "../thinkingMode";
 import type { ThinkingReplayStore } from "../thinkingReplayStore";
@@ -13,9 +14,10 @@ function size(bytes: number): string {
 }
 
 function configuredMode(): ThinkingReplayStoreMode {
-	return vscode.workspace
-		.getConfiguration("infiniai")
-		.get<ThinkingReplayStoreMode>("thinkingReplayStore", "localEncrypted");
+	return getGenStudioConfiguration(vscode.workspace).get<ThinkingReplayStoreMode>(
+		"thinkingReplayStore",
+		"localEncrypted"
+	);
 }
 
 function modeLabel(active: StorageStatus, configured: ThinkingReplayStoreMode): string {
@@ -43,9 +45,11 @@ async function switchMode(target: ThinkingReplayStoreMode, ready: () => Promise<
 		: vscode.l10n.t("Save reasoning in an encrypted cache?");
 	if (!(await confirm(message, detail, vscode.l10n.t("Change storage mode")))) return;
 
-	await vscode.workspace
-		.getConfiguration("infiniai")
-		.update("thinkingReplayStore", target, vscode.ConfigurationTarget.Global);
+	await getGenStudioConfiguration(vscode.workspace).update(
+		"thinkingReplayStore",
+		target,
+		vscode.ConfigurationTarget.Global
+	);
 	const active = await ready();
 	if (active.cleanupFailed) {
 		void vscode.window.showWarningMessage(

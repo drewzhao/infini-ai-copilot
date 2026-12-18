@@ -11,24 +11,24 @@ import { getThinkingReplayStoreMode } from "./thinkingMode";
 import { thinkingReplayStore } from "./thinkingReplayStore";
 import { openReplayStorage } from "./replayEncryption";
 
-const DISCOVERY_CONFIGURATION_KEYS = ["infiniai.modelDiscoveryUrl", "infiniai.modelDiscoveryTimeoutMs"] as const;
+const DISCOVERY_CONFIGURATION_KEYS = ["genstudio.modelDiscoveryUrl", "genstudio.modelDiscoveryTimeoutMs"] as const;
 
 const MODEL_METADATA_CONFIGURATION_KEYS = [
-	"infiniai.baseUrl",
-	"infiniai.anthropic.baseUrl",
-	"infiniai.modelRoutes",
-	"infiniai.imageInputModels",
-	"infiniai.disableImageInputModels",
-	"infiniai.toolCallingModels",
-	"infiniai.disableToolCallingModels",
-	"infiniai.enableThinkingRoundTripForModels",
-	"infiniai.disableThinkingForModels",
+	"genstudio.baseUrl",
+	"genstudio.anthropic.baseUrl",
+	"genstudio.modelRoutes",
+	"genstudio.imageInputModels",
+	"genstudio.disableImageInputModels",
+	"genstudio.toolCallingModels",
+	"genstudio.disableToolCallingModels",
+	"genstudio.enableThinkingRoundTripForModels",
+	"genstudio.disableThinkingForModels",
 ] as const;
 
 const MODEL_VISIBILITY_CONFIGURATION_KEYS = [
-	"infiniai.hiddenModels",
-	"infiniai.hiddenModelPatterns",
-	"infiniai.visibleModels",
+	"genstudio.hiddenModels",
+	"genstudio.hiddenModelPatterns",
+	"genstudio.visibleModels",
 ] as const;
 
 async function configureThinkingReplayStore(context: vscode.ExtensionContext, output: vscode.LogOutputChannel) {
@@ -77,14 +77,16 @@ export async function activate(context: vscode.ExtensionContext) {
 		registerGenStudioUsageDashboard(context, provider),
 		registerGenStudioLanguageStatus(provider),
 		vscode.workspace.onDidChangeConfiguration((event) => {
-			if (DISCOVERY_CONFIGURATION_KEYS.some((key) => event.affectsConfiguration(key))) {
+			const affected = (key: string) =>
+				event.affectsConfiguration(key) || event.affectsConfiguration(key.replace(/^genstudio\./, "infiniai."));
+			if (DISCOVERY_CONFIGURATION_KEYS.some((key) => affected(key))) {
 				provider.refreshModels();
-			} else if (MODEL_METADATA_CONFIGURATION_KEYS.some((key) => event.affectsConfiguration(key))) {
+			} else if (MODEL_METADATA_CONFIGURATION_KEYS.some((key) => affected(key))) {
 				provider.rebuildCachedModelMetadata();
-			} else if (MODEL_VISIBILITY_CONFIGURATION_KEYS.some((key) => event.affectsConfiguration(key))) {
+			} else if (MODEL_VISIBILITY_CONFIGURATION_KEYS.some((key) => affected(key))) {
 				provider.notifyModelVisibilityChanged();
 			}
-			if (event.affectsConfiguration("infiniai.thinkingReplayStore")) {
+			if (affected("genstudio.thinkingReplayStore")) {
 				replaySetup = replaySetup
 					.then(async () => {
 						if (getThinkingReplayStoreMode() === "memory") {

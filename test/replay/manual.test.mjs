@@ -31,7 +31,7 @@ test("manual observer rejects untagged traffic, validates synthetic resume and d
 		if (q.startsWith("Close")) return "";
 		const get = async (path) => JSON.parse(await readFile(join(profile, "User", path), "utf8"));
 		const [{ apiKey }] = await get("chatLanguageModels.json");
-		const url = (await get("settings.json"))["infiniai.baseUrl"] + "/chat/completions";
+		const url = (await get("settings.json"))["genstudio.baseUrl"] + "/chat/completions";
 		assert.ok(url.startsWith("http://127.0.0.1:"));
 		const post = (messages) =>
 			fetch(url, {

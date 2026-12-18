@@ -14,8 +14,8 @@ function loadUtils(configValues: Record<string, unknown>) {
 	const vscodeMock = {
 		CancellationError: TestCancellationError,
 		workspace: {
-			getConfiguration: () => ({
-				get: (key: string, defaultValue?: unknown) => configValues[key] ?? defaultValue,
+			getConfiguration: (section?: string) => ({
+				get: (key: string, defaultValue?: unknown) => configValues[section ? section + "." + key : key] ?? defaultValue,
 			}),
 		},
 	};
@@ -43,9 +43,9 @@ function token(cancelled = false) {
 }
 
 describe("retry configuration", () => {
-	it("reads infiniai.retry", () => {
+	it("reads genstudio.retry", () => {
 		const utils = loadUtils({
-			"infiniai.retry": {
+			"genstudio.retry": {
 				enabled: false,
 				max_attempts: 7,
 				interval_ms: 12,
@@ -63,7 +63,7 @@ describe("retry configuration", () => {
 
 	it("treats max_attempts as total attempts", async () => {
 		const utils = loadUtils({
-			"infiniai.retry": {
+			"genstudio.retry": {
 				enabled: true,
 				max_attempts: 3,
 				interval_ms: 1,
@@ -88,7 +88,7 @@ describe("retry configuration", () => {
 
 	it("does not retry non-retryable HTTP errors", async () => {
 		const utils = loadUtils({
-			"infiniai.retry": {
+			"genstudio.retry": {
 				enabled: true,
 				max_attempts: 3,
 				interval_ms: 1,
@@ -113,7 +113,7 @@ describe("retry configuration", () => {
 
 	it("retries HTTP 408 by default", async () => {
 		const utils = loadUtils({
-			"infiniai.retry": {
+			"genstudio.retry": {
 				enabled: true,
 				max_attempts: 2,
 				interval_ms: 1,
@@ -138,7 +138,7 @@ describe("retry configuration", () => {
 
 	it("does not retry provider protocol errors", async () => {
 		const utils = loadUtils({
-			"infiniai.retry": {
+			"genstudio.retry": {
 				enabled: true,
 				max_attempts: 3,
 				interval_ms: 1,
@@ -165,14 +165,15 @@ describe("retry configuration", () => {
 describe("gateway trace context", () => {
 	it("formats trace identifiers from response headers in priority order", () => {
 		const utils = loadUtils({});
+		const trace = "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01";
 		const headers = new Headers({
-			"x-maas-request-id": "1790045694336abc",
-			traceresponse: "00-260921203125a888fe1b430031ebb464-e47d406fb43d95aa-01",
+			"x-maas-request-id": "example-request",
+			traceresponse: trace,
 		});
 
 		assert.equal(
 			utils.formatGatewayTraceContext(headers),
-			"traceresponse=00-260921203125a888fe1b430031ebb464-e47d406fb43d95aa-01 x-maas-request-id=1790045694336abc"
+			"traceresponse=" + trace + " x-maas-request-id=example-request"
 		);
 		assert.equal(utils.formatGatewayTraceContext(new Headers()), "");
 	});

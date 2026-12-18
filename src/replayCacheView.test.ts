@@ -49,7 +49,7 @@ async function harness(hasWorkspace = true) {
 		},
 		workspace: {
 			getConfiguration(section: string) {
-				assert.equal(section, "infiniai");
+				assert.ok(section === "genstudio" || section === "infiniai");
 				return {
 					get: () => state.configured,
 					async update(key: string, target: ThinkingReplayStoreMode, scope: number) {
