@@ -4,6 +4,7 @@ import {
 	createReplayScope,
 	getConversationId,
 	isPersistentReplayScope,
+	requestAffinity,
 } from "./replayIdentity";
 
 const sample = {
@@ -62,5 +63,28 @@ describe("Replay identity", () => {
 		assert.equal(createReplayScope(sample), id);
 		configureReplayIdentity("workspace");
 		assert.notEqual(createReplayScope(sample), id);
+	});
+
+	it("isolates wire IDs without exposing the replay index or depending on its storage mode", () => {
+		const input = { ...sample, deploymentId: "cloud", transport: "responses" };
+		configureReplayIdentity("workspace", Buffer.alloc(32, 7));
+		const ids = requestAffinity(input, true);
+		assert.match(ids.sessionId!, /^[a-f0-9]{32}$/);
+		assert.match(ids.promptCacheKey!, /^[a-f0-9]{32}$/);
+		assert.notEqual(ids.sessionId, ids.promptCacheKey);
+		assert.ok(!createReplayScope(input).includes(ids.sessionId!));
+		assert.ok(!createReplayScope(input).includes(ids.promptCacheKey!));
+		assert.equal(requestAffinity(input, false).sessionId, ids.sessionId);
+		assert.equal(requestAffinity(input, false).promptCacheKey, undefined);
+		for (const [field, value] of Object.entries({ ...input, workspace: "workspace" })) {
+			const other = requestAffinity({ ...input, [field]: value + "-other" }, true);
+			assert.notEqual(other.sessionId, ids.sessionId, field);
+			assert.notEqual(other.promptCacheKey, ids.promptCacheKey, field);
+		}
+		configureReplayIdentity("workspace");
+		assert.deepEqual(requestAffinity({ ...input, endpoint: input.endpoint + "/" }, true), ids);
+		assert.equal(requestAffinity({ ...input, transport: "openai" }, true).promptCacheKey, undefined);
+		for (const conversationId of [undefined, null, "", 42, {}, " padded", "x".repeat(513)])
+			assert.deepEqual(requestAffinity({ ...input, conversationId }, true), {});
 	});
 });

@@ -446,6 +446,12 @@ In **GenStudio** > **Usage**, expand a model and protocol to review cache reads,
 requests with complete cache counts. **Cache coverage** shows how many requests qualified. A dash means the
 data was unavailable. These figures do not measure local reasoning recovery.
 
+When VS Code supplies a conversation ID, the extension sends an opaque `session-id` with Chat Completions,
+Messages and Responses requests, including requests to custom gateways. Supported GPT models on GenStudio
+Cloud also receive a separate `prompt_cache_key` over Responses. Both values stay stable across restarts,
+even in memory-only mode. Changing the API key, workspace, model, protocol or endpoint changes them.
+The extension never sends the original conversation ID. Cache reuse depends on the service and the shared prompt prefix.
+
 Use **Export CSV** to save usage records, or **Reset** and confirm to remove them.
 
 ## Command reference

@@ -42,7 +42,9 @@ export async function listen(dispatch, ids = models) {
 			const raw = Buffer.concat(chunks);
 			const body = JSON.parse(raw);
 			if (!ids.includes(body.model) || !body.stream) return res.writeHead(400).end();
-			const sse = await dispatch(req.url, raw, body);
+			const sessionId = req.headers["session-id"];
+			if (sessionId !== undefined && !isAffinityId(sessionId)) return res.writeHead(400).end();
+			const sse = await dispatch(req.url, raw, body, sessionId);
 			res.writeHead(200, { "Content-Type": "text/event-stream" });
 			// Exercise incremental decoding, including multibyte data.
 			const bytes = Buffer.from(sse);
@@ -64,7 +66,7 @@ export async function listen(dispatch, ids = models) {
 	};
 }
 
-export async function forward(path, raw) {
+export async function forward(path, raw, sessionId) {
 	if (!["/v1/chat/completions", "/v1/messages"].includes(path)) throw Error("Unexpected endpoint");
 	const key = process.env.GENSTUDIO_API_KEY;
 	if (!key) throw Error("Missing credential");
@@ -76,10 +78,29 @@ export async function forward(path, raw) {
 		headers: {
 			"Content-Type": "application/json",
 			Authorization: "Bearer " + key,
+			...(sessionId ? { "session-id": sessionId } : {}),
 			...(path === "/v1/messages" ? { "anthropic-version": "2023-06-01", "x-api-key": key } : {}),
 		},
 	});
 	return { status: response.status, sse: response.ok ? await response.text() : "" };
+}
+
+const isAffinityId = (id) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
+
+// The workers restart in separate processes. Compare identifiers in memory only.
+export function affinityVerifier() {
+	let previous;
+	return (session, cache, fresh) => {
+		if (!isAffinityId(session) || (cache !== undefined && (!isAffinityId(cache) || cache === session))) return false;
+		if (previous) {
+			const sessionChanged = session !== previous.session;
+			const cacheChanged = cache !== previous.cache;
+			if (sessionChanged !== fresh || cacheChanged !== (fresh && cache !== undefined)) return false;
+			if (Boolean(previous.cache) !== Boolean(cache)) return false;
+		}
+		previous = { session, cache };
+		return true;
+	};
 }
 
 export async function testServer({ id, live, steps }) {
@@ -89,10 +110,15 @@ export async function testServer({ id, live, steps }) {
 		turn = 0;
 	const protocol = protocolFor(id);
 	const fixture = protocol === "chat" ? chatFixture : messagesFixture;
-	const server = await listen(async (path, raw, body) => {
+	const checkAffinity = affinityVerifier();
+	const server = await listen(async (path, raw, body, sessionId) => {
 		const step = steps[turn++];
 		if (!step || body.model !== id || path !== (protocol === "chat" ? "/v1/chat/completions" : "/v1/messages")) {
 			error = "Unexpected model, protocol, retry or request count";
+			throw Error(error);
+		}
+		if (body.prompt_cache_key !== undefined || !checkAffinity(sessionId, undefined, !!step.reset)) {
+			error = "Unexpected session affinity";
 			throw Error(error);
 		}
 		if (step.reset) ledger.length = 0;
@@ -105,7 +131,7 @@ export async function testServer({ id, live, steps }) {
 		let sse;
 		if (live) {
 			error = "GenStudio unavailable";
-			const response = await forward(path, raw);
+			const response = await forward(path, raw, sessionId);
 			if (response.status !== 200) {
 				error = "GenStudio HTTP " + response.status;
 				throw Error(error);

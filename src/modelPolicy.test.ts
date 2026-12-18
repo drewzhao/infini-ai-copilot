@@ -105,6 +105,7 @@ describe("Model policy", () => {
 			for (const route of Object.values(routeFor)) {
 				const p = resolveModelPolicy(m, m, route, settings);
 				const enabled = matched && route.transport === "responses";
+				assert.equal(p.promptCacheKey, enabled, m.id);
 				assert.equal(p.tools.enabled, enabled, m.id);
 				assert.equal(p.hasReplayProfile, enabled, m.id);
 				assert.equal(Boolean(p.warnOnChatTools), matched, m.id);
@@ -132,6 +133,7 @@ describe("Model policy", () => {
 			]) {
 				assert.equal(other.tools.enabled, false);
 				assert.equal(other.hasReplayProfile, false);
+				assert.equal(other.promptCacheKey, false);
 				assert.ok(!other.warnOnChatTools);
 			}
 		}

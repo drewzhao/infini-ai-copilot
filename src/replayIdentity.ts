@@ -36,6 +36,34 @@ export function getConversationId(options: {
 	return validId(id) ? id : undefined;
 }
 
+/**
+ * Wire identifiers are independent of the local replay index and its storage mode.
+ * The account credential keys two separate HMAC domains. Even memory-only sessions
+ * can resume without persisting a new identifier or opening SecretStorage.
+ */
+export function requestAffinity(input: ReplayIdentity, usePromptCacheKey: boolean) {
+	if (!validId(input.conversationId) || !input.apiKey || !input.endpoint) return {};
+	const context = JSON.stringify([
+		input.workspace ?? workspaceRoot,
+		input.endpoint.replace(/\/+$/, ""),
+		input.deploymentId ?? null,
+		input.modelId,
+		input.transport,
+		input.profileId,
+		input.conversationId,
+	]);
+	const derive = (purpose: string) =>
+		createHmac("sha256", input.apiKey)
+			.update(`genstudio/affinity/v1/${purpose}\0`)
+			.update(context)
+			.digest("hex")
+			.slice(0, 32);
+	return {
+		sessionId: derive("session"),
+		promptCacheKey: usePromptCacheKey && input.transport === "responses" ? derive("prompt-cache") : undefined,
+	};
+}
+
 /** Never persist credentials, provider labels, or raw session identifiers. */
 export function createReplayScope(input: ReplayIdentity): string {
 	const conversation = validId(input.conversationId) ? input.conversationId : undefined;

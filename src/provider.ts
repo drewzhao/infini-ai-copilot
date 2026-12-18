@@ -45,7 +45,7 @@ import { hasThinkingPartApi } from "./proposedApi";
 import { resolveModelPolicy, resolveReplayControls, type ResolvedModelPolicy } from "./modelPolicy";
 import { applyReasoningRequestControls, buildReplayPreservationRequestControls } from "./reasoningRequest";
 import { applyAnthropicThinkingReplay, applyThinkingReplay, decideThinkingReplayRequest } from "./thinkingReplay";
-import { createReplayScope, getConversationId } from "./replayIdentity";
+import { createReplayScope, getConversationId, requestAffinity } from "./replayIdentity";
 import { openAIReplayPrefix } from "./replayFingerprint";
 import { anthropicReplayPrefix } from "./anthropicReplay";
 import { isStoredReplayCarrier, thinkingReplayStore } from "./thinkingReplayStore";
@@ -1171,6 +1171,29 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		);
 	}
 
+	private requestContext(
+		policy: ResolvedModelPolicy,
+		apiKey: string,
+		options: ProvideLanguageModelChatResponseOptions
+	) {
+		const { id: modelId, route, profile } = policy;
+		const endpoint = this.requestUrl(route, modelId);
+		const conversationId = getConversationId(options);
+		const identity = {
+			apiKey,
+			endpoint,
+			deploymentId: route.deploymentId,
+			modelId,
+			transport: route.transport,
+			profileId: profile.id,
+			conversationId,
+		};
+		const { sessionId, promptCacheKey } = requestAffinity(identity, policy.promptCacheKey === true);
+		const headers = this.requestHeaders(route, apiKey);
+		if (sessionId) headers["session-id"] = sessionId;
+		return { endpoint, headers, conversationId, replayScopeKey: createReplayScope(identity), promptCacheKey };
+	}
+
 	private async runResponsesRequest(
 		model: LanguageModelChatInformation,
 		messages: readonly LanguageModelChatRequestMessage[],
@@ -1181,29 +1204,21 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		policy: ResolvedModelPolicy
 	): Promise<void> {
 		const { route, profile } = policy;
-		const endpoint = this.requestUrl(route, model.id);
+		const { endpoint, headers, conversationId, replayScopeKey, promptCacheKey } = this.requestContext(
+			policy,
+			apiKey,
+			options
+		);
 		const visible = new OpenaiApi()
 			.convertMessages(messages, { includeReasoningInRequest: false })
 			.map(canonicalResponsesMessage);
-		const conversationId = getConversationId(options);
-		const scope =
-			conversationId &&
-			createReplayScope({
-				apiKey,
-				endpoint,
-				modelId: model.id,
-				transport: route.transport,
-				deploymentId: route.deploymentId,
-				profileId: profile.id,
-				conversationId,
-			});
 		await thinkingReplayStore.prune();
 		const replay = responsesReplay(
 			thinkingReplayStore,
 			visible,
 			model.id,
 			profile.id,
-			scope,
+			conversationId && replayScopeKey,
 			policy.reasoningSupported !== false
 		);
 		let finish: ReturnType<ReplayDiagnostics["record"]> | undefined;
@@ -1214,11 +1229,12 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				options,
 				maxOutputTokens: policy.providerMaxOutput ?? model.maxOutputTokens,
 				lookup: replay.lookup,
+				promptCacheKey,
 				reasoningSupported: policy.reasoningSupported,
 			});
 			finish = this.replayStatus.record(replay.snapshot());
 			const started = performance.now();
-			const response = await this.postJsonWithRetry(endpoint, this.requestHeaders(route, apiKey), body, token);
+			const response = await this.postJsonWithRetry(endpoint, headers, body, token);
 			if (!response.body) throw new Error("Missing Responses stream.");
 			const result = await processResponsesStream(response.body, progress, token, body, started);
 			if (token.isCancellationRequested) throw new vscode.CancellationError();
@@ -1262,16 +1278,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			replayRequiredByProfile,
 			profileDefaultDisablesThinking,
 		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
-		const conversationId = getConversationId(options);
-		const replayScopeKey = createReplayScope({
-			apiKey,
-			endpoint: this.requestUrl(route, model.id),
-			deploymentId: route.deploymentId,
-			modelId: model.id,
-			transport: route.transport,
-			profileId: reasoningProfile.id,
-			conversationId,
-		});
+		const { endpoint, headers, conversationId, replayScopeKey } = this.requestContext(policy, apiKey, options);
 		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
 		const replayPreflight = applyThinkingReplay({
@@ -1437,12 +1444,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			try {
 				finish = snapshot(requestBody.messages, requestBody);
 				openaiApi.startTiming();
-				response = await this.postJsonWithRetry(
-					this.requestUrl(route, model.id),
-					this.requestHeaders(route, apiKey),
-					requestBody,
-					token
-				);
+				response = await this.postJsonWithRetry(endpoint, headers, requestBody, token);
 			} catch (err) {
 				if (err instanceof HttpError) {
 					logWarn(
@@ -1509,16 +1511,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			replayRequiredByProfile,
 			profileDefaultDisablesThinking,
 		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
-		const conversationId = getConversationId(options);
-		const replayScopeKey = createReplayScope({
-			apiKey,
-			endpoint: this.requestUrl(route, model.id),
-			deploymentId: route.deploymentId,
-			modelId: model.id,
-			transport: route.transport,
-			profileId: reasoningProfile.id,
-			conversationId,
-		});
+		const { endpoint, headers, conversationId, replayScopeKey } = this.requestContext(policy, apiKey, options);
 		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
 		const replayPreflight = applyAnthropicThinkingReplay({
@@ -1650,12 +1643,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			);
 			finish = snapshot(requestBody.messages, requestBody);
 			anthropicApi.startTiming();
-			const response = await this.postJsonWithRetry(
-				this.requestUrl(route, model.id),
-				this.requestHeaders(route, apiKey),
-				requestBody,
-				token
-			);
+			const response = await this.postJsonWithRetry(endpoint, headers, requestBody, token);
 			if (!response.body) {
 				throw new Error("No response body from Anthropic API");
 			}

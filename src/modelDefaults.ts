@@ -7,6 +7,7 @@ interface AgentDefaults {
 	readonly origin: "catalog" | "family";
 	readonly replay?: CatalogPolicy["replay"];
 	readonly warnOnChatTools?: boolean;
+	readonly promptCacheKey?: boolean;
 }
 
 // Version and variant must match as a pair. A new variant, decision model
@@ -18,6 +19,7 @@ const gptResponsesDefaults: AgentDefaults = {
 	origin: "family",
 	replay: { transport: "responses", carrier: "responses_output", scope: "all-assistant-messages" },
 	warnOnChatTools: true,
+	promptCacheKey: true,
 };
 
 // These rules only fill gaps in cloud tool metadata. Do not use them to infer

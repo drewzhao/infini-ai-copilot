@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Keep an opaque session identifier across restarts for Chat Completions, Messages and Responses.
+  Supported GPT models on GenStudio Cloud also use a separate per-conversation Responses prompt cache key.
 - Default supported GPT models on GenStudio Cloud to Responses with Agent tools and encrypted reasoning replay.
   Confirm before switching them to Chat Completions. Existing protocol and tool overrides still apply.
 - Select the default protocol and Agent tools together on GenStudio Cloud. The model picker,

@@ -40,7 +40,7 @@ export async function observe(
 	let stage,
 		active = 0;
 	const server = await listen(
-		async (path, raw, body) => {
+		async (path, raw, body, sessionId) => {
 			const current = stage;
 			const main = Boolean(body.tools?.length);
 			if (!current || current.failure || path !== (protocol === "messages" ? "/v1/messages" : "/v1/chat/completions"))
@@ -64,7 +64,7 @@ export async function observe(
 					checks.push(row);
 					if (row.turnErrors) throw Error("Unexpected replay");
 				} else auxiliary.push(row);
-				const reply = await send(path, raw);
+				const reply = await send(path, raw, sessionId);
 				row.status = reply.status;
 				if (row.status !== 200) throw Error("Non-200 response");
 				if (main) {

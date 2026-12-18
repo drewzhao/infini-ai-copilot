@@ -22,6 +22,7 @@ export interface ResponsesRequestOptions {
 	readonly lookup?: ResponsesLookup;
 	readonly maxOutputTokens?: number;
 	readonly reasoningSupported?: boolean;
+	readonly promptCacheKey?: string;
 }
 
 export function buildResponsesRequest({
@@ -31,6 +32,7 @@ export function buildResponsesRequest({
 	lookup,
 	maxOutputTokens,
 	reasoningSupported = true,
+	promptCacheKey,
 }: ResponsesRequestOptions): Record<string, unknown> {
 	const configuration = resolveGenStudioModelConfiguration(options, { maxOutputTokens });
 	const { tools, tool_choice } = convertToolsToOpenAI(options, "required-string", true);
@@ -40,6 +42,7 @@ export function buildResponsesRequest({
 		stream: true,
 		store: false,
 	};
+	if (promptCacheKey) body.prompt_cache_key = promptCacheKey;
 	if (reasoningSupported) {
 		body.include = ["reasoning.encrypted_content"];
 		const profile = resolveReasoningDialectProfile({ modelId: model, transport: "responses" });

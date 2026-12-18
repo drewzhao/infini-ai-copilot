@@ -88,6 +88,7 @@ export interface ResolvedModelPolicy {
 	readonly protocolSource: "user" | "api" | "catalog" | "inferred";
 	readonly hasReplayProfile: boolean;
 	readonly warnOnChatTools?: boolean;
+	readonly promptCacheKey?: boolean;
 	readonly contextLength: number;
 	readonly contextSource: "api" | "catalog" | "fallback";
 	readonly providerMaxOutput?: number;
@@ -193,6 +194,7 @@ export function resolveModelPolicy(
 		profile,
 		hasReplayProfile,
 		warnOnChatTools: agent?.warnOnChatTools,
+		promptCacheKey: route.transport === "responses" && agent?.promptCacheKey === true,
 		protocolSource:
 			route.source === "user"
 				? "user"

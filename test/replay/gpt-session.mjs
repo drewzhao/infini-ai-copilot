@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { report } from "./reports/index.mjs";
+import { affinityVerifier } from "./mock-server/index.mjs";
 
 const fixtureId = "example-reasoner";
 const digest = (item) => createHash("sha256").update(JSON.stringify(item)).digest("hex");
@@ -201,12 +202,16 @@ export function responsesLedger() {
 	};
 }
 
-async function forward(path, raw) {
+async function forward(path, raw, sessionId) {
 	const response = await fetch("https://cloud.infini-ai.com" + path, {
 		method: raw ? "POST" : "GET",
 		redirect: "error",
 		signal: AbortSignal.timeout(120000),
-		headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.GENSTUDIO_API_KEY },
+		headers: {
+			"Content-Type": "application/json",
+			Authorization: "Bearer " + process.env.GENSTUDIO_API_KEY,
+			...(sessionId ? { "session-id": sessionId } : {}),
+		},
 		body: raw,
 	});
 	if (!response.ok) return { status: response.status };
@@ -236,6 +241,7 @@ export async function runResponses({ live = false, model, defaults = false } = {
 		complete: false,
 	};
 	let error;
+	const checkAffinity = affinityVerifier();
 	const server = createServer(async (req, res) => {
 		try {
 			if (req.headers.authorization !== "Bearer " + apiKey) return res.writeHead(403).end();
@@ -274,12 +280,17 @@ export async function runResponses({ live = false, model, defaults = false } = {
 				!body.include?.includes("reasoning.encrypted_content")
 			)
 				throw Error();
+			error = "Unexpected session affinity";
+			const sessionId = req.headers["session-id"];
+			if (!checkAffinity(sessionId, body.prompt_cache_key, step.name === "new")) throw Error();
 			error = "Ordered history or tool result mismatch";
 			const check = ledger.check(body.input, step);
 			result.checks.push(check);
 			if (check.turnErrors) throw Error();
 			error = "GenStudio unavailable";
-			const response = live ? await forward(req.url, raw) : { status: 200, text: fixture(step, result.checks.length, id) };
+			const response = live
+				? await forward(req.url, raw, sessionId)
+				: { status: 200, text: fixture(step, result.checks.length, id) };
 			if (response.status !== 200) {
 				error = "GenStudio HTTP " + response.status;
 				throw Error();
