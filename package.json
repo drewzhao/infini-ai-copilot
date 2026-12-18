@@ -55,7 +55,8 @@
 		"onCommand:infiniai.openManageModels",
 		"onCommand:infiniai.openLogs",
 		"onCommand:infiniai.manageThinkingReplayCache",
-		"onCommand:infiniai.clearThinkingReplayCache"
+		"onCommand:infiniai.clearThinkingReplayCache",
+		"onCommand:infiniai.manageDeployments"
 	],
 	"contributes": {
 		"languageModelChatProviders": [
@@ -147,6 +148,11 @@
 			{
 				"command": "genstudio.clearThinkingReplayCache",
 				"title": "%command.clearThinkingReplayCache.title%",
+				"category": "GenStudio"
+			},
+			{
+				"command": "genstudio.manageDeployments",
+				"title": "%command.manageDeployments.title%",
 				"category": "GenStudio"
 			}
 		],
@@ -302,12 +308,14 @@
 				"genstudio.baseUrl": {
 					"type": "string",
 					"default": "https://cloud.infini-ai.com/maas/v1",
-					"description": "%configuration.baseUrl.description%"
+					"description": "%configuration.baseUrl.description%",
+					"scope": "application"
 				},
 				"genstudio.anthropic.baseUrl": {
 					"type": "string",
 					"default": "https://cloud.infini-ai.com/maas",
-					"description": "%configuration.anthropic.baseUrl.description%"
+					"description": "%configuration.anthropic.baseUrl.description%",
+					"scope": "application"
 				},
 				"genstudio.retry": {
 					"type": "object",
@@ -353,7 +361,8 @@
 				"genstudio.modelDiscoveryUrl": {
 					"type": "string",
 					"default": "",
-					"description": "%configuration.modelDiscoveryUrl.description%"
+					"description": "%configuration.modelDiscoveryUrl.description%",
+					"scope": "application"
 				},
 				"genstudio.modelDiscoveryTimeoutMs": {
 					"type": "number",
@@ -414,7 +423,8 @@
 								"enum": [
 									"openai",
 									"anthropic",
-									"vertex"
+									"vertex",
+									"responses"
 								]
 							},
 							"baseUrl": {
@@ -426,7 +436,8 @@
 							"transport"
 						]
 					},
-					"description": "%configuration.modelRoutes.description%"
+					"description": "%configuration.modelRoutes.description%",
+					"scope": "application"
 				},
 				"genstudio.imageInputModels": {
 					"type": "array",
@@ -516,11 +527,13 @@
 				},
 				"infiniai.baseUrl": {
 					"type": "string",
-					"deprecationMessage": "%configuration.legacy.description%"
+					"deprecationMessage": "%configuration.legacy.description%",
+					"scope": "application"
 				},
 				"infiniai.anthropic.baseUrl": {
 					"type": "string",
-					"deprecationMessage": "%configuration.legacy.description%"
+					"deprecationMessage": "%configuration.legacy.description%",
+					"scope": "application"
 				},
 				"infiniai.retry": {
 					"type": "object",
@@ -559,7 +572,8 @@
 				},
 				"infiniai.modelDiscoveryUrl": {
 					"type": "string",
-					"deprecationMessage": "%configuration.legacy.description%"
+					"deprecationMessage": "%configuration.legacy.description%",
+					"scope": "application"
 				},
 				"infiniai.modelDiscoveryTimeoutMs": {
 					"type": "number",
@@ -606,7 +620,8 @@
 								"enum": [
 									"openai",
 									"anthropic",
-									"vertex"
+									"vertex",
+									"responses"
 								]
 							},
 							"baseUrl": {
@@ -618,7 +633,8 @@
 							"transport"
 						]
 					},
-					"deprecationMessage": "%configuration.legacy.description%"
+					"deprecationMessage": "%configuration.legacy.description%",
+					"scope": "application"
 				},
 				"infiniai.imageInputModels": {
 					"type": "array",
@@ -670,6 +686,12 @@
 						"memory"
 					],
 					"deprecationMessage": "%configuration.legacy.description%"
+				},
+				"genstudio.gatewayUrl": {
+					"type": "string",
+					"scope": "application",
+					"default": "",
+					"description": "%configuration.gatewayUrl.description%"
 				}
 			}
 		}

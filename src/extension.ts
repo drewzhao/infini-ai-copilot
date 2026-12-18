@@ -1,3 +1,5 @@
+import { Deployments } from "./deployments";
+import { registerDeployments } from "./views/deployments";
 import * as vscode from "vscode";
 import { GenStudioChatModelProvider } from "./provider";
 import { initStatusBar } from "./statusBar";
@@ -11,11 +13,15 @@ import { getThinkingReplayStoreMode } from "./thinkingMode";
 import { thinkingReplayStore } from "./thinkingReplayStore";
 import { openReplayStorage } from "./replayEncryption";
 
-const DISCOVERY_CONFIGURATION_KEYS = ["genstudio.modelDiscoveryUrl", "genstudio.modelDiscoveryTimeoutMs"] as const;
-
-const MODEL_METADATA_CONFIGURATION_KEYS = [
+const DISCOVERY_CONFIGURATION_KEYS = [
+	"genstudio.gatewayUrl",
 	"genstudio.baseUrl",
 	"genstudio.anthropic.baseUrl",
+	"genstudio.modelDiscoveryUrl",
+	"genstudio.modelDiscoveryTimeoutMs",
+] as const;
+
+const MODEL_METADATA_CONFIGURATION_KEYS = [
 	"genstudio.modelRoutes",
 	"genstudio.imageInputModels",
 	"genstudio.disableImageInputModels",
@@ -62,10 +68,12 @@ export async function activate(context: vscode.ExtensionContext) {
 	let replayStorage = await configureThinkingReplayStore(context, output);
 	let replaySetup = Promise.resolve();
 
-	const provider = new GenStudioChatModelProvider(ua, tokenCountStatusBarItem, output);
+	const deployments = new Deployments(context.secrets);
+	const provider = new GenStudioChatModelProvider(ua, tokenCountStatusBarItem, output, deployments);
 	// Register the GenStudio provider under the vendor id used in package.json
 	context.subscriptions.push(
 		provider,
+		registerDeployments(context.secrets, deployments, () => provider.invalidateDeployments()),
 		vscode.lm.registerLanguageModelChatProvider("infiniai", provider),
 		registerGenStudioChatParticipant(provider, output, () => replayStorage.mode),
 		registerGenStudioModelsTreeView(provider, output),

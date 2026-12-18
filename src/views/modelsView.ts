@@ -62,6 +62,7 @@ interface AccountNode {
 	readonly kind: "account";
 	readonly name: string;
 	readonly modelCount: number;
+	readonly managed?: boolean;
 	readonly lastError?: string;
 	readonly retryAt?: number;
 }
@@ -98,6 +99,8 @@ function formatTransport(transport: string): string {
 			return vscode.l10n.t("Anthropic Messages");
 		case "openai":
 			return vscode.l10n.t("OpenAI Chat Completions");
+		case "responses":
+			return vscode.l10n.t("OpenAI Responses");
 		case "vertex":
 			return vscode.l10n.t("Vertex GenerateContent");
 		default:
@@ -129,8 +132,8 @@ function formatToolCallingSource(source: ToolCallingCapabilitySource): string {
 }
 
 function isProtocolSwitchCandidate(model: GenStudioModelDescription, rawRoutes: unknown): boolean {
-	const exact = getExactModelRouteOverride(rawRoutes, model.id);
-	return model.defaultTransport === "anthropic" || exact?.transport === "openai" || exact?.transport === "anthropic";
+	const exact = getExactModelRouteOverride(model.deploymentId ? model.deploymentRoutes : rawRoutes, model.id);
+	return model.defaultTransport !== "vertex" || !!exact;
 }
 
 function effectiveRouteAfterChange(
@@ -241,7 +244,9 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 								? `\n${vscode.l10n.t("Automatic retry available after {0}.", new Date(node.retryAt).toLocaleTimeString())}`
 								: ""
 						}`
-					: vscode.l10n.t("API key and lifecycle are managed by this VS Code provider group.");
+					: node.managed
+						? vscode.l10n.t("Use Manage Deployments and Accounts to change this key.")
+						: vscode.l10n.t("API key and lifecycle are managed by this VS Code provider group.");
 				return item;
 			}
 			case "account-action": {
@@ -336,6 +341,7 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 			kind: "account",
 			name: group.name,
 			modelCount: group.modelCount,
+			managed: group.managed,
 			lastError: group.lastError,
 			retryAt: group.retryAt,
 		}));
@@ -346,6 +352,12 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 			});
 		}
 		children.push(
+			{
+				kind: "account-action",
+				label: vscode.l10n.t("Manage deployments and accounts…"),
+				tooltip: vscode.l10n.t("Add a gateway or another account with its own API Key."),
+				command: { command: "genstudio.manageDeployments", title: vscode.l10n.t("Manage deployments and accounts…") },
+			},
 			{
 				kind: "account-action",
 				label: vscode.l10n.t("Add Provider Group…"),
@@ -377,7 +389,7 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 				command: {
 					command: "vscode.open",
 					title: vscode.l10n.t("Open Dashboard"),
-					arguments: [vscode.Uri.parse("https://cloud.infini-ai.com")],
+					arguments: [vscode.Uri.parse(this.provider.dashboardUrl)],
 				},
 			}
 		);
@@ -472,7 +484,7 @@ export function registerGenStudioModelsTreeView(
 			if (!model) {
 				return;
 			}
-			await switchModelProtocol(model, treeDataProvider);
+			await switchModelProtocol(model, treeDataProvider, provider);
 		}),
 		vscode.commands.registerCommand("genstudio.configureAgentEligibility", async (node?: InfiniNode) => {
 			const model = await resolveAgentEligibilityModel(node, provider);
@@ -699,7 +711,7 @@ async function resolveProtocolModel(
 			}
 			if (!isProtocolSwitchCandidate(model, rawRoutes)) {
 				void vscode.window.showInformationMessage(
-					vscode.l10n.t("{0} does not look like a Claude-compatible GenStudio model.", model.id)
+					vscode.l10n.t("{0} follows the protocol of its deployment.", model.id)
 				);
 				return undefined;
 			}
@@ -715,7 +727,7 @@ async function resolveProtocolModel(
 				model,
 			}));
 		if (picks.length === 0) {
-			void vscode.window.showInformationMessage(vscode.l10n.t("No Claude-compatible GenStudio models are available."));
+			void vscode.window.showInformationMessage(vscode.l10n.t("No models with configurable protocols are available."));
 			return undefined;
 		}
 		const pick = await vscode.window.showQuickPick(picks, {
@@ -731,10 +743,11 @@ async function resolveProtocolModel(
 
 async function switchModelProtocol(
 	model: GenStudioModelDescription,
-	treeDataProvider: GenStudioModelsTreeProvider
+	treeDataProvider: GenStudioModelsTreeProvider,
+	provider: GenStudioChatModelProvider
 ): Promise<void> {
 	const config = getGenStudioConfiguration(vscode.workspace);
-	const rawRoutes = config.get<unknown>("modelRoutes", []);
+	const rawRoutes = model.deploymentId ? (model.deploymentRoutes ?? []) : config.get<unknown>("modelRoutes", []);
 	const exact = getExactModelRouteOverride(rawRoutes, model.id);
 	const picks: ProtocolActionPick[] = [
 		{
@@ -747,7 +760,17 @@ async function switchModelProtocol(
 			description: exact?.transport === "anthropic" ? vscode.l10n.t("Exact override") : undefined,
 			transport: "anthropic",
 		},
+		{
+			label: (model.transport === "responses" ? "$(check) " : "") + formatTransport("responses"),
+			description: exact?.transport === "responses" ? vscode.l10n.t("Exact override") : undefined,
+			transport: "responses",
+		},
 	];
+	if (model.supportedTransports?.length) {
+		for (const pick of picks)
+			if (pick.transport && !model.supportedTransports.includes(pick.transport) && !pick.description)
+				pick.description = vscode.l10n.t("Not declared by this deployment");
+	}
 	if (exact) {
 		picks.push(
 			{ label: vscode.l10n.t("Reset"), kind: vscode.QuickPickItemKind.Separator },
@@ -770,7 +793,9 @@ async function switchModelProtocol(
 	const nextRoutes = pick.reset
 		? resetExactModelRouteOverride(rawRoutes, model.id)
 		: setExactModelRouteOverride(rawRoutes, model.id, pick.transport ?? "anthropic");
-	await config.update("modelRoutes", nextRoutes, vscode.ConfigurationTarget.Global);
+	if (model.deploymentId)
+		await provider.switchDeploymentProtocol(model.deploymentId, model.id, pick.reset ? undefined : pick.transport);
+	else await config.update("modelRoutes", nextRoutes, vscode.ConfigurationTarget.Global);
 	treeDataProvider.refresh();
 
 	const effective = effectiveRouteAfterChange(model, nextRoutes);
