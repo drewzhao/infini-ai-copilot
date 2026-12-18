@@ -632,7 +632,9 @@ describe("model configuration request mapping", () => {
 		for (const options of [{}, { reasoningEffort: "minimal" }, { reasoningEffort: "max" }] as const) {
 			const alternate = {};
 			applyVertexModelConfiguration(alternate, options, "gemini-4-argon");
-			assert.deepEqual(alternate, { generationConfig: { thinkingConfig: { includeThoughts: true } } });
+			assert.deepEqual(alternate, {
+				generationConfig: { thinkingConfig: { includeThoughts: true, thinkingLevel: "MEDIUM" } },
+			});
 		}
 		const unknown = {};
 		applyVertexModelConfiguration(unknown, { reasoningEffort: "high" }, "custom-alias");

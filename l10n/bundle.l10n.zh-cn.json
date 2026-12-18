@@ -269,6 +269,7 @@
  "Remove {0} and its saved API Key from this device?": "要从本机移除 {0} 及其已保存的 API Key 吗？",
  "Replace API Key": "更换 API Key",
  "Gemini uses thinkingLevel. Automatic lets the service choose.": "Gemini 使用 thinkingLevel 设置推理强度。选择自动时，由服务端决定推理强度。",
+ "Automatic sends thinkingLevel={0} for this Gemini model.": "此 Gemini 模型选择自动时，扩展会发送 thinkingLevel={0}。",
  "Responses uses reasoning.effort. Automatic lets the service choose.": "Responses 使用 reasoning.effort 设置推理强度。选择自动时，由服务端决定推理强度。",
  "Deployment {0}": "部署 {0}",
  "This model or provider configuration has changed. Refresh Models and select the model again.": "模型或提供方配置已更改。请刷新模型列表，重新选择要测试的模型。",

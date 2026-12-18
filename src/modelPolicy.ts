@@ -1,6 +1,7 @@
 import type { GenStudioModelInfo, ModelRoute, ModelTransport } from "./types";
 import { resolveReasoningDialectProfile } from "./reasoningDialect";
 import { computeLanguageModelTokenBudget } from "./tokenBudget";
+import { isNativeGeminiModel, vertexMaxOutputTokens, vertexOutputBudget } from "./vertex/vertexOptions";
 import { isGenStudioCloudRoute } from "./verifiedReplay";
 import { cloudAgentDefaults } from "./modelDefaults";
 import { shouldDisableThinking, shouldEnableThinkingRoundTrip } from "./thinkingMode";
@@ -23,6 +24,7 @@ export interface PolicySettings {
 	disabled: readonly string[];
 	enabledReplay: readonly string[];
 	explicitDisable: boolean;
+	longDecodeMaxTokens?: number;
 }
 
 function outputLimit(model: GenStudioModelInfo) {
@@ -135,8 +137,16 @@ export function resolveModelPolicy(
 	// produced the catalog. Never transfer public model facts to a private host.
 	const cloud = cloudDeployment && isGenStudioCloudRoute(route);
 	const metadata = cloud ? model : raw;
-	const contextLength = metadata.context_length ?? (cloud ? inferContextLength(model.id) : undefined) ?? 128000;
-	const providerMaxOutput = outputLimit(metadata);
+	const nativeGemini = route.transport === "vertex" && isNativeGeminiModel(model.id);
+	const contextLength =
+		(nativeGemini ? raw.context_length : undefined) ??
+		metadata.context_length ??
+		(cloud ? inferContextLength(model.id) : undefined) ??
+		128000;
+	const liveOutput = outputLimit(raw);
+	const reportedMaxOutput = nativeGemini ? (liveOutput ?? outputLimit(metadata)) : outputLimit(metadata);
+	const providerMaxOutput = nativeGemini ? vertexMaxOutputTokens(model.id, reportedMaxOutput) : reportedMaxOutput;
+	const longDecodeMaxTokens = raw.max_output_length && raw.context_length ? settings.longDecodeMaxTokens : undefined;
 	const protocol = raw.protocolCapabilities?.[route.transport];
 	const supportedTransports = raw.supportedTransports;
 	// The service advertises a partial set. Omitting a protocol must not
@@ -219,8 +229,15 @@ export function resolveModelPolicy(
 		contextLength,
 		providerMaxOutput,
 		contextSource: raw.context_length ? "api" : metadata.context_length ? "catalog" : "fallback",
-		outputSource: outputLimit(raw) ? "api" : providerMaxOutput ? "catalog" : "fallback",
-		budget: computeLanguageModelTokenBudget(contextLength, providerMaxOutput),
+		outputSource:
+			liveOutput && (!nativeGemini || liveOutput === providerMaxOutput)
+				? "api"
+				: providerMaxOutput
+					? "catalog"
+					: "fallback",
+		budget: nativeGemini
+			? vertexOutputBudget(model.id, contextLength, reportedMaxOutput, longDecodeMaxTokens)
+			: computeLanguageModelTokenBudget(contextLength, providerMaxOutput),
 	};
 }
 

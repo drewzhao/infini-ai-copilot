@@ -1,5 +1,5 @@
 import type { ModelTransport } from "./types";
-import { vertexEffortLevels } from "./vertex/vertexOptions";
+import { vertexAutomaticEffort, vertexEffortLevels } from "./vertex/vertexOptions";
 
 export type DefaultThinkingState = "on" | "off" | "auto" | "forced" | "unknown";
 
@@ -698,6 +698,7 @@ export function resolveReasoningDialectProfile(input: ResolveReasoningDialectPro
 			replayRisk: "vertex-thought-signature",
 			reasoningEffortControl: levels.length ? "vertex-thinking-level" : "none",
 			reasoningEffortLevels: levels,
+			defaultReasoningEffort: vertexAutomaticEffort(input.modelId),
 		});
 	}
 	return openAIProfile(modelId);

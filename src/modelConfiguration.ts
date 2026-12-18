@@ -7,7 +7,12 @@ import {
 	type ReasoningEffortLevel,
 } from "./reasoningDialect";
 import { applyReasoningRequestControls } from "./reasoningRequest";
-import { vertexEffortLevels, vertexThinkingConfig } from "./vertex/vertexOptions";
+import {
+	vertexAutomaticEffort,
+	vertexEffortLevels,
+	vertexMaxOutputTokens,
+	vertexThinkingConfig,
+} from "./vertex/vertexOptions";
 import type { VertexRequestBody } from "./vertex/vertexTypes";
 import type { GenStudioModelInfo, ModelTransport } from "./types";
 
@@ -125,7 +130,7 @@ function getReasoningEffortDescription(
 	profile: ReasoningDialectProfile,
 	translate: ModelConfigurationTranslate
 ): string {
-	if (profile.transport === "vertex") return translate("Gemini uses thinkingLevel. Automatic lets the service choose.");
+	if (profile.transport === "vertex") return getAutomaticReasoningEffortDescription(profile, translate);
 	if (profile.transport === "responses")
 		return translate("Responses uses reasoning.effort. Automatic lets the service choose.");
 	const parameterName = getReasoningEffortParameterName(profile.reasoningEffortControl);
@@ -150,7 +155,14 @@ function getAutomaticReasoningEffortDescription(
 	profile: ReasoningDialectProfile,
 	translate: ModelConfigurationTranslate
 ): string {
-	if (profile.transport === "vertex") return translate("Gemini uses thinkingLevel. Automatic lets the service choose.");
+	if (profile.transport === "vertex") {
+		return profile.defaultReasoningEffort
+			? translate(
+					"Automatic sends thinkingLevel={0} for this Gemini model.",
+					profile.defaultReasoningEffort.toUpperCase()
+				)
+			: translate("Gemini uses thinkingLevel. Automatic lets the service choose.");
+	}
 	if (profile.transport === "responses")
 		return translate("Responses uses reasoning.effort. Automatic lets the service choose.");
 	const parameterName = getReasoningEffortParameterName(profile.reasoningEffortControl);
@@ -258,7 +270,9 @@ export function buildGenStudioModelConfigurationSchema(
 	translate: ModelConfigurationTranslate = defaultTranslate
 ): GenStudioModelConfigurationSchema {
 	const profile = resolveReasoningDialectProfile({ modelId: model.id, transport });
-	const outputChoices = getMaxOutputTokenChoices(maxOutputTokens);
+	const maximum =
+		transport === "vertex" ? (vertexMaxOutputTokens(model.id, maxOutputTokens) ?? maxOutputTokens) : maxOutputTokens;
+	const outputChoices = getMaxOutputTokenChoices(maximum);
 	const outputLabels = outputChoices.map((value) =>
 		value === 0 ? translate("Model default") : formatTokenLabel(value)
 	);
@@ -271,7 +285,7 @@ export function buildGenStudioModelConfigurationSchema(
 			enumItemLabels: outputLabels,
 			default: 0,
 			minimum: 0,
-			maximum: Math.max(1, Math.floor(maxOutputTokens)),
+			maximum: Math.max(1, Math.floor(maximum)),
 		},
 	};
 	if (profile.reasoningEffortControl !== "none") {
@@ -407,11 +421,17 @@ export function applyVertexModelConfiguration(
 	configuration: GenStudioModelConfiguration,
 	modelId?: string
 ): void {
-	const thinkingConfig = modelId ? vertexThinkingConfig(configuration, vertexEffortLevels(modelId)) : undefined;
+	const thinkingConfig = modelId
+		? vertexThinkingConfig(configuration, vertexEffortLevels(modelId), vertexAutomaticEffort(modelId))
+		: undefined;
+	// An explicit picker value limits the request to one stream. Otherwise
+	// retain the policy budget, which may include opted-in continuation hops.
+	const selected = configuration.maxOutputTokens;
+	const maxOutputTokens = modelId && selected !== undefined ? vertexMaxOutputTokens(modelId, selected) : selected;
 	if (configuration.maxOutputTokens === undefined && !thinkingConfig) return;
 	body.generationConfig = {
 		...body.generationConfig,
-		...(configuration.maxOutputTokens !== undefined && { maxOutputTokens: configuration.maxOutputTokens }),
+		...(maxOutputTokens !== undefined && { maxOutputTokens }),
 		...(thinkingConfig && { thinkingConfig }),
 	};
 }

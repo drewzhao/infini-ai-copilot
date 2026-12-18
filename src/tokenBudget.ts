@@ -12,7 +12,8 @@ function finitePositiveInteger(value: number | undefined): number | undefined {
 
 export function computePracticalOutputReserve(
 	contextLength: number | undefined,
-	providerMaxOutputTokens: number | undefined
+	providerMaxOutputTokens: number | undefined,
+	practicalLimit = PRACTICAL_MAX_OUTPUT_TOKENS
 ): number {
 	const context = finitePositiveInteger(contextLength);
 	if (!context || context <= 1) {
@@ -22,7 +23,7 @@ export function computePracticalOutputReserve(
 	// Keep room for a prompt on smaller models too.
 	return Math.min(
 		finitePositiveInteger(providerMaxOutputTokens) ?? FALLBACK_OUTPUT_TOKENS,
-		PRACTICAL_MAX_OUTPUT_TOKENS,
+		finitePositiveInteger(practicalLimit) ?? PRACTICAL_MAX_OUTPUT_TOKENS,
 		Math.max(1, Math.floor(context * PRACTICAL_OUTPUT_RESERVE_CONTEXT_RATIO))
 	);
 }

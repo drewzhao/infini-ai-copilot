@@ -89,7 +89,7 @@ import { nativeReplay } from "./nativeReplay";
 import { isGenStudioCloudRoute } from "./verifiedReplay";
 import { retryWithoutEmptyTextSignatures } from "./vertex/retry";
 import { vertexCodec, vertexContents } from "./vertex/codec";
-import { isNativeGeminiModel } from "./vertex/vertexOptions";
+import { isNativeGeminiModel, vertexAutomaticEffort } from "./vertex/vertexOptions";
 import {
 	type ToolCallingCapabilityConfig,
 	type ToolCallingCapabilitySource,
@@ -778,7 +778,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					method: "POST",
 					redirect: "error",
 					headers: this.requestHeaders(route, group.apiKey),
-					body: JSON.stringify(this.createTestRequestBody(info.id, route.transport)),
+					body: JSON.stringify(
+						this.createTestRequestBody(info.id, route.transport, entry.policies?.get(info.id)?.reasoningSupported)
+					),
 				},
 				token,
 				30_000,
@@ -1114,9 +1116,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const translateModelConfiguration = (message: string, ...args: readonly (string | number | boolean)[]): string =>
 			vscode.l10n.t(message, ...args);
 
-		// The advertised/default output is capped (PRACTICAL_MAX_OUTPUT_TOKENS), but the
-		// per-model configuration schema keeps the provider's real ceiling so users can
-		// explicitly opt into longer completions.
+		// The picker offers single-request limits. The default budget can reserve
+		// more space for Gemini 4 when the user opts into multi-request generation.
 		const modelConfigSchema = buildGenStudioModelConfigurationSchema(
 			model,
 			providerMaxOutput ?? maxOutput,
@@ -1713,10 +1714,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			const requireSignature = enabled && isNativeGeminiModel(model.id);
 			const native = vertexContents(visible, replay.lookup, requireSignature);
 			const body = api.prepareRequestBody(
-				{ ...native, generationConfig: { maxOutputTokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS } },
+				{ ...native, generationConfig: { maxOutputTokens: policy.budget.maxOutputTokens } },
 				genStudioModel,
 				options,
-				resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
+				policy.providerMaxOutput ?? resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
 				policy.reasoningSupported === false ? "" : model.id
 			);
 			const snapshot = replay.snapshot();
@@ -1846,7 +1847,11 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		);
 	}
 
-	private createTestRequestBody(modelId: string, transport: ModelRoute["transport"]): unknown {
+	private createTestRequestBody(
+		modelId: string,
+		transport: ModelRoute["transport"],
+		reasoningSupported = true
+	): unknown {
 		const prompt = "Reply with OK.";
 		if (transport === "responses")
 			return { model: modelId, input: prompt, store: false, stream: true, max_output_tokens: 128 };
@@ -1859,10 +1864,11 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			};
 		}
 		if (transport === "vertex") {
+			const thinkingLevel = reasoningSupported ? vertexAutomaticEffort(modelId)?.toUpperCase() : undefined;
 			return {
 				contents: [{ role: "user", parts: [{ text: prompt }] }],
 				// Gemini counts thinking against this limit even for a short reply.
-				generationConfig: { maxOutputTokens: 512 },
+				generationConfig: { maxOutputTokens: 512, ...(thinkingLevel && { thinkingConfig: { thinkingLevel } }) },
 			};
 		}
 		return {

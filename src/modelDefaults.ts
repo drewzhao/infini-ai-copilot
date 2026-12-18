@@ -1,6 +1,6 @@
 import { catalogPolicy, type CatalogPolicy } from "./generated/catalogPolicy.generated";
 import type { ModelTransport } from "./types";
-import { isNativeGeminiModel } from "./vertex/vertexOptions";
+import { isNativeGeminiModel, isVerifiedGeminiModel } from "./vertex/vertexOptions";
 
 interface AgentDefaults {
 	readonly preferred?: ModelTransport;
@@ -51,7 +51,9 @@ export function cloudAgentDefaults(id: string): AgentDefaults | undefined {
 	// Avoid inferring vision from a generic multimodal label when image
 	// recognition is unreliable. Explicit endpoint capabilities still win.
 	if (id === "gemini-4-argon") return { ...geminiDefaults, imageInput: [] };
-	if (isNativeGeminiModel(id)) return geminiDefaults;
+	if (isVerifiedGeminiModel(id)) return geminiDefaults;
+	// A known Gemini API schema does not establish Agent or image support.
+	if (isNativeGeminiModel(id)) return { preferred: "vertex", tools: [], imageInput: [], origin: "family" };
 	const family = families.find(([pattern]) => pattern.test(id));
 	if (family) return { preferred: family[1], tools: [family[1]], origin: "family" };
 	return undefined;
