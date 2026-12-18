@@ -473,14 +473,7 @@
 				},
 				"genstudio.disableThinkingForModels": {
 					"type": "array",
-					"default": [
-						"mimo-v2-pro",
-						"mimo-v2.5-pro",
-						"mimo-v2.5",
-						"mimo-v2-omni",
-						"mimo-v2-flash",
-						"deepseek-v4*"
-					],
+					"default": [],
 					"items": {
 						"type": "string"
 					},
@@ -488,24 +481,7 @@
 				},
 				"genstudio.enableThinkingRoundTripForModels": {
 					"type": "array",
-					"default": [
-						"mimo-v2*",
-						"deepseek-v4-pro",
-						"deepseek-v4-flash",
-						"deepseek-v4.1-flash-1214",
-						"deepseek-r1",
-						"deepseek-v3.2-thinking",
-						"glm-5*",
-						"glm-4.7*",
-						"kimi-k2-thinking",
-						"kimi-k2.5",
-						"kimi-k2.6",
-						"kimi-k2.7-code",
-						"kimi-k2.7-code-highspeed",
-						"kimi-k3",
-						"kimi-k3.1-pro",
-						"minimax*"
-					],
+					"default": [],
 					"items": {
 						"type": "string"
 					},
@@ -715,7 +691,7 @@
 		"format": "prettier --write .",
 		"watch": "tsc -watch -p ./",
 		"test": "npm run compile && mocha \"out/**/*.test.js\"",
-		"test:replay": "npm run compile && mocha \"out/responses*.test.js\" \"out/deployments*.test.js\" \"out/replay*.test.js\" \"out/thinkingReplay*.test.js\" \"out/anthropicReplay*.test.js\" \"out/openaiApi.test.js\" \"out/anthropicApi.test.js\" \"out/modelPolicy.test.js\" \"out/providerHeaders.test.js\" \"out/participant.test.js\" \"out/usage*.test.js\" && node --test test/replay/*.test.mjs test/replay/cache/*.test.mjs",
+		"test:replay": "npm run compile && mocha \"out/responses*.test.js\" \"out/deployments*.test.js\" \"out/replay*.test.js\" \"out/thinkingReplay*.test.js\" \"out/anthropicReplay*.test.js\" \"out/openaiApi.test.js\" \"out/anthropicApi.test.js\" \"out/brandConfiguration.test.js\" \"out/thinkingMode.test.js\" \"out/modelPolicy.test.js\" \"out/providerHeaders.test.js\" \"out/participant.test.js\" \"out/usage*.test.js\" && node --test test/replay/*.test.mjs test/replay/cache/*.test.mjs",
 		"test:replay:integration": "npm run compile && node --test test/replay/*.test.mjs",
 		"test:replay:stable": "npm run compile && node test/replay/stable.mjs",
 		"test:replay:genstudio": "npm run compile && node test/replay/genstudio.mjs",

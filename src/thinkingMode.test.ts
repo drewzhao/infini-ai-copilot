@@ -164,13 +164,11 @@ describe("getThinkingRoundTripPatterns", () => {
 		assert.equal(shouldEnableThinkingRoundTrip("kimi-k2-instruct", patterns), false);
 	});
 
-	it("matches the manifest setting default", () => {
-		const { DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS } = loadThinkingMode();
+	it("exposes only user overrides in the two thinking settings", () => {
 		const pkg = JSON.parse(readFileSync(path.join(process.cwd(), "package.json"), "utf8"));
-		const manifestDefault =
-			pkg.contributes?.configuration?.properties?.["genstudio.enableThinkingRoundTripForModels"]?.default;
-
-		assert.deepEqual(manifestDefault, DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS);
+		const fields = pkg.contributes.configuration.properties;
+		assert.deepEqual(fields["genstudio.disableThinkingForModels"].default, []);
+		assert.deepEqual(fields["genstudio.enableThinkingRoundTripForModels"].default, []);
 	});
 
 	it("unions user round-trip patterns with the built-in defaults", () => {

@@ -172,10 +172,11 @@ to that gateway. To keep several gateways active, [add a deployment](#add-a-depl
   live/catalog value remains authoritative unless this user setting overrides it. The Claude family default controls
   picker eligibility; it does not certify that every upstream GenStudio Claude route is currently reachable.
 - `genstudio.disableToolCallingModels`: Force-disable tool calling and Agent eligibility. This list wins over `genstudio.toolCallingModels`. Models with no live, catalog, or user confirmation default to no tool calling instead of being advertised optimistically.
-- `genstudio.disableThinkingForModels` disables thinking for the models you list if they support this control.
-  An explicit pattern takes priority over the built-in replay settings. See [Thinking mode](#thinking-mode).
-- `genstudio.enableThinkingRoundTripForModels` enables reasoning replay for models with a supported protocol and
-  replay profile. Both settings accept case-insensitive `*` patterns. The default replay list includes
+- `genstudio.disableThinkingForModels` turns off thinking where the model and protocol allow it.
+  Your entries take priority over both built-in and custom replay rules. See [Thinking mode](#thinking-mode).
+- `genstudio.enableThinkingRoundTripForModels` adds models to the built-in replay list. The extension must
+  support reasoning replay for the model and protocol. Both settings default to `[]` and accept case-insensitive
+  `*` patterns. Leave them empty to use the built-in rules. The built-in replay list includes
   `kimi-k2-thinking`, `kimi-k2.5`, `kimi-k2.6`, `kimi-k2.7-code`, `kimi-k2.7-code-highspeed`, `kimi-k3`,
   `kimi-k3.1-pro`, `deepseek-v4-pro`, `deepseek-v4-flash`, `deepseek-v4.1-flash-1214`, `deepseek-r1`,
   `deepseek-v3.2-thinking`, `mimo-v2*`, `glm-5*`, `glm-4.7*`, and `minimax*`.
@@ -319,8 +320,7 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
 
 - Leave `genstudio.disableThinkingForModels` unchanged unless you need to disable thinking for a specific model.
   Adding `deepseek-v4*` yourself also disables thinking for `deepseek-v4.1-flash-1214`.
-- The default replay list in [Configuration](#configuration) covers the models in the table. Adding a new pattern
-  only enables replay if the extension already supports that model and protocol.
+- The [built-in replay list](#configuration) covers the models in the table. You don't need to add them again.
 - Keep `genstudio.thinkingReplayStore` set to `"localEncrypted"` to restore matching reasoning after a reload. Use the same workspace, deployment, API key, endpoint, model, protocol, and conversation. Requests without a usable conversation identifier cannot restore reasoning from disk. Run `@genstudio /doctor` to check the active mode.
 - To change how reasoning is saved or remove it for a particular model, see [Manage local reasoning history](#manage-local-reasoning-history).
 

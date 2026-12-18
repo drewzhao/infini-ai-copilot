@@ -88,8 +88,8 @@ export function shouldDisableThinking(modelId: string, patterns: readonly string
 }
 
 /** A user or workspace override takes precedence even when replay is available.
- * get() alone also returns the manifest safety defaults, which a verified replay
- * path may override. inspect() distinguishes those from an explicit pattern. */
+ * Only explicitly configured patterns count here. A verified replay profile
+ * may override the built-in safety patterns in getEffectiveDisableThinkingPatterns. */
 export function isThinkingExplicitlyDisabled(
 	modelId: string,
 	cfg: GenStudioConfiguration = getGenStudioConfiguration()
@@ -130,7 +130,7 @@ export function getThinkingRoundTripPatterns(cfg: GenStudioConfiguration = getGe
 }
 
 /**
- * Returns true when `modelId` matches the explicit round-trip opt-in list.
+ * Returns true when `modelId` matches the combined built-in and user replay patterns.
  */
 export function shouldEnableThinkingRoundTrip(modelId: string, patterns: readonly string[]): boolean {
 	return shouldDisableThinking(modelId, patterns);

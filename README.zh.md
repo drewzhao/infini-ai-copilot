@@ -132,8 +132,8 @@ npm run build
   通配符可直接编辑此设置。Claude 系列默认值只控制选择器资格，不保证每条 GenStudio 上游路由当前可用。
 - `genstudio.disableToolCallingModels`: 为匹配的模型 ID 强制禁用工具调用和 Agent 可用性，优先级高于
   `genstudio.toolCallingModels`。没有 API、扩展或用户确认的未知模型默认不会被标记为 Agent 可用。
-- `genstudio.disableThinkingForModels` 用于关闭指定模型的思考模式。模型需支持关闭思考。手动添加的规则优先于内置的回传设置，详见[为思考模型避免 HTTP 400](#为思考模型避免-http-400)。
-- `genstudio.enableThinkingRoundTripForModels` 用于指定需要回传历史推理的模型。扩展需支持该模型和协议的回传方式。以上两项设置都支持通配符 `*`，不区分大小写。默认回传列表包括
+- `genstudio.disableThinkingForModels` 用于关闭指定模型的思考模式。所选模型和协议需支持关闭思考。手动添加的禁用规则优先于内置和自定义的回传规则，详见[为思考模型避免 HTTP 400](#为思考模型避免-http-400)。
+- `genstudio.enableThinkingRoundTripForModels` 用于在内置回传列表之外追加模型。扩展需支持该模型在所选协议下的推理回传。以上两项设置都默认为 `[]`，留空即可使用内置规则。两项都支持通配符 `*`，不区分大小写。内置回传列表包括
   `kimi-k2-thinking`、`kimi-k2.5`、`kimi-k2.6`、`kimi-k2.7-code`、`kimi-k2.7-code-highspeed`、`kimi-k3`、
   `kimi-k3.1-pro`、`deepseek-v4-pro`、`deepseek-v4-flash`、`deepseek-v4.1-flash-1214`、`deepseek-r1`、
   `deepseek-v3.2-thinking`、`mimo-v2*`、`glm-5*`、`glm-4.7*` 和 `minimax*`。
@@ -233,7 +233,7 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 
 ### 继续原来的对话
 
-上表中的模型已列入[默认回传列表](#配置)。手动将其他模型添加到 `genstudio.enableThinkingRoundTripForModels` 前，请确认扩展已支持该模型在所选协议下的推理回传。
+上表中的模型已列入[内置回传列表](#配置)，无需手动添加。
 
 要在重载后恢复推理历史，请保留 `genstudio.thinkingReplayStore` 的默认值 `"localEncrypted"`，并在同一工作区使用相同的部署、API Key、服务地址、模型和协议继续原会话。无法识别会话的请求不能从磁盘恢复推理历史。
 
