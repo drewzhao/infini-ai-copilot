@@ -181,6 +181,7 @@ export interface ModelRouteConfig {
 }
 
 export interface ModelRoute {
+	deploymentId?: string;
 	transport: ModelTransport;
 	endpointKind: ModelEndpointKind;
 	baseUrl: string;

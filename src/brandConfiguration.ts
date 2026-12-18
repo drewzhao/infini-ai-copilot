@@ -48,7 +48,18 @@ export function getGenStudioConfiguration(
 		}
 		const result: NonNullable<typeof primary> = { key: `genstudio.${section}` };
 		for (const scope of scopes) {
-			if (section === "thinkingReplayStore" && (scope === "workspaceValue" || scope === "workspaceFolderValue")) {
+			// A checked-out project must never redirect credentials or change storage.
+			if (
+				[
+					"thinkingReplayStore",
+					"gatewayUrl",
+					"baseUrl",
+					"anthropic.baseUrl",
+					"modelDiscoveryUrl",
+					"modelRoutes",
+				].includes(section) &&
+				(scope === "workspaceValue" || scope === "workspaceFolderValue")
+			) {
 				continue;
 			}
 			const value = primary?.[scope] === undefined ? fallback?.[scope] : primary[scope];

@@ -4,6 +4,7 @@ interface ReplayIdentity {
 	readonly workspace?: string;
 	readonly apiKey: string;
 	readonly endpoint: string;
+	readonly deploymentId?: string;
 	readonly modelId: string;
 	readonly transport: string;
 	readonly profileId: string;
@@ -50,6 +51,7 @@ export function createReplayScope(input: ReplayIdentity): string {
 				input.transport,
 				input.profileId,
 				conversation ?? null,
+				...(input.deploymentId ? [input.deploymentId] : []),
 			])
 		)
 		.digest("hex");

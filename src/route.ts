@@ -4,7 +4,7 @@ import { testedProtocol } from "./verifiedReplay";
 
 import type { GenStudioModelInfo, ModelEndpointKind, ModelRoute, ModelRouteConfig, ModelTransport } from "./types";
 
-export type ProtocolSwitchTransport = Extract<ModelTransport, "openai" | "anthropic">;
+export type ProtocolSwitchTransport = Extract<ModelTransport, "openai" | "anthropic" | "responses">;
 
 function escapeRegexLiteral(input: string): string {
 	return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
