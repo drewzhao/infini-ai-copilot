@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 128 128">
+	<title>GenStudio</title>
+	<defs>
+		<linearGradient id="upper" gradientUnits="userSpaceOnUse" x1="20" y1="66" x2="87" y2="6">
+			<stop stop-color="#3d28cf"/>
+			<stop offset=".55" stop-color="#5c26f7"/>
+			<stop offset="1" stop-color="#ad39ff"/>
+		</linearGradient>
+		<linearGradient id="lower" gradientUnits="userSpaceOnUse" x1="26" y1="73" x2="97" y2="117">
+			<stop stop-color="#3c23d2"/>
+			<stop offset=".55" stop-color="#6126f8"/>
+			<stop offset="1" stop-color="#9724ff"/>
+		</linearGradient>
+		<linearGradient id="fold" gradientUnits="userSpaceOnUse" x1="22" y1="53" x2="81" y2="95">
+			<stop stop-color="#9baeff"/>
+			<stop offset=".5" stop-color="#7161fa"/>
+			<stop offset="1" stop-color="#bbaaff"/>
+		</linearGradient>
+	</defs>
+	<path fill="url(#lower)" d="M10 64h22v22l30 17.25L96 83.7V69H59l9-13q2-3 6-3H118v30q0 9-8 13.5l-39 22.6q-7 4-14 0L18 96.5Q10 92 10 83Z"/>
+	<path fill="url(#fold)" d="M10 51l22-5v14L88.28 88.14 70 98.65 15 71.15Q10 68.65 10 64Z"/>
+	<path fill="url(#upper)" d="M10 66V45q0-9 8-13.5L57 8.9q7-4 14 0l31 17.9q4 2.3 6.5 5.8L117 44H86L65 32q-1-.6-2 0L15 59.5q-5 2.9-5 6.5Z"/>
+</svg>
