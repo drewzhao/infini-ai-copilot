@@ -62,6 +62,29 @@ npm run test:replay:report -- ../responses-live.json
 
 The [wire verifier](fixtures/responses/README.md) checks the full ordered input, including the tool result and each encrypted reasoning item, through three provider process restarts. It also checks a fresh conversation for leaked history. This measures what the extension sends with a synthetic caller. VS Code UI behavior and whether the upstream model used the encrypted history require separate evidence.
 
+## Native Gemini
+
+Run these checks with the compiled provider and a synthetic editor host. The mock uses a fictional model and makes no network requests.
+
+```sh
+npm run compile
+node --test test/replay/gemini-wire.test.mjs
+node test/replay/gemini-session.mjs --mock
+node test/replay/gemini-session.mjs --dry-run
+```
+
+To check the cloud defaults, set `MODEL_ID` to one exact Gemini model ID available to your account. Supply `GENSTUDIO_API_KEY` securely to the parent process. Choose a new report path outside the repository. Each live run sends three discovery requests and six billable native Gemini requests to `cloud.infini-ai.com`. A turn can send one extra POST if the service explicitly rejects an empty signed text part with HTTP 400. It leaves the local editor configuration unchanged.
+
+```sh
+node test/replay/gemini-session.mjs --live --model "$MODEL_ID" --report ../gemini-live.json
+```
+
+The provider reads generated markers through one tool call and a pair of parallel calls. It restarts before receiving the parallel results in reverse order, then restarts again before a follow-up question. The verifier checks each request against the original stream, including signed parts, function names, arguments, native IDs when present, and result order. Only visible history and the temporary encrypted store survive a restart.
+
+On a retry, the verifier permits only the removal of empty signed text from ordinary replies that have visible text. The original request must contain all signatures. The report lists both attempts and available trace IDs. `omittedSignatures` counts the signatures removed on retry. Only signatures in the accepted request count toward `signatures`.
+
+The JSON report includes per-turn counts and provider token totals. For a failed live run, use `failedStep` and `requests` to find the HTTP status and available trace ID. Reports omit request bodies, response text, tool arguments and signatures. `repeatedPrefix` excludes the first request. Its `covered` count includes only requests with explicit cache counters. A missing counter leaves cache reuse unknown. A successful run verifies replay at the API boundary. It cannot establish how the model used a signature or how the VS Code user interface behaves.
+
 ## Verify a real Agent session
 
 Run once for each Chat Completions or Messages model above. Use a dedicated test account and a clean OS profile without personal instructions, skills, or MCP servers. Copilot can include local context in tagged requests. Use a second terminal without the GenStudio key to launch the editor.
