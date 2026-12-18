@@ -541,9 +541,9 @@ describe("Anthropic ordinary replies on stable VS Code", () => {
 		const { TextPart, replayStore } = loadAnthropicApi();
 		await replayStore.thinkingReplayStore.initialize(new replayStore.MemoryThinkingReplayStorage());
 		delete require.cache[require.resolve("./provider")];
-		const { InfiniAIChatModelProvider } = withVscodeMock(() => require("./provider") as typeof import("./provider"));
+		const { GenStudioChatModelProvider } = withVscodeMock(() => require("./provider") as typeof import("./provider"));
 		// Exercise the provider's request builder without activating VS Code, model discovery or HTTP.
-		const provider = Object.create(InfiniAIChatModelProvider.prototype);
+		const provider = Object.create(GenStudioChatModelProvider.prototype);
 		const model = { id: "glm-5.4", maxOutputTokens: 4096 };
 		const route = { transport: "anthropic", baseUrl: "https://example.invalid" };
 		const sent: import("./anthropic/anthropicTypes").AnthropicRequestBody[] = [];

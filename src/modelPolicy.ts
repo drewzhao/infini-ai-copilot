@@ -1,4 +1,4 @@
-import type { InfiniAIModelInfo, ModelRoute } from "./types";
+import type { GenStudioModelInfo, ModelRoute } from "./types";
 import { resolveReasoningDialectProfile } from "./reasoningDialect";
 import { computeLanguageModelTokenBudget } from "./tokenBudget";
 import { matchesReplayBaseline, replayBaseline } from "./verifiedReplay";
@@ -14,7 +14,7 @@ import {
 	type ToolCallingCapabilityConfig,
 	type ImageInputCapabilityConfig,
 } from "./modelCapabilities";
-import type { InfiniAIModelConfiguration } from "./modelConfiguration";
+import type { GenStudioModelConfiguration } from "./modelConfiguration";
 
 export interface PolicySettings {
 	tools: ToolCallingCapabilityConfig;
@@ -24,7 +24,7 @@ export interface PolicySettings {
 	explicitDisable: boolean;
 }
 
-function outputLimit(model: InfiniAIModelInfo) {
+function outputLimit(model: GenStudioModelInfo) {
 	return model.max_output_length ?? model.max_tokens ?? model.maxOutputTokens;
 }
 
@@ -32,7 +32,7 @@ function outputLimit(model: InfiniAIModelInfo) {
 // a per-model selection, so both paths must apply exactly the same rules.
 export function resolveReplayControls(
 	policy: Pick<ResolvedModelPolicy, "profile" | "settings" | "id">,
-	configuredThinkingMode?: InfiniAIModelConfiguration["thinkingMode"]
+	configuredThinkingMode?: GenStudioModelConfiguration["thinkingMode"]
 ) {
 	const { id, profile, settings } = policy;
 	const mode = { profile, configuredThinkingMode };
@@ -85,8 +85,8 @@ export interface ResolvedModelPolicy {
 // Retain the discovery row separately so that rebuilding after a settings
 // change never turns a catalog fallback into a claimed live capability.
 export function resolveModelPolicy(
-	raw: InfiniAIModelInfo,
-	model: InfiniAIModelInfo,
+	raw: GenStudioModelInfo,
+	model: GenStudioModelInfo,
 	route: ModelRoute,
 	settings: PolicySettings
 ): ResolvedModelPolicy {

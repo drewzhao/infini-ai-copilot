@@ -6,7 +6,7 @@ import {
 	Progress,
 } from "vscode";
 
-import type { InfiniAIModelInfo } from "../types";
+import type { GenStudioModelInfo } from "../types";
 
 import type {
 	VertexRequestBody,
@@ -20,7 +20,7 @@ import type {
 import { isImageMimeType, isToolResultPart, collectToolResultText, convertToolsToOpenAI, mapRole } from "../utils";
 
 import { CommonApi } from "../commonApi";
-import { applyVertexModelConfiguration, resolveInfiniAIModelConfiguration } from "../modelConfiguration";
+import { applyVertexModelConfiguration, resolveGenStudioModelConfiguration } from "../modelConfiguration";
 import { readSseEvents } from "../sse";
 import { StreamParseError, sanitizeForLog } from "../utils";
 
@@ -148,7 +148,7 @@ export class VertexApi extends CommonApi {
 
 	prepareRequestBody(
 		rb: any,
-		um: InfiniAIModelInfo | undefined,
+		um: GenStudioModelInfo | undefined,
 		options: ProvideLanguageModelChatResponseOptions,
 		maxOutputTokens?: number
 	): any {
@@ -221,7 +221,7 @@ export class VertexApi extends CommonApi {
 			}
 		}
 
-		applyVertexModelConfiguration(vrb, resolveInfiniAIModelConfiguration(options, { maxOutputTokens }));
+		applyVertexModelConfiguration(vrb, resolveGenStudioModelConfiguration(options, { maxOutputTokens }));
 
 		// Process extra configuration parameters
 		// if (um?.extra && typeof um.extra === "object") {

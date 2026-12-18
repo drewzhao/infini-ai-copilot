@@ -2,7 +2,7 @@ import assert from "assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
 
-import { BUILT_IN_INFINIAI_MODEL_METADATA } from "./generated/infiniaiCatalogMetadata.generated";
+import { BUILT_IN_GENSTUDIO_MODEL_METADATA } from "./generated/genstudioCatalogMetadata.generated";
 
 const REPO_ROOT = process.cwd();
 const PACKAGE_JSON_PATH = path.join(REPO_ROOT, "package.json");
@@ -148,7 +148,7 @@ describe("Stable API guardrails", () => {
 
 	it("does not ship hard-gated language model metadata fields", () => {
 		for (const field of HARD_GATED_METADATA_FIELDS) {
-			const paths = findObjectPathsWithKey(BUILT_IN_INFINIAI_MODEL_METADATA, field);
+			const paths = findObjectPathsWithKey(BUILT_IN_GENSTUDIO_MODEL_METADATA, field);
 			assert.deepEqual(paths, [], `${field} must not appear in built-in model metadata`);
 		}
 	});

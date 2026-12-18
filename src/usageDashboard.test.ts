@@ -79,7 +79,7 @@ function loadUsageDashboard(options: { warningResult?: string } = {}) {
 				const provider = {
 					onDidConsumeUsage: () => ({ dispose() {} }),
 				};
-				return new usageDashboard.InfiniAIUsageDashboardProvider(context as any, provider as any);
+				return new usageDashboard.GenStudioUsageDashboardProvider(context as any, provider as any);
 			},
 		};
 	} finally {

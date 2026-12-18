@@ -1,10 +1,10 @@
 import {
-	BUILT_IN_INFINIAI_MODEL_METADATA,
-	type BuiltInInfiniAIModelMetadata,
-} from "./generated/infiniaiCatalogMetadata.generated";
-import type { InfiniAIModelInfo, ModelEndpointKind, ModelTransport } from "./types";
+	BUILT_IN_GENSTUDIO_MODEL_METADATA,
+	type BuiltInGenStudioModelMetadata,
+} from "./generated/genstudioCatalogMetadata.generated";
+import type { GenStudioModelInfo, ModelEndpointKind, ModelTransport } from "./types";
 
-const BUILT_IN_INFINIAI_MODEL_METADATA_OVERRIDES: Record<string, BuiltInInfiniAIModelMetadata> = {
+const BUILT_IN_GENSTUDIO_MODEL_METADATA_OVERRIDES: Record<string, BuiltInGenStudioModelMetadata> = {
 	"glm-5.2": {
 		name: "glm-5.2",
 		family: "glm-5",
@@ -25,10 +25,10 @@ const BUILT_IN_INFINIAI_MODEL_METADATA_OVERRIDES: Record<string, BuiltInInfiniAI
 	},
 };
 
-export function getBuiltInInfiniAIModelMetadata(modelId: string): BuiltInInfiniAIModelMetadata | undefined {
+export function getBuiltInGenStudioModelMetadata(modelId: string): BuiltInGenStudioModelMetadata | undefined {
 	return (
-		BUILT_IN_INFINIAI_MODEL_METADATA_OVERRIDES[modelId] ??
-		BUILT_IN_INFINIAI_MODEL_METADATA[modelId as keyof typeof BUILT_IN_INFINIAI_MODEL_METADATA]
+		BUILT_IN_GENSTUDIO_MODEL_METADATA_OVERRIDES[modelId] ??
+		BUILT_IN_GENSTUDIO_MODEL_METADATA[modelId as keyof typeof BUILT_IN_GENSTUDIO_MODEL_METADATA]
 	);
 }
 
@@ -68,9 +68,9 @@ export function inferModelFamily(modelId: string): string {
 }
 
 function mergeCapabilities(
-	live: InfiniAIModelInfo["capabilities"],
-	builtIn: BuiltInInfiniAIModelMetadata["capabilities"]
-): InfiniAIModelInfo["capabilities"] | undefined {
+	live: GenStudioModelInfo["capabilities"],
+	builtIn: BuiltInGenStudioModelMetadata["capabilities"]
+): GenStudioModelInfo["capabilities"] | undefined {
 	if (!live && !builtIn) {
 		return undefined;
 	}
@@ -118,8 +118,8 @@ function refreshLiveTokenMetadata(
 	return refreshed;
 }
 
-export function enrichModelWithBuiltInMetadata(model: InfiniAIModelInfo): InfiniAIModelInfo {
-	const builtIn = getBuiltInInfiniAIModelMetadata(model.id);
+export function enrichModelWithBuiltInMetadata(model: GenStudioModelInfo): GenStudioModelInfo {
+	const builtIn = getBuiltInGenStudioModelMetadata(model.id);
 	const liveToolCalling = model.capabilities?.toolCalling;
 	const builtInToolCalling = builtIn?.capabilities?.toolCalling;
 	const toolCallingMetadataSource =

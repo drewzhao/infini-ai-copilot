@@ -1,10 +1,10 @@
 import assert from "assert/strict";
 import type { LanguageModelChatInformation } from "vscode";
 
-import { getVisibleInfiniAITestModels } from "./testModelSelection";
-import type { InfiniAIModelInfo } from "./types";
+import { getVisibleGenStudioTestModels } from "./testModelSelection";
+import type { GenStudioModelInfo } from "./types";
 
-function model(id: string): InfiniAIModelInfo {
+function model(id: string): GenStudioModelInfo {
 	return {
 		id,
 		object: "model",
@@ -28,9 +28,9 @@ function info(id: string): LanguageModelChatInformation {
 	};
 }
 
-describe("getVisibleInfiniAITestModels", () => {
+describe("getVisibleGenStudioTestModels", () => {
 	it("keeps only visible models from the InfiniAI discovery cache", () => {
-		const result = getVisibleInfiniAITestModels(
+		const result = getVisibleGenStudioTestModels(
 			[info("infiniai-chat"), info("other-provider-model"), info("hidden-infiniai-chat")],
 			[model("infiniai-chat"), model("hidden-infiniai-chat")],
 			(modelId) => modelId === "hidden-infiniai-chat"
@@ -43,7 +43,7 @@ describe("getVisibleInfiniAITestModels", () => {
 	});
 
 	it("does not require tool-calling capability for a simple health request", () => {
-		const result = getVisibleInfiniAITestModels([info("plain-chat")], [model("plain-chat")], () => false);
+		const result = getVisibleGenStudioTestModels([info("plain-chat")], [model("plain-chat")], () => false);
 
 		assert.deepEqual(
 			result.map((item) => item.id),

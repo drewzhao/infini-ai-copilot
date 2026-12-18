@@ -5,7 +5,7 @@ const { writeFile } = require("node:fs/promises");
 const { setTimeout: delay } = require("node:timers/promises");
 
 exports.run = async () => {
-	const { ids, round, resultFile, apiKey, cacheRoot, secret } = JSON.parse(process.env.INFINIAI_REPLAY_HOST);
+	const { ids, round, resultFile, apiKey, cacheRoot, secret } = JSON.parse(process.env.GENSTUDIO_REPLAY_HOST);
 	const ext = vscode.extensions.getExtension("drewzhao.infiniai-copilot");
 	if (!ext || ext.packageJSON.enabledApiProposals?.length)
 		throw Error("Missing development extension or unsupported manifest");
@@ -51,8 +51,8 @@ exports.run = async () => {
 		});
 		console.log("Replay host storage", diagnostics);
 		console.log("No matching registry entry. Running direct provider check. Picker support unverified.");
-		const { InfiniAIChatModelProvider } = require("../../out/provider");
-		provider = new InfiniAIChatModelProvider("infiniai-host-test", { show() {}, hide() {} }, { appendLine() {} });
+		const { GenStudioChatModelProvider } = require("../../out/provider");
+		provider = new GenStudioChatModelProvider("infiniai-host-test", { show() {}, hide() {} }, { appendLine() {} });
 		for (let i = 0; i < 50; i++) {
 			models = await provider.provideLanguageModelChatInformation(
 				{ silent: true, configuration: { apiKey } },

@@ -1,26 +1,26 @@
-import type { InfiniAIModelInfo } from "./types";
+import type { GenStudioModelInfo } from "./types";
 
-export const INFINIAI_CHAT_MODEL_TYPES = ["大语言模型", "多模态模型"] as const;
-export const INFINIAI_NON_CHAT_MODEL_TYPES = ["生图大模型", "视频大模型", "向量模型", "重排序模型"] as const;
+export const GENSTUDIO_CHAT_MODEL_TYPES = ["大语言模型", "多模态模型"] as const;
+export const GENSTUDIO_NON_CHAT_MODEL_TYPES = ["生图大模型", "视频大模型", "向量模型", "重排序模型"] as const;
 
-export type InfiniAIModelTypeClassification = "chat" | "non-chat" | "unknown";
+export type GenStudioModelTypeClassification = "chat" | "non-chat" | "unknown";
 
-export interface NormalizedInfiniAIModelsResponse {
-	readonly models: InfiniAIModelInfo[];
+export interface NormalizedGenStudioModelsResponse {
+	readonly models: GenStudioModelInfo[];
 	readonly rawModelCount: number;
 	readonly malformedModelCount: number;
 	readonly duplicateModelCount: number;
 }
 
-export interface InfiniAIChatModelSelection {
-	readonly models: InfiniAIModelInfo[];
+export interface GenStudioChatModelSelection {
+	readonly models: GenStudioModelInfo[];
 	readonly nonChatModelCount: number;
 	readonly unknownModelTypeCount: number;
 	readonly liveOutputLimitCount: number;
 }
 
-export type InfiniAIModelsResponseNormalization =
-	| { readonly ok: true; readonly value: NormalizedInfiniAIModelsResponse }
+export type GenStudioModelsResponseNormalization =
+	| { readonly ok: true; readonly value: NormalizedGenStudioModelsResponse }
 	| { readonly ok: false; readonly error: string };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -66,7 +66,7 @@ function listEnvelope(value: unknown): Record<string, unknown> | undefined {
 	return undefined;
 }
 
-function normalizeModel(value: unknown): InfiniAIModelInfo | undefined {
+function normalizeModel(value: unknown): GenStudioModelInfo | undefined {
 	if (!isRecord(value)) {
 		return undefined;
 	}
@@ -81,7 +81,7 @@ function normalizeModel(value: unknown): InfiniAIModelInfo | undefined {
 		positiveInteger(value.maxOutputTokens);
 
 	return {
-		...(value as Partial<InfiniAIModelInfo>),
+		...(value as Partial<GenStudioModelInfo>),
 		// Discovery can supply capabilities, never a destination for the user's key.
 		baseUrl: undefined,
 		id,
@@ -97,7 +97,7 @@ function normalizeModel(value: unknown): InfiniAIModelInfo | undefined {
 	};
 }
 
-export function normalizeInfiniAIModelsResponse(value: unknown): InfiniAIModelsResponseNormalization {
+export function normalizeGenStudioModelsResponse(value: unknown): GenStudioModelsResponseNormalization {
 	const envelope = listEnvelope(value);
 	if (!envelope) {
 		return {
@@ -107,7 +107,7 @@ export function normalizeInfiniAIModelsResponse(value: unknown): InfiniAIModelsR
 	}
 
 	const rows = envelope.data as unknown[];
-	const models: InfiniAIModelInfo[] = [];
+	const models: GenStudioModelInfo[] = [];
 	const seenIds = new Set<string>();
 	let malformedModelCount = 0;
 	let duplicateModelCount = 0;
@@ -137,24 +137,24 @@ export function normalizeInfiniAIModelsResponse(value: unknown): InfiniAIModelsR
 	};
 }
 
-export function classifyInfiniAIModelType(modelType: string | undefined): InfiniAIModelTypeClassification {
-	if ((INFINIAI_CHAT_MODEL_TYPES as readonly string[]).includes(modelType ?? "")) {
+export function classifyGenStudioModelType(modelType: string | undefined): GenStudioModelTypeClassification {
+	if ((GENSTUDIO_CHAT_MODEL_TYPES as readonly string[]).includes(modelType ?? "")) {
 		return "chat";
 	}
-	if ((INFINIAI_NON_CHAT_MODEL_TYPES as readonly string[]).includes(modelType ?? "")) {
+	if ((GENSTUDIO_NON_CHAT_MODEL_TYPES as readonly string[]).includes(modelType ?? "")) {
 		return "non-chat";
 	}
 	return "unknown";
 }
 
-export function selectInfiniAIChatModels(models: readonly InfiniAIModelInfo[]): InfiniAIChatModelSelection {
-	const selected: InfiniAIModelInfo[] = [];
+export function selectGenStudioChatModels(models: readonly GenStudioModelInfo[]): GenStudioChatModelSelection {
+	const selected: GenStudioModelInfo[] = [];
 	let nonChatModelCount = 0;
 	let unknownModelTypeCount = 0;
 	let liveOutputLimitCount = 0;
 
 	for (const model of models) {
-		switch (classifyInfiniAIModelType(model.model_type)) {
+		switch (classifyGenStudioModelType(model.model_type)) {
 			case "chat":
 				selected.push(model);
 				if (positiveInteger(model.max_output_length) !== undefined) {
@@ -178,7 +178,7 @@ export function selectInfiniAIChatModels(models: readonly InfiniAIModelInfo[]): 
 	};
 }
 
-export function formatInfiniAIModelType(modelType: string | undefined): string | undefined {
+export function formatGenStudioModelType(modelType: string | undefined): string | undefined {
 	switch (modelType) {
 		case "大语言模型":
 			return "Large language model";
@@ -197,7 +197,7 @@ export function formatInfiniAIModelType(modelType: string | undefined): string |
 	}
 }
 
-export function resolveInfiniAIModelVersion(model: Pick<InfiniAIModelInfo, "created" | "version">): string {
+export function resolveGenStudioModelVersion(model: Pick<GenStudioModelInfo, "created" | "version">): string {
 	if (model.version?.trim()) {
 		return model.version.trim();
 	}

@@ -1,7 +1,7 @@
 import * as vscode from "vscode";
 import { testedProtocol } from "./verifiedReplay";
 
-import type { InfiniAIModelInfo, ModelEndpointKind, ModelRoute, ModelRouteConfig, ModelTransport } from "./types";
+import type { GenStudioModelInfo, ModelEndpointKind, ModelRoute, ModelRouteConfig, ModelTransport } from "./types";
 
 export type ProtocolSwitchTransport = Extract<ModelTransport, "openai" | "anthropic">;
 
@@ -152,7 +152,7 @@ function normalizeTransport(value: unknown): ModelTransport | undefined {
 	return undefined;
 }
 
-function inferTransport(model: InfiniAIModelInfo): ModelTransport {
+function inferTransport(model: GenStudioModelInfo): ModelTransport {
 	const id = model.id.toLowerCase();
 	const family = model.family?.toLowerCase() ?? "";
 	const endpointKind = model.endpointKind?.toLowerCase() ?? "";
@@ -170,7 +170,7 @@ function inferTransport(model: InfiniAIModelInfo): ModelTransport {
 	return "openai";
 }
 
-function getCatalogPreferredTransport(model: InfiniAIModelInfo): ModelTransport | undefined {
+function getCatalogPreferredTransport(model: GenStudioModelInfo): ModelTransport | undefined {
 	const id = model.id.toLowerCase();
 	const family = model.family?.toLowerCase() ?? "";
 	// Prefer signed Messages replay only for the matching GenStudio endpoints.
@@ -207,7 +207,7 @@ function defaultBaseUrl(transport: ModelTransport): string {
 	}
 }
 
-export function resolveModelRoute(model: InfiniAIModelInfo, routeConfigs: ModelRouteConfig[]): ModelRoute {
+export function resolveModelRoute(model: GenStudioModelInfo, routeConfigs: ModelRouteConfig[]): ModelRoute {
 	for (const routeConfig of routeConfigs) {
 		if (matchesRoutePattern(model.id, routeConfig.pattern)) {
 			return {

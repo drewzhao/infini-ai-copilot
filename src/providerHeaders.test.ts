@@ -151,8 +151,8 @@ const token = {
 // only the two network boundaries. Stop before streaming an unrelated answer.
 async function policyFixture(id: string, apiMode = "openai") {
 	const settings: Record<string, unknown> = {};
-	const { InfiniAIChatModelProvider, vscodeMock } = loadProvider(settings);
-	const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+	const { GenStudioChatModelProvider, vscodeMock } = loadProvider(settings);
+	const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 	const apiKey = "sk-test";
 	const options = { silent: true, configuration: { apiKey } };
 	const row = { id, apiMode, model_type: "大语言模型", context_length: 262144, max_output_length: 131072 };
@@ -208,7 +208,7 @@ async function policyFixture(id: string, apiMode = "openai") {
 	};
 }
 
-describe("InfiniAIChatModelProvider resolved model policy", () => {
+describe("GenStudioChatModelProvider resolved model policy", () => {
 	it("marks a failed refresh as cached before TTL expiry and clears the marker on identical recovery", async () => {
 		const { provider, setOffline, pick, model } = await policyFixture("kimi-k3");
 		const marker = /Using cached model information/;
@@ -277,10 +277,10 @@ describe("InfiniAIChatModelProvider resolved model policy", () => {
 	}
 });
 
-describe("InfiniAIChatModelProvider request headers", () => {
+describe("GenStudioChatModelProvider request headers", () => {
 	it("sends Bearer auth as well as x-api-key on Anthropic Messages routes", () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 
 		const headers = (provider as any).requestHeaders({ transport: "anthropic" }, "sk-test");
 
@@ -291,10 +291,10 @@ describe("InfiniAIChatModelProvider request headers", () => {
 	});
 });
 
-describe("InfiniAIChatModelProvider model metadata", () => {
+describe("GenStudioChatModelProvider model metadata", () => {
 	it("advertises every live-verified fallback as Agent-capable", () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		const route = {
 			transport: "openai",
 			endpointKind: "chat.completions",
@@ -318,8 +318,8 @@ describe("InfiniAIChatModelProvider model metadata", () => {
 	});
 
 	it("advertises every Claude model in the live catalog as Agent-capable", () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		const route = {
 			transport: "anthropic",
 			endpointKind: "messages",
@@ -342,8 +342,8 @@ describe("InfiniAIChatModelProvider model metadata", () => {
 	});
 
 	it("advertises Kimi K3 vision without repartitioning its token limits", () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 
 		const info = (provider as any).toLanguageModelInfo(
 			{
@@ -373,10 +373,10 @@ describe("InfiniAIChatModelProvider model metadata", () => {
 	});
 });
 
-describe("InfiniAIChatModelProvider model cache", () => {
+describe("GenStudioChatModelProvider model cache", () => {
 	it("does not duplicate configurable provider models in VS Code's groupless discovery pass", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		(provider as any)._providerGroups.set("cache-key", {
 			name: "Provider configuration 1",
 			apiKey: "sk-group",
@@ -390,8 +390,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("reports a configured provider group whose API key is missing", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 
 		await assert.rejects(
 			provider.provideLanguageModelChatInformation({ silent: true, configuration: {} } as any, token as any),
@@ -400,8 +400,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("binds each configured model object to its exact API key", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		const info = { id: "test-model" };
 		const entry = { ...cacheEntry("cache-key", Date.now()), infos: [info] };
 		(provider as any).buildCacheKey = () => "cache-key";
@@ -424,8 +424,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("keeps same-key provider model objects isolated while sharing credential-scoped cache state", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		const info = { id: "test-model" };
 		const entry = { ...cacheEntry("cache-key", Date.now()), infos: [info] };
 		(provider as any).buildCacheKey = () => "cache-key";
@@ -449,8 +449,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("settles cached models after the groupless RPC gap without rediscovery", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		const info = { id: "test-model" };
 		const entry = { ...cacheEntry("cache-key", Date.now()), infos: [info] };
 		(provider as any).buildCacheKey = () => "cache-key";
@@ -502,8 +502,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("retains distinct credentials when VS Code resolves multiple configurations without group names", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		const info = { id: "test-model" };
 		(provider as any).buildCacheKey = (apiKey: string) => `cache-${apiKey}`;
 		for (const apiKey of ["sk-a", "sk-b"]) {
@@ -531,8 +531,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("disambiguates credential-scoped caches when base cache keys collide", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		const info = { id: "test-model" };
 		(provider as any).buildCacheKey = () => "colliding-cache-key";
 		const firstKey = (provider as any).resolveCacheKey("sk-a");
@@ -562,8 +562,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("uses the model object's bound credential after another configuration is resolved", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		const info = { id: "test-model" };
 		(provider as any).buildCacheKey = (apiKey: string) => `cache-${apiKey}`;
 		for (const apiKey of ["sk-a", "sk-b"]) {
@@ -626,8 +626,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("refreshes an expired silent discovery cache instead of pinning last-good data forever", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		const stale = cacheEntry("cache-key", Date.now() - 1000);
 		const fresh = cacheEntry("cache-key", Date.now());
 		(provider as any).buildCacheKey = () => "cache-key";
@@ -647,8 +647,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("uses matching last-good data when a foreground refresh fails", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		const stale = cacheEntry("cache-key", Date.now() - 1000);
 		(provider as any).buildCacheKey = () => "cache-key";
 		(provider as any).getCacheTtlMs = () => 10;
@@ -664,8 +664,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("serves stale request metadata immediately while refreshing it silently", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		const stale = cacheEntry("cache-key", Date.now() - 1000);
 		const fresh = cacheEntry("cache-key", Date.now());
 		(provider as any).buildCacheKey = () => "cache-key";
@@ -686,8 +686,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("starts one background discovery for many concurrent VS Code resolutions", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		(provider as any).buildCacheKey = () => "cache-key";
 		let resolveFetch!: (entry: ReturnType<typeof cacheEntry>) => void;
 		let fetches = 0;
@@ -714,8 +714,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("reuses a cached discovery failure without issuing another request during cooldown", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		(provider as any).buildCacheKey = () => "cache-key";
 		let fetches = 0;
 		(provider as any).fetchAndNormalizeModels = async () => {
@@ -738,8 +738,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("starts a background retry when a discovery cooldown expires", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		(provider as any)._providerGroups.set("cache-key", {
 			name: "Provider configuration 1",
 			apiKey: "sk-group",
@@ -763,8 +763,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("does not fire a provider change event when refreshed metadata is unchanged", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		const previous = cacheEntry("cache-key", Date.now() - 1000);
 		const refreshed = cacheEntry("cache-key", Date.now());
 		(provider as any).buildCacheKey = () => "cache-key";
@@ -779,8 +779,8 @@ describe("InfiniAIChatModelProvider model cache", () => {
 	});
 
 	it("aborts the active discovery when models are invalidated", async () => {
-		const { InfiniAIChatModelProvider } = loadProvider();
-		const provider = new InfiniAIChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
+		const { GenStudioChatModelProvider } = loadProvider();
+		const provider = new GenStudioChatModelProvider("test-agent", {} as any, { appendLine() {} } as any);
 		(provider as any).buildCacheKey = () => "cache-key";
 		let observedToken: any;
 		(provider as any).fetchAndNormalizeModels = async (_apiKey: string, _key: string, fetchToken: any) => {

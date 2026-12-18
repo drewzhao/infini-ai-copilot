@@ -8,7 +8,7 @@ import {
 	Progress,
 } from "vscode";
 
-import type { InfiniAIModelInfo } from "../types";
+import type { GenStudioModelInfo } from "../types";
 
 import type {
 	OpenAIChatMessage,
@@ -29,7 +29,7 @@ import {
 } from "../utils";
 
 import { CommonApi } from "../commonApi";
-import { applyOpenAIModelConfiguration, resolveInfiniAIModelConfiguration } from "../modelConfiguration";
+import { applyOpenAIModelConfiguration, resolveGenStudioModelConfiguration } from "../modelConfiguration";
 import { resolveReasoningDialectProfile } from "../reasoningDialect";
 import { applyReasoningRequestControls } from "../reasoningRequest";
 import { readSseEvents } from "../sse";
@@ -226,7 +226,7 @@ export class OpenaiApi extends CommonApi {
 
 	prepareRequestBody(
 		rb: any,
-		um: InfiniAIModelInfo | undefined,
+		um: GenStudioModelInfo | undefined,
 		options: ProvideLanguageModelChatResponseOptions,
 		replayPreflightSafe = false,
 		maxOutputTokens?: number
@@ -326,7 +326,7 @@ export class OpenaiApi extends CommonApi {
 
 		applyOpenAIModelConfiguration(
 			orb,
-			resolveInfiniAIModelConfiguration(options, { maxOutputTokens }),
+			resolveGenStudioModelConfiguration(options, { maxOutputTokens }),
 			reasoningProfile,
 			{
 				useDefaultReasoningEffort: replayPreflightSafe,

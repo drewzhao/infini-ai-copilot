@@ -1,10 +1,10 @@
-import type { InfiniAIModelConfiguration } from "./modelConfiguration";
+import type { GenStudioModelConfiguration } from "./modelConfiguration";
 import type { ReasoningDialectProfile } from "./reasoningDialect";
 
 export function getDefaultRequestThinkingMode(input: {
 	readonly profile: ReasoningDialectProfile;
-	readonly configuredThinkingMode?: InfiniAIModelConfiguration["thinkingMode"];
-}): InfiniAIModelConfiguration["thinkingMode"] | undefined {
+	readonly configuredThinkingMode?: GenStudioModelConfiguration["thinkingMode"];
+}): GenStudioModelConfiguration["thinkingMode"] | undefined {
 	const { profile, configuredThinkingMode } = input;
 	if (!profile.defaultRequestThinkingMode) {
 		return undefined;
@@ -20,7 +20,7 @@ export function getDefaultRequestThinkingMode(input: {
 
 export function shouldHonorThinkingRoundTripForProfile(input: {
 	readonly profile: ReasoningDialectProfile;
-	readonly configuredThinkingMode?: InfiniAIModelConfiguration["thinkingMode"];
+	readonly configuredThinkingMode?: GenStudioModelConfiguration["thinkingMode"];
 }): boolean {
 	const { profile, configuredThinkingMode } = input;
 	if (profile.replayRisk === "none" || profile.replayRisk === "unknown") {
@@ -37,7 +37,7 @@ export function shouldHonorThinkingRoundTripForProfile(input: {
 
 export function shouldCaptureDisabledThinkingObservation(input: {
 	readonly profile: ReasoningDialectProfile;
-	readonly configuredThinkingMode?: InfiniAIModelConfiguration["thinkingMode"];
+	readonly configuredThinkingMode?: GenStudioModelConfiguration["thinkingMode"];
 	readonly forceDisableThinking: boolean;
 	readonly allowThinkingRoundTrip: boolean;
 }): boolean {
@@ -53,7 +53,7 @@ export function shouldCaptureDisabledThinkingObservation(input: {
 
 export function shouldRequireThinkingReplayByProfile(input: {
 	readonly profile: ReasoningDialectProfile;
-	readonly configuredThinkingMode?: InfiniAIModelConfiguration["thinkingMode"];
+	readonly configuredThinkingMode?: GenStudioModelConfiguration["thinkingMode"];
 	readonly forceDisableThinking: boolean;
 }): boolean {
 	const { profile, configuredThinkingMode, forceDisableThinking } = input;

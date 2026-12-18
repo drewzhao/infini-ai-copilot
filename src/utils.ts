@@ -1,10 +1,10 @@
 import * as vscode from "vscode";
 import { RetryConfig } from "./types";
 import { OpenAIFunctionToolDef } from "./openai/openaiTypes";
-import { normalizeInfiniAIModelsResponse, type NormalizedInfiniAIModelsResponse } from "./modelDiscovery";
+import { normalizeGenStudioModelsResponse, type NormalizedGenStudioModelsResponse } from "./modelDiscovery";
 import type { RequiredToolChoiceControl } from "./reasoningDialect";
 
-export type InfiniAILogger = vscode.OutputChannel | vscode.LogOutputChannel;
+export type GenStudioLogger = vscode.OutputChannel | vscode.LogOutputChannel;
 
 export class HttpError extends Error {
 	constructor(
@@ -61,37 +61,37 @@ export class StreamParseError extends ProviderProtocolError {
 }
 
 function hasLogMethod(
-	logger: InfiniAILogger,
+	logger: GenStudioLogger,
 	method: "trace" | "debug" | "info" | "warn" | "error"
 ): logger is vscode.LogOutputChannel {
 	return method in logger && typeof (logger as unknown as Record<string, unknown>)[method] === "function";
 }
 
-export function logTrace(logger: InfiniAILogger | undefined, message: string): void {
+export function logTrace(logger: GenStudioLogger | undefined, message: string): void {
 	if (!logger) return;
 	if (hasLogMethod(logger, "trace")) logger.trace(message);
 	else logger.appendLine(message);
 }
 
-export function logDebug(logger: InfiniAILogger | undefined, message: string): void {
+export function logDebug(logger: GenStudioLogger | undefined, message: string): void {
 	if (!logger) return;
 	if (hasLogMethod(logger, "debug")) logger.debug(message);
 	else logger.appendLine(message);
 }
 
-export function logInfo(logger: InfiniAILogger | undefined, message: string): void {
+export function logInfo(logger: GenStudioLogger | undefined, message: string): void {
 	if (!logger) return;
 	if (hasLogMethod(logger, "info")) logger.info(message);
 	else logger.appendLine(message);
 }
 
-export function logWarn(logger: InfiniAILogger | undefined, message: string): void {
+export function logWarn(logger: GenStudioLogger | undefined, message: string): void {
 	if (!logger) return;
 	if (hasLogMethod(logger, "warn")) logger.warn(message);
 	else logger.appendLine(message);
 }
 
-export function logError(logger: InfiniAILogger | undefined, message: string): void {
+export function logError(logger: GenStudioLogger | undefined, message: string): void {
 	if (!logger) return;
 	if (hasLogMethod(logger, "error")) logger.error(message);
 	else logger.appendLine(message);
@@ -259,9 +259,9 @@ export async function fetchWithCancellationAndTimeout<T>(
 export async function fetchModels(
 	apiKey: string,
 	userAgent: string,
-	output: InfiniAILogger,
+	output: GenStudioLogger,
 	token: vscode.CancellationToken
-): Promise<NormalizedInfiniAIModelsResponse> {
+): Promise<NormalizedGenStudioModelsResponse> {
 	const configured = vscode.workspace.getConfiguration("infiniai").get<string>("modelDiscoveryUrl", "").trim();
 	const modelsUrl = configured || "https://cloud.infini-ai.com/maas/v1/models";
 	const timeoutMs = Math.max(
@@ -294,7 +294,7 @@ export async function fetchModels(
 						`InfiniAI models response was not valid JSON: ${err instanceof Error ? err.message : String(err)}`
 					);
 				}
-				const normalized = normalizeInfiniAIModelsResponse(payload);
+				const normalized = normalizeGenStudioModelsResponse(payload);
 				if (!normalized.ok) {
 					throw new ProviderProtocolError(normalized.error);
 				}
@@ -502,7 +502,7 @@ export async function executeWithRetry<T>(
 	fn: (attempt: number) => Promise<T>,
 	retryConfig: RetryConfig,
 	token: vscode.CancellationToken,
-	output?: InfiniAILogger
+	output?: GenStudioLogger
 ): Promise<T> {
 	if (!retryConfig.enabled) {
 		return await fn(1);

@@ -40,9 +40,9 @@ export type ThinkingReplayStoreMode = "localEncrypted" | "memory";
 
 export const DEFAULT_THINKING_REPLAY_STORE_MODE: ThinkingReplayStoreMode = "localEncrypted";
 
-type InfiniAIConfiguration = Pick<import("vscode").WorkspaceConfiguration, "get" | "inspect">;
+type GenStudioConfiguration = Pick<import("vscode").WorkspaceConfiguration, "get" | "inspect">;
 
-function getInfiniAIConfiguration(): InfiniAIConfiguration {
+function getGenStudioConfiguration(): GenStudioConfiguration {
 	// Delay the `vscode` require so pure unit tests for pattern matching can run
 	// under Node without the VS Code extension host module.
 	const vscode = require("vscode") as typeof import("vscode");
@@ -97,7 +97,7 @@ export function shouldDisableThinking(modelId: string, patterns: readonly string
  * path may override. inspect() distinguishes those from an explicit pattern. */
 export function isThinkingExplicitlyDisabled(
 	modelId: string,
-	cfg: InfiniAIConfiguration = getInfiniAIConfiguration()
+	cfg: GenStudioConfiguration = getGenStudioConfiguration()
 ): boolean {
 	const setting = "disableThinkingForModels";
 	const values = cfg.inspect?.<unknown>(setting);
@@ -111,7 +111,7 @@ export function isThinkingExplicitlyDisabled(
  * Read the effective disable-thinking pattern list from VS Code settings. User
  * patterns are additions to the built-in safety defaults, not replacements.
  */
-export function getEffectiveDisableThinkingPatterns(cfg: InfiniAIConfiguration = getInfiniAIConfiguration()): string[] {
+export function getEffectiveDisableThinkingPatterns(cfg: GenStudioConfiguration = getGenStudioConfiguration()): string[] {
 	const user = asPatternList(cfg.get<unknown>("disableThinkingForModels", []));
 	return uniquePatterns([...DEFAULT_DISABLE_THINKING_PATTERNS, ...user]);
 }
@@ -127,7 +127,7 @@ export function getDisableThinkingPatterns(): string[] {
  * Read the effective thinking round-trip list. User patterns extend the
  * built-in replay-capable family defaults.
  */
-export function getThinkingRoundTripPatterns(cfg: InfiniAIConfiguration = getInfiniAIConfiguration()): string[] {
+export function getThinkingRoundTripPatterns(cfg: GenStudioConfiguration = getGenStudioConfiguration()): string[] {
 	const user = asPatternList(cfg.get<unknown>("enableThinkingRoundTripForModels", []));
 	return uniquePatterns([...DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS, ...user]);
 }
@@ -141,7 +141,7 @@ export function shouldEnableThinkingRoundTrip(modelId: string, patterns: readonl
 
 /** Existing localPlaintext preferences upgrade to encrypted storage. */
 export function getThinkingReplayStoreMode(): ThinkingReplayStoreMode {
-	const cfg = getInfiniAIConfiguration();
+	const cfg = getGenStudioConfiguration();
 	const configured = cfg.get<unknown>("thinkingReplayStore", DEFAULT_THINKING_REPLAY_STORE_MODE);
 	return configured === "memory" ? "memory" : DEFAULT_THINKING_REPLAY_STORE_MODE;
 }

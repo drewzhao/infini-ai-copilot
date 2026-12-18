@@ -76,7 +76,7 @@ async function openProvider({ baseUrl, workspace, key, apiKey = "local-replay-on
 				: next(specifier, context);
 		},
 	});
-	const { InfiniAIChatModelProvider } = require("../../out/provider");
+	const { GenStudioChatModelProvider } = require("../../out/provider");
 	const { openReplayStorage } = require("../../out/replayEncryption");
 	const { thinkingReplayStore } = require("../../out/thinkingReplayStore");
 	const storage = await openReplayStorage(
@@ -93,7 +93,7 @@ async function openProvider({ baseUrl, workspace, key, apiKey = "local-replay-on
 		}
 	);
 	await thinkingReplayStore.initialize(storage);
-	const provider = new InfiniAIChatModelProvider("infiniai-replay-test", { show() {}, hide() {} }, { appendLine() {} });
+	const provider = new GenStudioChatModelProvider("infiniai-replay-test", { show() {}, hide() {} }, { appendLine() {} });
 	const dispose = () => {
 		provider.dispose();
 		hook.deregister();

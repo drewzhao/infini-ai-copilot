@@ -1,7 +1,7 @@
-import type { InfiniAIModelConfiguration } from "./modelConfiguration";
+import type { GenStudioModelConfiguration } from "./modelConfiguration";
 import type { ReasoningDialectProfile } from "./reasoningDialect";
 
-export interface ReasoningRequestControlOptions extends Pick<InfiniAIModelConfiguration, "thinkingMode"> {
+export interface ReasoningRequestControlOptions extends Pick<GenStudioModelConfiguration, "thinkingMode"> {
 	readonly preserveThinking?: boolean;
 	readonly clearThinking?: boolean;
 }
@@ -30,7 +30,7 @@ export function shouldApplyReplayPreservationControl(input: {
 export function buildReplayPreservationRequestControls(input: {
 	readonly allowThinkingRoundTrip: boolean;
 	readonly profile: ReasoningDialectProfile;
-	readonly configuredThinkingMode?: InfiniAIModelConfiguration["thinkingMode"];
+	readonly configuredThinkingMode?: GenStudioModelConfiguration["thinkingMode"];
 	readonly resetThinkingHistory?: boolean;
 }): ReasoningRequestControlOptions | undefined {
 	if (!input.allowThinkingRoundTrip) {
@@ -49,7 +49,7 @@ export function buildReplayPreservationRequestControls(input: {
 		return undefined;
 	}
 	const controls: {
-		thinkingMode?: InfiniAIModelConfiguration["thinkingMode"];
+		thinkingMode?: GenStudioModelConfiguration["thinkingMode"];
 		preserveThinking?: boolean;
 		clearThinking?: boolean;
 	} = {};

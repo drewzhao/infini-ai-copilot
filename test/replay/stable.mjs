@@ -121,7 +121,7 @@ async function launch() {
 			.filter((name) => process.env[name])
 			.map((name) => [name, process.env[name]])
 	);
-	env.INFINIAI_REPLAY_HOST = JSON.stringify({
+	env.GENSTUDIO_REPLAY_HOST = JSON.stringify({
 		ids: models,
 		round,
 		resultFile,

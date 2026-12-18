@@ -8,7 +8,7 @@ import {
 	Progress,
 } from "vscode";
 
-import type { InfiniAIModelInfo } from "../types";
+import type { GenStudioModelInfo } from "../types";
 
 import type {
 	AnthropicMessage,
@@ -23,7 +23,7 @@ import type {
 import { isImageMimeType, isToolResultPart, collectToolResultText, convertToolsToOpenAI, mapRole } from "../utils";
 
 import { CommonApi } from "../commonApi";
-import { applyAnthropicModelConfiguration, resolveInfiniAIModelConfiguration } from "../modelConfiguration";
+import { applyAnthropicModelConfiguration, resolveGenStudioModelConfiguration } from "../modelConfiguration";
 import { getThinkingPartCtor } from "../proposedApi";
 import { resolveReasoningDialectProfile } from "../reasoningDialect";
 import { applyReasoningRequestControls } from "../reasoningRequest";
@@ -240,7 +240,7 @@ export class AnthropicApi extends CommonApi {
 
 	prepareRequestBody(
 		rb: any,
-		um: InfiniAIModelInfo | undefined,
+		um: GenStudioModelInfo | undefined,
 		options: ProvideLanguageModelChatResponseOptions,
 		maxOutputTokens?: number
 	): any {
@@ -304,7 +304,7 @@ export class AnthropicApi extends CommonApi {
 			}
 		}
 
-		const modelConfiguration = resolveInfiniAIModelConfiguration(options, { maxOutputTokens });
+		const modelConfiguration = resolveGenStudioModelConfiguration(options, { maxOutputTokens });
 		applyAnthropicModelConfiguration(arb as unknown as Record<string, unknown>, modelConfiguration, reasoningProfile);
 		applyReasoningRequestControls(arb as unknown as Record<string, unknown>, reasoningProfile, modelConfiguration);
 		const defaultThinkingMode = getDefaultRequestThinkingMode({

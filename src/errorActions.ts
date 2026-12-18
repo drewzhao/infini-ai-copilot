@@ -25,7 +25,7 @@ export interface ActionableErrorContext {
 	readonly modelId?: string;
 }
 
-function isInfiniAIAuthenticationRejection(err: HttpError): boolean {
+function isGenStudioAuthenticationRejection(err: HttpError): boolean {
 	return (
 		err.status === 401 ||
 		err.status === 403 ||
@@ -41,7 +41,7 @@ export function categorizeError(err: unknown): CategorizedError | undefined {
 		return { category: "rate-limit", status: err.status, message: err.message };
 	}
 	if (err instanceof HttpError) {
-		if (isInfiniAIAuthenticationRejection(err)) {
+		if (isGenStudioAuthenticationRejection(err)) {
 			return { category: "auth", status: err.status, message: err.message };
 		}
 		if (err.status === 402) {

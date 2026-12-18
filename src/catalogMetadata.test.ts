@@ -1,9 +1,9 @@
 import assert from "assert/strict";
 
-import { enrichModelWithBuiltInMetadata, getBuiltInInfiniAIModelMetadata, inferModelFamily } from "./catalogMetadata";
-import type { InfiniAIModelInfo } from "./types";
+import { enrichModelWithBuiltInMetadata, getBuiltInGenStudioModelMetadata, inferModelFamily } from "./catalogMetadata";
+import type { GenStudioModelInfo } from "./types";
 
-function liveModel(id: string, overrides: Partial<InfiniAIModelInfo> = {}): InfiniAIModelInfo {
+function liveModel(id: string, overrides: Partial<GenStudioModelInfo> = {}): GenStudioModelInfo {
 	return {
 		id,
 		object: "model",
@@ -96,10 +96,10 @@ describe("built-in InfiniAI catalog metadata", () => {
 	});
 
 	it("does not turn missing tool scene tags into hard tool-calling negatives", () => {
-		assert.equal(getBuiltInInfiniAIModelMetadata("deepseek-v4-pro")?.capabilities?.toolCalling, undefined);
-		assert.equal(getBuiltInInfiniAIModelMetadata("deepseek-v4-flash")?.capabilities?.toolCalling, undefined);
-		assert.equal(getBuiltInInfiniAIModelMetadata("mimo-v2-pro")?.capabilities?.toolCalling, undefined);
-		assert.equal(getBuiltInInfiniAIModelMetadata("mimo-v2.5-pro")?.capabilities?.toolCalling, undefined);
+		assert.equal(getBuiltInGenStudioModelMetadata("deepseek-v4-pro")?.capabilities?.toolCalling, undefined);
+		assert.equal(getBuiltInGenStudioModelMetadata("deepseek-v4-flash")?.capabilities?.toolCalling, undefined);
+		assert.equal(getBuiltInGenStudioModelMetadata("mimo-v2-pro")?.capabilities?.toolCalling, undefined);
+		assert.equal(getBuiltInGenStudioModelMetadata("mimo-v2.5-pro")?.capabilities?.toolCalling, undefined);
 	});
 
 	it("uses a practical output reserve for VS Code prompt budgets", () => {
@@ -118,12 +118,12 @@ describe("built-in InfiniAI catalog metadata", () => {
 		];
 
 		for (const [id, expectedMaxInputTokens] of cases) {
-			assert.equal(getBuiltInInfiniAIModelMetadata(id)?.maxInputTokens, expectedMaxInputTokens, id);
+			assert.equal(getBuiltInGenStudioModelMetadata(id)?.maxInputTokens, expectedMaxInputTokens, id);
 		}
 	});
 
 	it("records GLM 5.2 million-token metadata", () => {
-		const metadata = getBuiltInInfiniAIModelMetadata("glm-5.2");
+		const metadata = getBuiltInGenStudioModelMetadata("glm-5.2");
 
 		assert.equal(metadata?.family, "glm-5");
 		assert.equal(metadata?.maxContextTokens, 1000000);
@@ -135,7 +135,7 @@ describe("built-in InfiniAI catalog metadata", () => {
 	});
 
 	it("keeps a useful family for unknown models", () => {
-		assert.equal(getBuiltInInfiniAIModelMetadata("unknown-model"), undefined);
+		assert.equal(getBuiltInGenStudioModelMetadata("unknown-model"), undefined);
 		assert.equal(enrichModelWithBuiltInMetadata(liveModel("unknown-model")).family, "unknown-model");
 		assert.equal(inferModelFamily("qwen3-next-80b-a3b-thinking"), "qwen3-next");
 		assert.equal(inferModelFamily("kimi-k3"), "kimi-k3");

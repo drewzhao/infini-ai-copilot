@@ -21,15 +21,15 @@ import { enrichModelWithBuiltInMetadata, inferModelFamily } from "./catalogMetad
 import { categorizeError, surfaceActionableError, type ErrorCategory } from "./errorActions";
 import { makeUserSelectableLanguageModelInfo } from "./grayLanguageModelMetadata";
 import {
-	formatInfiniAIModelType,
-	resolveInfiniAIModelVersion,
-	selectInfiniAIChatModels,
-	type NormalizedInfiniAIModelsResponse,
+	formatGenStudioModelType,
+	resolveGenStudioModelVersion,
+	selectGenStudioChatModels,
+	type NormalizedGenStudioModelsResponse,
 } from "./modelDiscovery";
 import {
 	appendModelConfigurationSummaryToTooltip,
-	buildInfiniAIModelConfigurationSchema,
-	resolveInfiniAIModelConfiguration,
+	buildGenStudioModelConfigurationSchema,
+	resolveGenStudioModelConfiguration,
 } from "./modelConfiguration";
 import { OpenaiApi } from "./openai/openaiApi";
 import type { OpenAIChatMessage } from "./openai/openaiTypes";
@@ -44,7 +44,7 @@ import { anthropicReplayPrefix } from "./anthropicReplay";
 import { isStoredReplayCarrier, thinkingReplayStore } from "./thinkingReplayStore";
 import { countModelRouteOverrides, resolveModelRoute } from "./route";
 import { updateContextStatusBar } from "./statusBar";
-import { getVisibleInfiniAITestModels } from "./testModelSelection";
+import { getVisibleGenStudioTestModels } from "./testModelSelection";
 
 import {
 	getEffectiveDisableThinkingPatterns,
@@ -52,7 +52,7 @@ import {
 	getThinkingRoundTripPatterns,
 } from "./thinkingMode";
 import { shouldCaptureDisabledThinkingObservation } from "./thinkingPolicy";
-import { InfiniAIModelInfo, ModelRoute, ModelRouteConfig } from "./types";
+import { GenStudioModelInfo, ModelRoute, ModelRouteConfig } from "./types";
 import {
 	cancellableDelay,
 	createRetryConfig,
@@ -61,7 +61,7 @@ import {
 	fetchWithCancellation,
 	formatGatewayTraceContext,
 	HttpError,
-	InfiniAILogger,
+	GenStudioLogger,
 	logDebug,
 	logError,
 	logInfo,
@@ -89,10 +89,10 @@ const DISCOVERY_PROTOCOL_BACKOFF_MS = 300000;
 
 interface ModelCacheEntry {
 	key: string;
-	models: InfiniAIModelInfo[];
+	models: GenStudioModelInfo[];
 	infos: LanguageModelChatInformation[];
 	policies: Map<string, ResolvedModelPolicy>;
-	rawModels: InfiniAIModelInfo[];
+	rawModels: GenStudioModelInfo[];
 	discoveryStats: ModelDiscoveryStats;
 	fetchedAt: number;
 	signature: string;
@@ -129,7 +129,7 @@ interface ModelDiscoveryStats {
 	liveOutputLimitCount: number;
 }
 
-interface InfiniAITestModelPick extends vscode.QuickPickItem {
+interface GenStudioTestModelPick extends vscode.QuickPickItem {
 	readonly info: LanguageModelChatInformation;
 }
 
@@ -157,7 +157,7 @@ export interface ProviderGroupDiagnostic {
 	readonly retryAt?: number;
 }
 
-export interface InfiniAIModelDescription {
+export interface GenStudioModelDescription {
 	id: string;
 	group: string;
 	transport: ModelRoute["transport"];
@@ -207,10 +207,10 @@ function summarizeThinkingMessages(messages: readonly OpenAIChatMessage[]): {
  * explicit per-model configuration reads the raw catalog limit instead.
  */
 function resolveProviderMaxOutputTokens(
-	infiniAIModel: InfiniAIModelInfo | undefined,
+	genStudioModel: GenStudioModelInfo | undefined,
 	advertisedMaxOutputTokens: number
 ): number {
-	return infiniAIModel?.max_output_length ?? infiniAIModel?.max_tokens ?? advertisedMaxOutputTokens;
+	return genStudioModel?.max_output_length ?? genStudioModel?.max_tokens ?? advertisedMaxOutputTokens;
 }
 
 /**
@@ -323,7 +323,7 @@ export interface ChatUsageEvent {
 /**
  * VS Code Chat provider backed by InfiniAI Inference Providers.
  */
-export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vscode.Disposable {
+export class GenStudioChatModelProvider implements LanguageModelChatProvider, vscode.Disposable {
 	private readonly _onDidChange = new vscode.EventEmitter<void>();
 	readonly onDidChangeLanguageModelChatInformation = this._onDidChange.event;
 
@@ -346,7 +346,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	constructor(
 		private readonly userAgent: string,
 		private readonly statusBarItem: vscode.StatusBarItem,
-		private readonly output: InfiniAILogger
+		private readonly output: GenStudioLogger
 	) {}
 
 	dispose(): void {
@@ -508,9 +508,9 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			const apiKey = binding.apiKey;
 
 			const cache = await this.getModelCache(apiKey, false, token, false, true);
-			const infiniAIModel = cache.models.find((m) => m.id === model.id);
+			const genStudioModel = cache.models.find((m) => m.id === model.id);
 			// Re-resolve settings even when discovery is stale or an older fetch just finished.
-			const current = this.toModelInfo(model, infiniAIModel);
+			const current = this.toModelInfo(model, genStudioModel);
 			const policy = this.policyFor(
 				cache.rawModels?.find((m) => m.id === model.id) ?? current,
 				current,
@@ -531,13 +531,13 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 					streamedProgress,
 					token,
 					apiKey,
-					infiniAIModel,
+					genStudioModel,
 					policy
 				);
 			} else if (route.transport === "vertex") {
-				await this.runVertexRequest(model, messages, options, streamedProgress, token, apiKey, infiniAIModel, route);
+				await this.runVertexRequest(model, messages, options, streamedProgress, token, apiKey, genStudioModel, route);
 			} else {
-				await this.runOpenAIRequest(model, messages, options, streamedProgress, token, apiKey, infiniAIModel, policy);
+				await this.runOpenAIRequest(model, messages, options, streamedProgress, token, apiKey, genStudioModel, policy);
 			}
 		} catch (err) {
 			if (!(err instanceof vscode.CancellationError)) {
@@ -594,11 +594,11 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		};
 	}
 
-	async getModelDescriptions(refresh: boolean, token: CancellationToken): Promise<InfiniAIModelDescription[]> {
+	async getModelDescriptions(refresh: boolean, token: CancellationToken): Promise<GenStudioModelDescription[]> {
 		if (refresh) {
 			await this.refreshProviderGroups(token);
 		}
-		const descriptions: InfiniAIModelDescription[] = [];
+		const descriptions: GenStudioModelDescription[] = [];
 		for (const group of [...this._providerGroups.values()].sort((a, b) => a.name.localeCompare(b.name))) {
 			const entry = this._lastGoodCacheByKey.get(group.cacheKey);
 			if (!entry) {
@@ -636,11 +636,11 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	async testRoute(prompt: string, token: CancellationToken): Promise<string> {
 		const group = await this.pickProviderGroup(token);
 		const entry = await this.getModelCache(group.apiKey, false, token);
-		const candidates = getVisibleInfiniAITestModels(entry.infos, entry.models, isModelHidden);
+		const candidates = getVisibleGenStudioTestModels(entry.infos, entry.models, isModelHidden);
 		if (candidates.length === 0) {
 			throw new Error("No visible InfiniAI chat-capable models are available");
 		}
-		const selected = await this.pickInfiniAITestModel(entry, candidates, token);
+		const selected = await this.pickGenStudioTestModel(entry, candidates, token);
 		const model = entry.models.find((m) => m.id === selected.id);
 		const route =
 			entry.policies?.get(selected.id)?.route ??
@@ -656,7 +656,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		return `OK: ${selected.id} via ${route.transport} in ${group.name} (${response.status})`;
 	}
 
-	private async pickInfiniAITestModel(
+	private async pickGenStudioTestModel(
 		entry: ModelCacheEntry,
 		candidates: readonly LanguageModelChatInformation[],
 		token: CancellationToken
@@ -665,7 +665,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			return candidates[0];
 		}
 		const routeConfigs = this.getRouteConfigs();
-		const picks = candidates.map<InfiniAITestModelPick>((info) => {
+		const picks = candidates.map<GenStudioTestModelPick>((info) => {
 			const model = entry.models.find((candidate) => candidate.id === info.id);
 			const route =
 				entry.policies?.get(info.id)?.route ?? resolveModelRoute(this.toModelInfo(info, model), routeConfigs);
@@ -839,11 +839,11 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	}
 
 	private createCacheEntry(
-		discovery: NormalizedInfiniAIModelsResponse,
+		discovery: NormalizedGenStudioModelsResponse,
 		key: string,
 		fetchedAt: number
 	): ModelCacheEntry {
-		const selection = selectInfiniAIChatModels(discovery.models);
+		const selection = selectGenStudioChatModels(discovery.models);
 		const routeConfigs = this.getRouteConfigs();
 		const policies = new Map<string, ResolvedModelPolicy>();
 		const enrichedModels = selection.models.map(enrichModelWithBuiltInMetadata);
@@ -889,10 +889,10 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		return entry;
 	}
 
-	private fallbackPolicy(model: InfiniAIModelInfo) {
+	private fallbackPolicy(model: GenStudioModelInfo) {
 		return this.policyFor(model, model, resolveModelRoute(model, this.getRouteConfigs()));
 	}
-	private policyFor(raw: InfiniAIModelInfo, model: InfiniAIModelInfo, route: ModelRoute): ResolvedModelPolicy {
+	private policyFor(raw: GenStudioModelInfo, model: GenStudioModelInfo, route: ModelRoute): ResolvedModelPolicy {
 		const cfg = vscode.workspace.getConfiguration("infiniai");
 		return resolveModelPolicy(raw, model, route, {
 			images: {
@@ -947,7 +947,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			.join(" · ");
 	}
 	private toLanguageModelInfo(
-		model: InfiniAIModelInfo,
+		model: GenStudioModelInfo,
 		route: ModelRoute,
 		policy = this.policyFor(model, model, route)
 	): LanguageModelChatInformation {
@@ -960,13 +960,13 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		// The advertised/default output is capped (PRACTICAL_MAX_OUTPUT_TOKENS), but the
 		// per-model configuration schema keeps the provider's real ceiling so users can
 		// explicitly opt into longer completions.
-		const modelConfigSchema = buildInfiniAIModelConfigurationSchema(
+		const modelConfigSchema = buildGenStudioModelConfigurationSchema(
 			model,
 			providerMaxOutput ?? maxOutput,
 			route.transport,
 			translateModelConfiguration
 		);
-		const modelTypeLabel = formatInfiniAIModelType(model.model_type);
+		const modelTypeLabel = formatGenStudioModelType(model.model_type);
 		const defaultTooltip = [
 			`InfiniAI Model ${model.id}`,
 			modelTypeLabel ? `Type: ${modelTypeLabel}` : undefined,
@@ -991,7 +991,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				),
 				detail: model.detail ?? defaultDetail.join(" · "),
 				family: model.family ?? inferModelFamily(model.id),
-				version: resolveInfiniAIModelVersion(model),
+				version: resolveGenStudioModelVersion(model),
 				maxInputTokens: maxInput,
 				maxOutputTokens: maxOutput,
 				capabilities: {
@@ -1014,10 +1014,10 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 
 	private toModelInfo(
 		model: LanguageModelChatInformation,
-		infiniAIModel: InfiniAIModelInfo | undefined
-	): InfiniAIModelInfo {
+		genStudioModel: GenStudioModelInfo | undefined
+	): GenStudioModelInfo {
 		return (
-			infiniAIModel ?? {
+			genStudioModel ?? {
 				id: model.id,
 				object: "model",
 				created: Number(model.version) || 0,
@@ -1036,7 +1036,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		progress: Progress<vscode.LanguageModelResponsePart>,
 		token: CancellationToken,
 		apiKey: string,
-		infiniAIModel: InfiniAIModelInfo | undefined,
+		genStudioModel: GenStudioModelInfo | undefined,
 		policy: ResolvedModelPolicy
 	): Promise<void> {
 		const {
@@ -1047,8 +1047,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		const converter = new OpenaiApi();
 		const openaiMessages = converter.convertMessages(messages, { includeReasoningInRequest: false });
 
-		const modelConfiguration = resolveInfiniAIModelConfiguration(options, {
-			maxOutputTokens: resolveProviderMaxOutputTokens(infiniAIModel, model.maxOutputTokens),
+		const modelConfiguration = resolveGenStudioModelConfiguration(options, {
+			maxOutputTokens: resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
 		});
 		const {
 			defaultRequestThinkingMode,
@@ -1168,7 +1168,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			};
 			requestBody = openaiApi.prepareRequestBody(
 				requestBody,
-				infiniAIModel,
+				genStudioModel,
 				options,
 				replayDecision.allowThinkingRoundTrip,
 				policy.providerMaxOutput ?? model.maxOutputTokens
@@ -1277,7 +1277,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		progress: Progress<vscode.LanguageModelResponsePart>,
 		token: CancellationToken,
 		apiKey: string,
-		infiniAIModel: InfiniAIModelInfo | undefined,
+		genStudioModel: GenStudioModelInfo | undefined,
 		policy: ResolvedModelPolicy
 	): Promise<void> {
 		const {
@@ -1292,8 +1292,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			joinAssistantFragments: reasoningProfile.replayScope === "all-assistant-messages",
 		});
 
-		const modelConfiguration = resolveInfiniAIModelConfiguration(options, {
-			maxOutputTokens: resolveProviderMaxOutputTokens(infiniAIModel, model.maxOutputTokens),
+		const modelConfiguration = resolveGenStudioModelConfiguration(options, {
+			maxOutputTokens: resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
 		});
 		const {
 			defaultRequestThinkingMode,
@@ -1380,7 +1380,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			};
 			requestBody = anthropicApi.prepareRequestBody(
 				requestBody,
-				infiniAIModel,
+				genStudioModel,
 				options,
 				policy.providerMaxOutput ?? model.maxOutputTokens
 			);
@@ -1474,7 +1474,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		progress: Progress<vscode.LanguageModelResponsePart>,
 		token: CancellationToken,
 		apiKey: string,
-		infiniAIModel: InfiniAIModelInfo | undefined,
+		genStudioModel: GenStudioModelInfo | undefined,
 		route: ModelRoute
 	): Promise<void> {
 		const vertexApi = new VertexApi();
@@ -1487,9 +1487,9 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		};
 		requestBody = vertexApi.prepareRequestBody(
 			requestBody,
-			infiniAIModel,
+			genStudioModel,
 			options,
-			resolveProviderMaxOutputTokens(infiniAIModel, model.maxOutputTokens)
+			resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens)
 		);
 		const response = await this.postJsonWithRetry(
 			this.requestUrl(route, model.id),

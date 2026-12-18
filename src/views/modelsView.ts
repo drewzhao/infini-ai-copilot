@@ -20,7 +20,7 @@ import {
 	OPEN_MANAGE_MODELS_COMMAND,
 	showAddProviderGroupGuide,
 } from "../providerGroupOnboarding";
-import { InfiniAIChatModelProvider, type InfiniAIModelDescription } from "../provider";
+import { GenStudioChatModelProvider, type GenStudioModelDescription } from "../provider";
 import {
 	endpointKindForTransport,
 	getExactModelRouteOverride,
@@ -127,13 +127,13 @@ function formatToolCallingSource(source: ToolCallingCapabilitySource): string {
 	}
 }
 
-function isProtocolSwitchCandidate(model: InfiniAIModelDescription, rawRoutes: unknown): boolean {
+function isProtocolSwitchCandidate(model: GenStudioModelDescription, rawRoutes: unknown): boolean {
 	const exact = getExactModelRouteOverride(rawRoutes, model.id);
 	return model.defaultTransport === "anthropic" || exact?.transport === "openai" || exact?.transport === "anthropic";
 }
 
 function effectiveRouteAfterChange(
-	model: InfiniAIModelDescription,
+	model: GenStudioModelDescription,
 	rawRoutes: unknown
 ): { transport: string; source: ModelRoute["source"]; endpointKind: ModelEndpointKind } {
 	const matched = parseModelRouteConfigs(rawRoutes).find((route) => matchesRoutePattern(model.id, route.pattern));
@@ -151,14 +151,14 @@ function effectiveRouteAfterChange(
 	};
 }
 
-export class InfiniAIModelsTreeProvider implements vscode.TreeDataProvider<InfiniNode>, vscode.Disposable {
+export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<InfiniNode>, vscode.Disposable {
 	private readonly _onDidChangeTreeData = new vscode.EventEmitter<InfiniNode | undefined>();
 	readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
 
 	private readonly _disposables: vscode.Disposable[] = [];
 
 	constructor(
-		private readonly provider: InfiniAIChatModelProvider,
+		private readonly provider: GenStudioChatModelProvider,
 		private readonly output?: vscode.OutputChannel | vscode.LogOutputChannel
 	) {
 		this._disposables.push(
@@ -384,11 +384,11 @@ export class InfiniAIModelsTreeProvider implements vscode.TreeDataProvider<Infin
 	}
 }
 
-export function registerInfiniAIModelsTreeView(
-	provider: InfiniAIChatModelProvider,
+export function registerGenStudioModelsTreeView(
+	provider: GenStudioChatModelProvider,
 	output?: vscode.OutputChannel | vscode.LogOutputChannel
 ): vscode.Disposable {
-	const treeDataProvider = new InfiniAIModelsTreeProvider(provider, output);
+	const treeDataProvider = new GenStudioModelsTreeProvider(provider, output);
 	const view = vscode.window.createTreeView("infiniai.modelsView", {
 		treeDataProvider,
 		showCollapseAll: true,
@@ -489,7 +489,7 @@ export function registerInfiniAIModelsTreeView(
 }
 
 interface ProtocolModelPick extends vscode.QuickPickItem {
-	readonly model: InfiniAIModelDescription;
+	readonly model: GenStudioModelDescription;
 }
 
 interface ProtocolActionPick extends vscode.QuickPickItem {
@@ -498,7 +498,7 @@ interface ProtocolActionPick extends vscode.QuickPickItem {
 }
 
 interface AgentEligibilityModelPick extends vscode.QuickPickItem {
-	readonly model: InfiniAIModelDescription;
+	readonly model: GenStudioModelDescription;
 }
 
 interface AgentEligibilityActionPick extends vscode.QuickPickItem {
@@ -508,7 +508,7 @@ interface AgentEligibilityActionPick extends vscode.QuickPickItem {
 const TOOL_CALLING_ENABLE_SETTING = "toolCallingModels";
 const TOOL_CALLING_DISABLE_SETTING = "disableToolCallingModels";
 
-function currentAgentEligibilityLabel(model: InfiniAIModelDescription): string {
+function currentAgentEligibilityLabel(model: GenStudioModelDescription): string {
 	return vscode.l10n.t(
 		"{0} ({1})",
 		model.toolCalling ? vscode.l10n.t("Agent enabled") : vscode.l10n.t("Agent disabled"),
@@ -518,8 +518,8 @@ function currentAgentEligibilityLabel(model: InfiniAIModelDescription): string {
 
 async function resolveAgentEligibilityModel(
 	node: InfiniNode | undefined,
-	provider: InfiniAIChatModelProvider
-): Promise<InfiniAIModelDescription | undefined> {
+	provider: GenStudioChatModelProvider
+): Promise<GenStudioModelDescription | undefined> {
 	const cancel = new vscode.CancellationTokenSource();
 	try {
 		const models = await provider.getModelDescriptions(false, cancel.token);
@@ -527,7 +527,7 @@ async function resolveAgentEligibilityModel(
 			return models.find((candidate) => candidate.id === node.id && candidate.group === node.group);
 		}
 
-		const byId = new Map<string, InfiniAIModelDescription[]>();
+		const byId = new Map<string, GenStudioModelDescription[]>();
 		for (const model of models) {
 			const entries = byId.get(model.id) ?? [];
 			entries.push(model);
@@ -599,8 +599,8 @@ async function showWildcardOverrideConflict(modelId: string, patterns: readonly 
 }
 
 async function configureAgentEligibility(
-	model: InfiniAIModelDescription,
-	treeDataProvider: InfiniAIModelsTreeProvider
+	model: GenStudioModelDescription,
+	treeDataProvider: GenStudioModelsTreeProvider
 ): Promise<void> {
 	const automaticDescription =
 		model.toolCallingSource === "user-enabled" || model.toolCallingSource === "user-disabled"
@@ -684,8 +684,8 @@ async function configureAgentEligibility(
 
 async function resolveProtocolModel(
 	node: InfiniNode | undefined,
-	provider: InfiniAIChatModelProvider
-): Promise<InfiniAIModelDescription | undefined> {
+	provider: GenStudioChatModelProvider
+): Promise<GenStudioModelDescription | undefined> {
 	const cancel = new vscode.CancellationTokenSource();
 	try {
 		const models = await provider.getModelDescriptions(false, cancel.token);
@@ -729,8 +729,8 @@ async function resolveProtocolModel(
 }
 
 async function switchModelProtocol(
-	model: InfiniAIModelDescription,
-	treeDataProvider: InfiniAIModelsTreeProvider
+	model: GenStudioModelDescription,
+	treeDataProvider: GenStudioModelsTreeProvider
 ): Promise<void> {
 	const config = vscode.workspace.getConfiguration("infiniai");
 	const rawRoutes = config.get<unknown>("modelRoutes", []);
@@ -781,7 +781,7 @@ async function switchModelProtocol(
 
 async function resolveModelId(
 	node: InfiniNode | undefined,
-	provider: InfiniAIChatModelProvider,
+	provider: GenStudioChatModelProvider,
 	hiddenOnly: boolean
 ): Promise<string | undefined> {
 	if (node?.kind === "model") {

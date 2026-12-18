@@ -1,12 +1,12 @@
 import * as vscode from "vscode";
-import { InfiniAIChatModelProvider } from "./provider";
+import { GenStudioChatModelProvider } from "./provider";
 import { initStatusBar } from "./statusBar";
-import { registerInfiniAIChatParticipant } from "./participant";
+import { registerGenStudioChatParticipant } from "./participant";
 import { logInfo, logWarn } from "./utils";
-import { registerInfiniAIModelsTreeView } from "./views/modelsView";
+import { registerGenStudioModelsTreeView } from "./views/modelsView";
 import { registerReplayCacheCommands } from "./views/replayCache";
-import { registerInfiniAIUsageDashboard } from "./views/usageDashboard";
-import { registerInfiniAILanguageStatus } from "./views/languageStatusItem";
+import { registerGenStudioUsageDashboard } from "./views/usageDashboard";
+import { registerGenStudioLanguageStatus } from "./views/languageStatusItem";
 import { getThinkingReplayStoreMode } from "./thinkingMode";
 import { thinkingReplayStore } from "./thinkingReplayStore";
 import { openReplayStorage } from "./replayEncryption";
@@ -63,19 +63,19 @@ export async function activate(context: vscode.ExtensionContext) {
 	let replayStorage = await configureThinkingReplayStore(context, output);
 	let replaySetup = Promise.resolve();
 
-	const provider = new InfiniAIChatModelProvider(ua, tokenCountStatusBarItem, output);
+	const provider = new GenStudioChatModelProvider(ua, tokenCountStatusBarItem, output);
 	// Register the InfiniAI provider under the vendor id used in package.json
 	context.subscriptions.push(
 		provider,
 		vscode.lm.registerLanguageModelChatProvider("infiniai", provider),
-		registerInfiniAIChatParticipant(provider, output, () => replayStorage.mode),
-		registerInfiniAIModelsTreeView(provider, output),
+		registerGenStudioChatParticipant(provider, output, () => replayStorage.mode),
+		registerGenStudioModelsTreeView(provider, output),
 		registerReplayCacheCommands(thinkingReplayStore, !!context.storageUri, async () => {
 			await replaySetup;
 			return replayStorage;
 		}),
-		registerInfiniAIUsageDashboard(context, provider),
-		registerInfiniAILanguageStatus(provider),
+		registerGenStudioUsageDashboard(context, provider),
+		registerGenStudioLanguageStatus(provider),
 		vscode.workspace.onDidChangeConfiguration((event) => {
 			if (DISCOVERY_CONFIGURATION_KEYS.some((key) => event.affectsConfiguration(key))) {
 				provider.refreshModels();

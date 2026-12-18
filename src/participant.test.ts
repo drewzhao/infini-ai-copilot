@@ -83,7 +83,7 @@ function token() {
 describe("chat participant", () => {
 	it("reports sanitized doctor output", async () => {
 		const loaded = loadParticipant();
-		const participant = loaded.module.registerInfiniAIChatParticipant(
+		const participant = loaded.module.registerGenStudioChatParticipant(
 			{
 				getDiagnostics: async () => ({
 					vscodeVersion: "1.117.0",
@@ -132,7 +132,7 @@ describe("chat participant", () => {
 
 	it("reports the active memory fallback when encrypted storage is unavailable", async () => {
 		const loaded = loadParticipant();
-		loaded.module.registerInfiniAIChatParticipant(
+		loaded.module.registerGenStudioChatParticipant(
 			{ getDiagnostics: async () => ({ groups: [] }) } as any,
 			{ appendLine() {} } as any,
 			() => "memory"
@@ -156,7 +156,7 @@ describe("chat participant", () => {
 			tools: { included: 1, eligible: 1 },
 			empty: 1,
 		};
-		loaded.module.registerInfiniAIChatParticipant(
+		loaded.module.registerGenStudioChatParticipant(
 			{
 				getDiagnostics: async () => ({
 					groups: [],
@@ -188,7 +188,7 @@ describe("chat participant", () => {
 	it("refreshes and lists models", async () => {
 		const loaded = loadParticipant();
 		let refreshValue: boolean | undefined;
-		loaded.module.registerInfiniAIChatParticipant(
+		loaded.module.registerGenStudioChatParticipant(
 			{
 				getModelDescriptions: async (refresh: boolean) => {
 					refreshValue = refresh;
@@ -221,7 +221,7 @@ describe("chat participant", () => {
 
 	it("shows command help by default", async () => {
 		const loaded = loadParticipant();
-		loaded.module.registerInfiniAIChatParticipant({} as any, { appendLine() {} } as any);
+		loaded.module.registerGenStudioChatParticipant({} as any, { appendLine() {} } as any);
 
 		const out = stream();
 		await loaded.getHandler()({ command: undefined, prompt: "" }, {}, out.stream, token());

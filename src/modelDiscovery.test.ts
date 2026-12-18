@@ -1,13 +1,13 @@
 import assert from "assert/strict";
 
 import {
-	classifyInfiniAIModelType,
-	formatInfiniAIModelType,
-	normalizeInfiniAIModelsResponse,
-	resolveInfiniAIModelVersion,
-	selectInfiniAIChatModels,
+	classifyGenStudioModelType,
+	formatGenStudioModelType,
+	normalizeGenStudioModelsResponse,
+	resolveGenStudioModelVersion,
+	selectGenStudioChatModels,
 } from "./modelDiscovery";
-import type { InfiniAIModelInfo } from "./types";
+import type { GenStudioModelInfo } from "./types";
 
 function modelRow(id: string, modelType: string, overrides: Record<string, unknown> = {}): Record<string, unknown> {
 	return {
@@ -24,7 +24,7 @@ function modelRow(id: string, modelType: string, overrides: Record<string, unkno
 
 describe("InfiniAI model discovery", () => {
 	it("validates and normalizes the live list response", () => {
-		const normalized = normalizeInfiniAIModelsResponse({
+		const normalized = normalizeGenStudioModelsResponse({
 			object: "list",
 			data: [
 				modelRow(" model-a ", "大语言模型", {
@@ -68,7 +68,7 @@ describe("InfiniAI model discovery", () => {
 	});
 
 	it("accepts the validated legacy nested list envelope", () => {
-		const normalized = normalizeInfiniAIModelsResponse({
+		const normalized = normalizeGenStudioModelsResponse({
 			code: 0,
 			data: {
 				object: "list",
@@ -86,7 +86,7 @@ describe("InfiniAI model discovery", () => {
 	});
 
 	it("normalizes explicit image-input capability flags", () => {
-		const normalized = normalizeInfiniAIModelsResponse({
+		const normalized = normalizeGenStudioModelsResponse({
 			object: "list",
 			data: [
 				modelRow("vision-on", "多模态模型", { supports_image_in: true }),
@@ -105,7 +105,7 @@ describe("InfiniAI model discovery", () => {
 	});
 
 	it("rejects envelopes that do not identify an InfiniAI model list", () => {
-		const normalized = normalizeInfiniAIModelsResponse({
+		const normalized = normalizeGenStudioModelsResponse({
 			data: [modelRow("model-a", "大语言模型")],
 		});
 
@@ -124,9 +124,9 @@ describe("InfiniAI model discovery", () => {
 			modelRow("embedding", "向量模型"),
 			modelRow("reranker", "重排序模型"),
 			modelRow("future", "未来模型"),
-		] as unknown as InfiniAIModelInfo[];
+		] as unknown as GenStudioModelInfo[];
 
-		const selected = selectInfiniAIChatModels(models);
+		const selected = selectGenStudioChatModels(models);
 
 		assert.deepEqual(
 			selected.models.map((model) => model.id),
@@ -138,17 +138,17 @@ describe("InfiniAI model discovery", () => {
 	});
 
 	it("classifies and labels model types without inferring input modality", () => {
-		assert.equal(classifyInfiniAIModelType("大语言模型"), "chat");
-		assert.equal(classifyInfiniAIModelType("多模态模型"), "chat");
-		assert.equal(classifyInfiniAIModelType("生图大模型"), "non-chat");
-		assert.equal(classifyInfiniAIModelType(undefined), "unknown");
-		assert.equal(formatInfiniAIModelType("多模态模型"), "Multimodal model");
-		assert.equal(formatInfiniAIModelType("未来模型"), "未来模型");
+		assert.equal(classifyGenStudioModelType("大语言模型"), "chat");
+		assert.equal(classifyGenStudioModelType("多模态模型"), "chat");
+		assert.equal(classifyGenStudioModelType("生图大模型"), "non-chat");
+		assert.equal(classifyGenStudioModelType(undefined), "unknown");
+		assert.equal(formatGenStudioModelType("多模态模型"), "Multimodal model");
+		assert.equal(formatGenStudioModelType("未来模型"), "未来模型");
 	});
 
 	it("does not expose placeholder creation values as model versions", () => {
-		assert.equal(resolveInfiniAIModelVersion({ created: 0 }), "1.0.0");
-		assert.equal(resolveInfiniAIModelVersion({ created: 1720000000 }), "1720000000");
-		assert.equal(resolveInfiniAIModelVersion({ created: 0, version: " current " }), "current");
+		assert.equal(resolveGenStudioModelVersion({ created: 0 }), "1.0.0");
+		assert.equal(resolveGenStudioModelVersion({ created: 1720000000 }), "1720000000");
+		assert.equal(resolveGenStudioModelVersion({ created: 0, version: " current " }), "current");
 	});
 });

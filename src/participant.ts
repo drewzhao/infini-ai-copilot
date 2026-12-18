@@ -1,10 +1,10 @@
 import * as vscode from "vscode";
 
 import type { ReplaySnapshot } from "./replayDiagnostics";
-import { InfiniAIChatModelProvider } from "./provider";
+import { GenStudioChatModelProvider } from "./provider";
 import { getThinkingReplayStoreMode } from "./thinkingMode";
 import { thinkingReplayStore } from "./thinkingReplayStore";
-import { InfiniAILogger, logError, sanitizeForLog } from "./utils";
+import { GenStudioLogger, logError, sanitizeForLog } from "./utils";
 
 function boolText(value: boolean): string {
 	return value ? vscode.l10n.t("yes") : vscode.l10n.t("no");
@@ -79,9 +79,9 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 				]),
 	];
 }
-export function registerInfiniAIChatParticipant(
-	provider: InfiniAIChatModelProvider,
-	output: InfiniAILogger,
+export function registerGenStudioChatParticipant(
+	provider: GenStudioChatModelProvider,
+	output: GenStudioLogger,
 	getActiveReplayMode = getThinkingReplayStoreMode
 ): vscode.Disposable {
 	const participant = vscode.chat.createChatParticipant("infiniai", async (request, _context, stream, token) => {

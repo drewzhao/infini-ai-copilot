@@ -1,12 +1,12 @@
 import type { LanguageModelChatInformation } from "vscode";
 
-import type { InfiniAIModelInfo } from "./types";
+import type { GenStudioModelInfo } from "./types";
 
-export function getVisibleInfiniAITestModels(
+export function getVisibleGenStudioTestModels(
 	infos: readonly LanguageModelChatInformation[],
-	models: readonly InfiniAIModelInfo[],
+	models: readonly GenStudioModelInfo[],
 	isHidden: (modelId: string) => boolean
 ): LanguageModelChatInformation[] {
-	const infiniAIModelIds = new Set(models.map((model) => model.id));
-	return infos.filter((info) => infiniAIModelIds.has(info.id) && !isHidden(info.id));
+	const genStudioModelIds = new Set(models.map((model) => model.id));
+	return infos.filter((info) => genStudioModelIds.has(info.id) && !isHidden(info.id));
 }

@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 
-import { ChatUsageEvent, InfiniAIChatModelProvider } from "../provider";
+import { ChatUsageEvent, GenStudioChatModelProvider } from "../provider";
 import { summarizeUsage, type RoutedUsage } from "../usageMetrics";
 
 const STATE_KEY = "infiniai.usageRecords.v1";
@@ -17,7 +17,7 @@ function csvLabel(label: string): string {
 	return /[,"\n\r]/.test(safe) ? '"' + safe.replaceAll('"', '""') + '"' : safe;
 }
 
-export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvider, vscode.Disposable {
+export class GenStudioUsageDashboardProvider implements vscode.WebviewViewProvider, vscode.Disposable {
 	public static readonly viewType = "infiniai.usageView";
 
 	private _view?: vscode.WebviewView;
@@ -26,7 +26,7 @@ export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvide
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
-		private readonly provider: InfiniAIChatModelProvider
+		private readonly provider: GenStudioChatModelProvider
 	) {
 		this._records = this.loadRecords();
 		this._disposables.push(
@@ -387,11 +387,11 @@ function randomNonce(): string {
 	return result;
 }
 
-export function registerInfiniAIUsageDashboard(
+export function registerGenStudioUsageDashboard(
 	context: vscode.ExtensionContext,
-	provider: InfiniAIChatModelProvider
+	provider: GenStudioChatModelProvider
 ): vscode.Disposable {
-	const dashboard = new InfiniAIUsageDashboardProvider(context, provider);
-	const registration = vscode.window.registerWebviewViewProvider(InfiniAIUsageDashboardProvider.viewType, dashboard);
+	const dashboard = new GenStudioUsageDashboardProvider(context, provider);
+	const registration = vscode.window.registerWebviewViewProvider(GenStudioUsageDashboardProvider.viewType, dashboard);
 	return vscode.Disposable.from(registration, dashboard);
 }

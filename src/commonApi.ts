@@ -10,7 +10,7 @@ import * as vscode from "vscode";
 import type { OpenAIChatMessage } from "./openai/openaiTypes";
 import type { AnthropicMessage } from "./anthropic/anthropicTypes";
 import type { VertexContent } from "./vertex/vertexTypes";
-import { InfiniAIModelInfo } from "./types";
+import { GenStudioModelInfo } from "./types";
 import { tryParseJSONObject } from "./utils";
 import { getThinkingPartCtor } from "./proposedApi";
 
@@ -101,7 +101,7 @@ export abstract class CommonApi {
 	 */
 	abstract prepareRequestBody(
 		rb: any,
-		um: InfiniAIModelInfo | undefined,
+		um: GenStudioModelInfo | undefined,
 		options: ProvideLanguageModelChatResponseOptions
 	): any;
 

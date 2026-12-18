@@ -7,7 +7,7 @@ import {
 	type ReasoningEffortLevel,
 } from "./reasoningDialect";
 import { applyReasoningRequestControls } from "./reasoningRequest";
-import type { InfiniAIModelInfo, ModelTransport } from "./types";
+import type { GenStudioModelInfo, ModelTransport } from "./types";
 
 type ModelConfigurationRecord = Record<string, unknown>;
 type TranslationArgument = string | number | boolean;
@@ -17,13 +17,13 @@ export type ReasoningEffort = ReasoningEffortLevel;
 export type ThinkingMode = "enabled" | "disabled";
 const DEFAULT_REASONING_EFFORT_LEVELS: readonly ReasoningEffort[] = ["low", "medium", "high"];
 
-export interface InfiniAIModelConfiguration {
+export interface GenStudioModelConfiguration {
 	readonly maxOutputTokens?: number;
 	readonly reasoningEffort?: ReasoningEffort;
 	readonly thinkingMode?: ThinkingMode;
 }
 
-export interface InfiniAIModelConfigurationPropertySchema {
+export interface GenStudioModelConfigurationPropertySchema {
 	readonly type: "string" | "number";
 	readonly title: string;
 	readonly description?: string;
@@ -36,15 +36,15 @@ export interface InfiniAIModelConfigurationPropertySchema {
 	readonly maximum?: number;
 }
 
-export interface InfiniAIModelConfigurationSchema {
-	readonly properties: Record<string, InfiniAIModelConfigurationPropertySchema>;
+export interface GenStudioModelConfigurationSchema {
+	readonly properties: Record<string, GenStudioModelConfigurationPropertySchema>;
 }
 
 export interface ApplyOpenAIModelConfigurationOptions {
 	readonly useDefaultReasoningEffort?: boolean;
 }
 
-export interface InfiniAIModelConfigurationConstraints {
+export interface GenStudioModelConfigurationConstraints {
 	readonly maxOutputTokens?: number;
 }
 
@@ -55,7 +55,7 @@ function defaultTranslate(message: string, ...args: readonly TranslationArgument
 	});
 }
 
-function getConfigurableControlLabels(schema: InfiniAIModelConfigurationSchema): string[] {
+function getConfigurableControlLabels(schema: GenStudioModelConfigurationSchema): string[] {
 	return Object.values(schema.properties)
 		.filter((property) => Array.isArray(property.enum) && property.enum.length >= 2)
 		.map((property) => property.title ?? property.description)
@@ -218,12 +218,12 @@ function readRawModelConfiguration(options: ProvideLanguageModelChatResponseOpti
 	};
 }
 
-export function resolveInfiniAIModelConfiguration(
+export function resolveGenStudioModelConfiguration(
 	options: ProvideLanguageModelChatResponseOptions,
-	constraints: InfiniAIModelConfigurationConstraints = {}
-): InfiniAIModelConfiguration {
+	constraints: GenStudioModelConfigurationConstraints = {}
+): GenStudioModelConfiguration {
 	const raw = readRawModelConfiguration(options);
-	const resolved: InfiniAIModelConfiguration = {
+	const resolved: GenStudioModelConfiguration = {
 		maxOutputTokens: normalizeMaxOutputTokens(raw.maxOutputTokens, constraints.maxOutputTokens),
 		reasoningEffort: normalizeReasoningEffort(raw.reasoningEffort),
 		thinkingMode: normalizeThinkingMode(raw.thinkingMode),
@@ -231,18 +231,18 @@ export function resolveInfiniAIModelConfiguration(
 	return Object.fromEntries(Object.entries(resolved).filter(([, value]) => value !== undefined));
 }
 
-export function buildInfiniAIModelConfigurationSchema(
-	model: InfiniAIModelInfo,
+export function buildGenStudioModelConfigurationSchema(
+	model: GenStudioModelInfo,
 	maxOutputTokens: number,
 	transport: ModelTransport = "openai",
 	translate: ModelConfigurationTranslate = defaultTranslate
-): InfiniAIModelConfigurationSchema {
+): GenStudioModelConfigurationSchema {
 	const profile = resolveReasoningDialectProfile({ modelId: model.id, transport });
 	const outputChoices = getMaxOutputTokenChoices(maxOutputTokens);
 	const outputLabels = outputChoices.map((value) =>
 		value === 0 ? translate("Model default") : formatTokenLabel(value)
 	);
-	const properties: Record<string, InfiniAIModelConfigurationPropertySchema> = {
+	const properties: Record<string, GenStudioModelConfigurationPropertySchema> = {
 		maxOutputTokens: {
 			type: "number",
 			title: translate("Max output tokens"),
@@ -301,7 +301,7 @@ export function buildInfiniAIModelConfigurationSchema(
 
 export function appendModelConfigurationSummaryToTooltip(
 	tooltip: string,
-	schema: InfiniAIModelConfigurationSchema,
+	schema: GenStudioModelConfigurationSchema,
 	translate: ModelConfigurationTranslate = defaultTranslate
 ): string {
 	const labels = getConfigurableControlLabels(schema);
@@ -317,7 +317,7 @@ export function appendModelConfigurationSummaryToTooltip(
 
 export function applyOpenAIModelConfiguration(
 	body: Record<string, unknown>,
-	configuration: InfiniAIModelConfiguration,
+	configuration: GenStudioModelConfiguration,
 	profile?: ReasoningDialectProfile,
 	options: ApplyOpenAIModelConfigurationOptions = {}
 ): void {
@@ -352,7 +352,7 @@ export function applyOpenAIModelConfiguration(
 
 export function applyAnthropicModelConfiguration(
 	body: Record<string, unknown>,
-	configuration: InfiniAIModelConfiguration,
+	configuration: GenStudioModelConfiguration,
 	modelOrProfile?: string | ReasoningDialectProfile
 ): void {
 	if (configuration.maxOutputTokens !== undefined) {
@@ -384,7 +384,7 @@ export function applyAnthropicModelConfiguration(
 
 export function applyVertexModelConfiguration(
 	body: { generationConfig?: { maxOutputTokens?: number } },
-	configuration: InfiniAIModelConfiguration
+	configuration: GenStudioModelConfiguration
 ): void {
 	if (configuration.maxOutputTokens === undefined) {
 		return;

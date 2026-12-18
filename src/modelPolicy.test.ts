@@ -1,10 +1,10 @@
 import assert from "assert/strict";
 import { enrichModelWithBuiltInMetadata } from "./catalogMetadata";
 import { resolveModelPolicy, resolveReplayControls, type PolicySettings } from "./modelPolicy";
-import { normalizeInfiniAIModelsResponse } from "./modelDiscovery";
+import { normalizeGenStudioModelsResponse } from "./modelDiscovery";
 import { DEFAULT_DISABLE_THINKING_PATTERNS, DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS } from "./thinkingMode";
 import { replayBaseline } from "./verifiedReplay";
-import type { InfiniAIModelInfo, ModelRoute } from "./types";
+import type { GenStudioModelInfo, ModelRoute } from "./types";
 
 const settings: PolicySettings = {
 	tools: {},
@@ -13,7 +13,7 @@ const settings: PolicySettings = {
 	disabled: DEFAULT_DISABLE_THINKING_PATTERNS,
 	enabledReplay: DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS,
 };
-function raw(id: string): InfiniAIModelInfo {
+function raw(id: string): GenStudioModelInfo {
 	return { id, object: "model", owned_by: "infini", created: 1 };
 }
 const chat: ModelRoute = {
@@ -77,7 +77,7 @@ describe("Model policy", () => {
 		assert.deepEqual(p.tools, { source: "api", enabled: false });
 	});
 	it("does not infer images or tools from a name, or trust a discovery-supplied credential destination", () => {
-		const result = normalizeInfiniAIModelsResponse({
+		const result = normalizeGenStudioModelsResponse({
 			object: "list",
 			data: [{ ...raw("new-vision"), baseUrl: "https://untrusted.invalid" }],
 		});

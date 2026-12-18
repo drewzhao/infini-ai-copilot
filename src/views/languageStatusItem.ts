@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 
-import { ChatUsageEvent, InfiniAIChatModelProvider } from "../provider";
+import { ChatUsageEvent, GenStudioChatModelProvider } from "../provider";
 
 const SELECTOR: vscode.DocumentSelector = [
 	{ scheme: "file" },
@@ -17,8 +17,8 @@ interface ModelMeta {
  * A LanguageStatusItem that surfaces the most recently used InfiniAI model and
  * its token-window utilization. Only renders for code documents.
  */
-export function registerInfiniAILanguageStatus(
-	provider: InfiniAIChatModelProvider
+export function registerGenStudioLanguageStatus(
+	provider: GenStudioChatModelProvider
 ): vscode.Disposable {
 	const item = vscode.languages.createLanguageStatusItem("infiniai.model", SELECTOR);
 	item.name = vscode.l10n.t("InfiniAI Model");
