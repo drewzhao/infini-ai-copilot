@@ -1,10 +1,12 @@
+import { defaultProfile } from "./providerProfile";
+import { getGenStudioConfiguration } from "./brandConfiguration";
 import * as vscode from "vscode";
 import { RetryConfig } from "./types";
 import { OpenAIFunctionToolDef } from "./openai/openaiTypes";
-import { normalizeInfiniAIModelsResponse, type NormalizedInfiniAIModelsResponse } from "./modelDiscovery";
+import { normalizeGenStudioModelsResponse, type NormalizedGenStudioModelsResponse } from "./modelDiscovery";
 import type { RequiredToolChoiceControl } from "./reasoningDialect";
 
-export type InfiniAILogger = vscode.OutputChannel | vscode.LogOutputChannel;
+export type GenStudioLogger = vscode.OutputChannel | vscode.LogOutputChannel;
 
 export class HttpError extends Error {
 	constructor(
@@ -61,37 +63,37 @@ export class StreamParseError extends ProviderProtocolError {
 }
 
 function hasLogMethod(
-	logger: InfiniAILogger,
+	logger: GenStudioLogger,
 	method: "trace" | "debug" | "info" | "warn" | "error"
 ): logger is vscode.LogOutputChannel {
 	return method in logger && typeof (logger as unknown as Record<string, unknown>)[method] === "function";
 }
 
-export function logTrace(logger: InfiniAILogger | undefined, message: string): void {
+export function logTrace(logger: GenStudioLogger | undefined, message: string): void {
 	if (!logger) return;
 	if (hasLogMethod(logger, "trace")) logger.trace(message);
 	else logger.appendLine(message);
 }
 
-export function logDebug(logger: InfiniAILogger | undefined, message: string): void {
+export function logDebug(logger: GenStudioLogger | undefined, message: string): void {
 	if (!logger) return;
 	if (hasLogMethod(logger, "debug")) logger.debug(message);
 	else logger.appendLine(message);
 }
 
-export function logInfo(logger: InfiniAILogger | undefined, message: string): void {
+export function logInfo(logger: GenStudioLogger | undefined, message: string): void {
 	if (!logger) return;
 	if (hasLogMethod(logger, "info")) logger.info(message);
 	else logger.appendLine(message);
 }
 
-export function logWarn(logger: InfiniAILogger | undefined, message: string): void {
+export function logWarn(logger: GenStudioLogger | undefined, message: string): void {
 	if (!logger) return;
 	if (hasLogMethod(logger, "warn")) logger.warn(message);
 	else logger.appendLine(message);
 }
 
-export function logError(logger: InfiniAILogger | undefined, message: string): void {
+export function logError(logger: GenStudioLogger | undefined, message: string): void {
 	if (!logger) return;
 	if (hasLogMethod(logger, "error")) logger.error(message);
 	else logger.appendLine(message);
@@ -129,7 +131,7 @@ function endpointForLog(url: string): string {
 }
 
 /**
- * Gateway trace identifiers, most useful first. The InfiniAI gateway returns
+ * Gateway trace identifiers, most useful first. The GenStudio gateway returns
  * `traceresponse` (W3C Trace Context) on every response, success or failure;
  * the request-id variants differ per route.
  */
@@ -220,10 +222,13 @@ export async function fetchWithCancellationAndTimeout<T>(
 	}
 	const controller = new AbortController();
 	let timedOut = false;
-	const timeout = setTimeout(() => {
-		timedOut = true;
-		controller.abort();
-	}, Math.max(1, timeoutMs));
+	const timeout = setTimeout(
+		() => {
+			timedOut = true;
+			controller.abort();
+		},
+		Math.max(1, timeoutMs)
+	);
 	const disposable = token.onCancellationRequested(() => controller.abort());
 	try {
 		const response = await fetch(input, { ...init, signal: controller.signal });
@@ -250,20 +255,19 @@ export async function fetchWithCancellationAndTimeout<T>(
 }
 
 /**
- * Fetch the list of models from InfiniAI API.
- * @param apiKey The InfiniAI API key used to authenticate.
+ * Fetch the list of models from GenStudio API.
+ * @param apiKey The GenStudio API key used to authenticate.
  */
 export async function fetchModels(
 	apiKey: string,
 	userAgent: string,
-	output: InfiniAILogger,
-	token: vscode.CancellationToken
-): Promise<NormalizedInfiniAIModelsResponse> {
-	const configured = vscode.workspace.getConfiguration("infiniai").get<string>("modelDiscoveryUrl", "").trim();
-	const modelsUrl = configured || "https://cloud.infini-ai.com/maas/v1/models";
+	output: GenStudioLogger,
+	token: vscode.CancellationToken,
+	modelsUrl = defaultProfile(getGenStudioConfiguration(vscode.workspace)).discovery
+): Promise<NormalizedGenStudioModelsResponse> {
 	const timeoutMs = Math.max(
 		1000,
-		vscode.workspace.getConfiguration("infiniai").get<number>("modelDiscoveryTimeoutMs", 15000)
+		getGenStudioConfiguration(vscode.workspace).get<number>("modelDiscoveryTimeoutMs", 15000)
 	);
 	logInfo(output, `Fetching models from ${endpointForLog(modelsUrl)}`);
 
@@ -272,6 +276,7 @@ export async function fetchModels(
 			modelsUrl,
 			{
 				method: "GET",
+				redirect: "error",
 				headers: {
 					Authorization: `Bearer ${apiKey}`,
 					"User-Agent": userAgent,
@@ -288,10 +293,10 @@ export async function fetchModels(
 					payload = await resp.json();
 				} catch (err) {
 					throw new ProviderProtocolError(
-						`InfiniAI models response was not valid JSON: ${err instanceof Error ? err.message : String(err)}`
+						`GenStudio models response was not valid JSON: ${err instanceof Error ? err.message : String(err)}`
 					);
 				}
-				const normalized = normalizeInfiniAIModelsResponse(payload);
+				const normalized = normalizeGenStudioModelsResponse(payload);
 				if (!normalized.ok) {
 					throw new ProviderProtocolError(normalized.error);
 				}
@@ -308,9 +313,9 @@ export async function fetchModels(
 		);
 	} catch (err) {
 		if (err instanceof Error) {
-			logError(output, `Failed to fetch InfiniAI models: ${sanitizeForLog(err.message)}`);
+			logError(output, `Failed to fetch GenStudio models: ${sanitizeForLog(err.message)}`);
 		} else {
-			logError(output, `Failed to fetch InfiniAI models: ${sanitizeForLog(String(err))}`);
+			logError(output, `Failed to fetch GenStudio models: ${sanitizeForLog(String(err))}`);
 		}
 		throw err;
 	}
@@ -387,7 +392,8 @@ export function collectToolResultText(pr: { content?: ReadonlyArray<unknown> }):
  */
 export function convertToolsToOpenAI(
 	options: vscode.ProvideLanguageModelChatResponseOptions,
-	requiredToolChoiceControl: RequiredToolChoiceControl = "specified-function"
+	requiredToolChoiceControl: RequiredToolChoiceControl = "specified-function",
+	stableDefinitions = false
 ): {
 	tools?: OpenAIFunctionToolDef[];
 	tool_choice?: "auto" | "required" | { type: "function"; function: { name: string } };
@@ -412,6 +418,12 @@ export function convertToolsToOpenAI(
 				},
 			} satisfies OpenAIFunctionToolDef;
 		});
+
+	// Stable, locale-independent order protects the prompt prefix across host
+	// restarts. Sort only our new array, never the host list, schema or history.
+	if (stableDefinitions) {
+		toolDefs.sort((a, b) => (a.function.name < b.function.name ? -1 : a.function.name > b.function.name ? 1 : 0));
+	}
 
 	let tool_choice: "auto" | "required" | { type: "function"; function: { name: string } } = "auto";
 	if (options.toolMode === vscode.LanguageModelChatToolMode.Required) {
@@ -461,8 +473,8 @@ export function createDataUrl(dataPart: vscode.LanguageModelDataPart): string {
  * @returns Retry configuration with default values.
  */
 export function createRetryConfig(): RetryConfig {
-	const config = vscode.workspace.getConfiguration();
-	const retryConfig = config.get<RetryConfig>("infiniai.retry", {
+	const config = getGenStudioConfiguration(vscode.workspace);
+	const retryConfig = config.get<RetryConfig>("retry", {
 		enabled: true,
 		max_attempts: RETRY_MAX_ATTEMPTS,
 		interval_ms: RETRY_INTERVAL_MS,
@@ -492,7 +504,7 @@ export async function executeWithRetry<T>(
 	fn: (attempt: number) => Promise<T>,
 	retryConfig: RetryConfig,
 	token: vscode.CancellationToken,
-	output?: InfiniAILogger
+	output?: GenStudioLogger
 ): Promise<T> {
 	if (!retryConfig.enabled) {
 		return await fn(1);

@@ -2,7 +2,7 @@ import assert from "assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
 
-import { BUILT_IN_INFINIAI_MODEL_METADATA } from "./generated/infiniaiCatalogMetadata.generated";
+import { BUILT_IN_GENSTUDIO_MODEL_METADATA } from "./generated/genstudioCatalogMetadata.generated";
 
 const REPO_ROOT = process.cwd();
 const PACKAGE_JSON_PATH = path.join(REPO_ROOT, "package.json");
@@ -50,13 +50,95 @@ function findObjectPathsWithKey(value: unknown, key: string, prefix = "$"): stri
 	];
 }
 
+describe("GenStudio upgrade compatibility", () => {
+	it("preserves extension, vendor and participant identities while advertising GenStudio", () => {
+		const pkg = readPackageJson();
+		assert.equal(pkg.publisher + "." + pkg.name, "drewzhao.infiniai-copilot");
+		const { languageModelChatProviders, chatParticipants, viewsContainers } = pkg.contributes;
+		assert.deepEqual(
+			languageModelChatProviders.map(({ vendor, displayName }: Record<string, string>) => [vendor, displayName]),
+			[["infiniai", "GenStudio"]]
+		);
+		const participant = chatParticipants[0];
+		assert.deepEqual([participant.id, participant.name, participant.fullName], ["infiniai", "genstudio", "GenStudio"]);
+		assert.equal(viewsContainers.activitybar[0].title, "GenStudio");
+		for (const file of ["package.nls.json", "package.nls.zh-cn.json"]) {
+			const labels = JSON.parse(readFileSync(path.join(REPO_ROOT, file), "utf8"));
+			assert.equal(labels["extension.displayName"], "GenStudio Provider for Copilot");
+			assert.ok(labels["configuration.legacy.description"]);
+			assert.match(labels["walkthrough.addProviderGroup.description"], /command:genstudio\.addProviderGroup/);
+		}
+	});
+
+	it("keeps legacy shortcut activation without adding duplicate command palette entries", () => {
+		const { contributes, activationEvents } = readPackageJson();
+		for (const { command, category } of contributes.commands) {
+			assert.match(command, /^genstudio\./);
+			assert.equal(category, "GenStudio");
+			assert.ok(activationEvents.includes("onCommand:" + command.replace(/^genstudio\./, "infiniai.")));
+		}
+	});
+
+	it("promotes the gateway and keeps only split endpoints and pacing as legacy GenStudio settings", () => {
+		const { properties } = readPackageJson().contributes.configuration;
+		const gateway = properties["genstudio.gatewayUrl"];
+		assert.equal(gateway.scope, "application");
+		assert.equal(gateway.default, "");
+		assert.equal(gateway.order, 1);
+		const names = ["anthropic.baseUrl", "baseUrl", "delay", "modelDiscoveryUrl"];
+		const deprecated = Object.keys(properties).filter(
+			(key) =>
+				key.startsWith("genstudio.") &&
+				(properties[key].deprecationMessage || properties[key].markdownDeprecationMessage)
+		);
+		assert.deepEqual(
+			deprecated.sort(),
+			names.map((name) => "genstudio." + name)
+		);
+		assert.equal(properties["genstudio.delay"].default, 0);
+		assert.equal(properties["genstudio.delay"].minimum, 0);
+		for (const file of ["package.nls.json", "package.nls.zh-cn.json"]) {
+			const labels = JSON.parse(readFileSync(path.join(REPO_ROOT, file), "utf8"));
+			for (const name of names) {
+				const current = properties["genstudio." + name];
+				const legacy = properties["infiniai." + name];
+				for (const setting of [current, legacy]) {
+					assert.equal(setting.deprecationMessageSeverity, "info", name);
+					const hint = labels[setting.deprecationMessage.slice(1, -1)];
+					assert.ok(hint && hint !== labels["configuration.legacy.description"], name);
+					if (name === "delay") {
+						assert.match(hint, /0/);
+					} else {
+						assert.match(hint, /genstudio\.gatewayUrl/);
+						assert.match(labels[setting.markdownDeprecationMessage.slice(1, -1)], /`#genstudio\.gatewayUrl#`/);
+					}
+				}
+			}
+		}
+	});
+
+	it("keeps the previous settings registered at the original scope without shadowing new defaults", () => {
+		const { properties } = readPackageJson().contributes.configuration;
+		const legacyKeys = Object.keys(properties).filter((k) => k.startsWith("infiniai."));
+		assert.equal(legacyKeys.length, 18);
+		for (const key of legacyKeys) {
+			const legacy = properties[key];
+			const current = properties[key.replace(/^infiniai\./, "genstudio.")];
+			assert.equal(legacy.type, current.type, key);
+			assert.equal(legacy.scope, current.scope, key);
+			assert.ok(legacy.deprecationMessage, key);
+			assert.equal(legacy.default, undefined, key);
+		}
+	});
+});
+
 describe("Stable API guardrails", () => {
 	it("uses only VS Code provider-group authentication", () => {
 		const pkg = readPackageJson();
 		assert.equal(pkg.contributes?.authentication, undefined);
 		assert.equal(
 			pkg.contributes?.commands?.some((command: Record<string, unknown>) =>
-				["infiniai.setApikey", "infiniai.signOut"].includes(String(command.command))
+				["genstudio.setApikey", "genstudio.signOut"].includes(String(command.command))
 			),
 			false
 		);
@@ -65,12 +147,12 @@ describe("Stable API guardrails", () => {
 	it("declares the unified endpoint defaults", () => {
 		const pkg = readPackageJson();
 		const properties = pkg.contributes?.configuration?.properties ?? {};
-		assert.equal(properties["infiniai.baseUrl"]?.default, "https://cloud.infini-ai.com/maas/v1");
-		assert.equal(properties["infiniai.anthropic.baseUrl"]?.default, "https://cloud.infini-ai.com/maas");
-		assert.equal(properties["infiniai.modelDiscoveryUrl"]?.default, "");
-		assert.equal(properties["infiniai.modelDiscoveryTimeoutMs"]?.default, 15000);
-		assert.deepEqual(properties["infiniai.toolCallingModels"]?.default, []);
-		assert.deepEqual(properties["infiniai.disableToolCallingModels"]?.default, []);
+		assert.equal(properties["genstudio.baseUrl"]?.default, "https://cloud.infini-ai.com/maas/v1");
+		assert.equal(properties["genstudio.anthropic.baseUrl"]?.default, "https://cloud.infini-ai.com/maas");
+		assert.equal(properties["genstudio.modelDiscoveryUrl"]?.default, "");
+		assert.equal(properties["genstudio.modelDiscoveryTimeoutMs"]?.default, 15000);
+		assert.deepEqual(properties["genstudio.toolCallingModels"]?.default, []);
+		assert.deepEqual(properties["genstudio.disableToolCallingModels"]?.default, []);
 	});
 
 	it("uses VS Code provider configuration instead of the deprecated management command", () => {
@@ -97,19 +179,19 @@ describe("Stable API guardrails", () => {
 	it("contributes guided provider-group onboarding without replacing VS Code credential management", () => {
 		const pkg = readPackageJson();
 		const commandIds = pkg.contributes?.commands?.map((command: Record<string, unknown>) => command.command) ?? [];
-		assert.ok(commandIds.includes("infiniai.addProviderGroup"));
+		assert.ok(commandIds.includes("genstudio.addProviderGroup"));
 
 		const walkthrough = pkg.contributes?.walkthroughs?.find(
-			(candidate: Record<string, unknown>) => candidate.id === "infiniai.gettingStarted"
+			(candidate: Record<string, unknown>) => candidate.id === "genstudio.gettingStarted"
 		);
 		assert.ok(walkthrough);
 		const steps = walkthrough.steps as Array<Record<string, unknown>>;
-		const providerGroupStep = steps.find((step) => step.id === "infiniai.gettingStarted.addProviderGroup") as Record<
+		const providerGroupStep = steps.find((step) => step.id === "genstudio.gettingStarted.addProviderGroup") as Record<
 			string,
 			unknown
 		>;
 		assert.ok(providerGroupStep);
-		assert.deepEqual(providerGroupStep.completionEvents, ["onCommand:infiniai.addProviderGroup"]);
+		assert.deepEqual(providerGroupStep.completionEvents, ["onCommand:genstudio.addProviderGroup"]);
 		assert.equal((providerGroupStep.media as Record<string, unknown>).markdown, "walkthroughs/provider-group.md");
 	});
 
@@ -126,9 +208,29 @@ describe("Stable API guardrails", () => {
 		}
 	});
 
+	it("keeps replay independent of proposed thinking parts and Copilot resume flags", () => {
+		for (const file of walkFiles(RUNTIME_SOURCE_ROOT)) {
+			const content = readFileSync(file, "utf8");
+			assert.doesNotMatch(content, /COPILOT_STRIP_REASONING_ON_RESUME/, file);
+			if (/replay/i.test(path.basename(file))) {
+				assert.doesNotMatch(content, /proposedApi|LanguageModelThinkingPart|vscode\.proposed/, file);
+			}
+		}
+	});
+
+	it("keeps replay persistence a user choice that workspace settings cannot override", () => {
+		const settings = readPackageJson().contributes.configuration;
+		const replay = (Array.isArray(settings) ? settings : [settings])
+			.map((section) => section.properties?.["genstudio.thinkingReplayStore"])
+			.find(Boolean);
+		assert.equal(replay?.scope, "application");
+		assert.equal(replay?.default, "localEncrypted");
+		assert.deepEqual(replay?.enum, ["localEncrypted", "memory"]);
+	});
+
 	it("does not ship hard-gated language model metadata fields", () => {
 		for (const field of HARD_GATED_METADATA_FIELDS) {
-			const paths = findObjectPathsWithKey(BUILT_IN_INFINIAI_MODEL_METADATA, field);
+			const paths = findObjectPathsWithKey(BUILT_IN_GENSTUDIO_MODEL_METADATA, field);
 			assert.deepEqual(paths, [], `${field} must not appear in built-in model metadata`);
 		}
 	});

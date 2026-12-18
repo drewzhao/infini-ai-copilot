@@ -8,6 +8,7 @@ const DEFAULT_ROUND_TRIP_PATTERNS = [
 	"mimo-v2*",
 	"deepseek-v4-pro",
 	"deepseek-v4-flash",
+	"deepseek-v4.1-flash-1214",
 	"deepseek-r1",
 	"deepseek-v3.2-thinking",
 	"glm-5*",
@@ -18,6 +19,7 @@ const DEFAULT_ROUND_TRIP_PATTERNS = [
 	"kimi-k2.7-code",
 	"kimi-k2.7-code-highspeed",
 	"kimi-k3",
+	"kimi-k3.1-pro",
 	"minimax*",
 ];
 
@@ -26,6 +28,7 @@ function withVscodeMock<T>(configValues: Record<string, unknown>, fn: () => T): 
 	const vscodeMock = {
 		workspace: {
 			getConfiguration: () => ({
+				inspect: (key: string) => configValues[key + ".inspect"],
 				get: (key: string, defaultValue?: unknown) => configValues[key] ?? defaultValue,
 			}),
 		},
@@ -103,6 +106,26 @@ describe("getDisableThinkingPatterns", () => {
 	});
 });
 
+describe("isThinkingExplicitlyDisabled", () => {
+	const id = "deepseek-v4.1-flash-1214";
+	const { isThinkingExplicitlyDisabled } = loadThinkingMode();
+	const check = (overrides: Record<string, unknown>) =>
+		withVscodeMock(
+			{
+				disableThinkingForModels: ["deepseek-v4*"],
+				"disableThinkingForModels.inspect": { defaultValue: ["deepseek-v4*"], ...overrides },
+			},
+			() => isThinkingExplicitlyDisabled(id)
+		);
+
+	it("distinguishes configured patterns from identical built-in safety defaults", () => {
+		assert.equal(check({}), false);
+		assert.equal(check({ globalValue: ["deepseek-v4*"] }), true);
+		assert.equal(check({ globalValue: [id], workspaceValue: [] }), false);
+		assert.equal(check({ workspaceValue: [], workspaceFolderValue: [id.toUpperCase()] }), true);
+	});
+});
+
 describe("getThinkingRoundTripPatterns", () => {
 	it("includes built-in replay-capable model defaults", () => {
 		const { DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS, getThinkingRoundTripPatterns, shouldEnableThinkingRoundTrip } =
@@ -115,6 +138,7 @@ describe("getThinkingRoundTripPatterns", () => {
 			"mimo-v2.5-pro",
 			"deepseek-v4-pro",
 			"deepseek-v4-flash",
+			"deepseek-v4.1-flash-1214",
 			"deepseek-r1",
 			"deepseek-v3.2-thinking",
 			"glm-5.2",
@@ -126,6 +150,7 @@ describe("getThinkingRoundTripPatterns", () => {
 			"kimi-k2.7-code-highspeed",
 			"kimi-k2-thinking",
 			"kimi-k3",
+			"kimi-k3.1-pro",
 			"minimax-m2.7",
 		]) {
 			assert.equal(shouldEnableThinkingRoundTrip(id, patterns), true, id);
@@ -139,13 +164,11 @@ describe("getThinkingRoundTripPatterns", () => {
 		assert.equal(shouldEnableThinkingRoundTrip("kimi-k2-instruct", patterns), false);
 	});
 
-	it("matches the manifest setting default", () => {
-		const { DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS } = loadThinkingMode();
+	it("exposes only user overrides in the two thinking settings", () => {
 		const pkg = JSON.parse(readFileSync(path.join(process.cwd(), "package.json"), "utf8"));
-		const manifestDefault =
-			pkg.contributes?.configuration?.properties?.["infiniai.enableThinkingRoundTripForModels"]?.default;
-
-		assert.deepEqual(manifestDefault, DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS);
+		const fields = pkg.contributes.configuration.properties;
+		assert.deepEqual(fields["genstudio.disableThinkingForModels"].default, []);
+		assert.deepEqual(fields["genstudio.enableThinkingRoundTripForModels"].default, []);
 	});
 
 	it("unions user round-trip patterns with the built-in defaults", () => {
@@ -163,23 +186,27 @@ describe("getThinkingRoundTripPatterns", () => {
 });
 
 describe("getThinkingReplayStoreMode", () => {
-	it("defaults to localPlaintext", () => {
+	it("defaults to localEncrypted", () => {
 		const { getThinkingReplayStoreMode } = loadThinkingMode();
 
 		const mode = withVscodeMock({}, getThinkingReplayStoreMode);
 
-		assert.equal(mode, "localPlaintext");
+		assert.equal(mode, "localEncrypted");
 	});
 
-	it("accepts only localPlaintext or memory", () => {
+	it("keeps memory opt-in and upgrades legacy preferences to localEncrypted", () => {
 		const { getThinkingReplayStoreMode } = loadThinkingMode();
 
 		assert.equal(withVscodeMock({ thinkingReplayStore: "memory" }, getThinkingReplayStoreMode), "memory");
 		assert.equal(
-			withVscodeMock({ thinkingReplayStore: "localPlaintext" }, getThinkingReplayStoreMode),
-			"localPlaintext"
+			withVscodeMock({ thinkingReplayStore: "localEncrypted" }, getThinkingReplayStoreMode),
+			"localEncrypted"
 		);
-		assert.equal(withVscodeMock({ thinkingReplayStore: "other" }, getThinkingReplayStoreMode), "localPlaintext");
+		assert.equal(
+			withVscodeMock({ thinkingReplayStore: "localPlaintext" }, getThinkingReplayStoreMode),
+			"localEncrypted"
+		);
+		assert.equal(withVscodeMock({ thinkingReplayStore: "other" }, getThinkingReplayStoreMode), "localEncrypted");
 	});
 });
 

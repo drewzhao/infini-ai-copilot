@@ -1,9 +1,9 @@
 import assert from "assert/strict";
 
-import { enrichModelWithBuiltInMetadata, getBuiltInInfiniAIModelMetadata, inferModelFamily } from "./catalogMetadata";
-import type { InfiniAIModelInfo } from "./types";
+import { enrichModelWithBuiltInMetadata, getBuiltInGenStudioModelMetadata, inferModelFamily } from "./catalogMetadata";
+import type { GenStudioModelInfo } from "./types";
 
-function liveModel(id: string, overrides: Partial<InfiniAIModelInfo> = {}): InfiniAIModelInfo {
+function liveModel(id: string, overrides: Partial<GenStudioModelInfo> = {}): GenStudioModelInfo {
 	return {
 		id,
 		object: "model",
@@ -13,7 +13,7 @@ function liveModel(id: string, overrides: Partial<InfiniAIModelInfo> = {}): Infi
 	};
 }
 
-describe("built-in InfiniAI catalog metadata", () => {
+describe("built-in GenStudio catalog metadata", () => {
 	it("enriches known Claude-compatible models without overriding live fields", () => {
 		const enriched = enrichModelWithBuiltInMetadata(
 			liveModel("deepseek-v4-pro", {
@@ -81,7 +81,7 @@ describe("built-in InfiniAI catalog metadata", () => {
 		);
 
 		assert.equal(enriched.created, 0);
-		assert.equal(enriched.owned_by, "InfiniAI");
+		assert.equal(enriched.owned_by, "GenStudio");
 	});
 
 	it("defaults GLM models to the OpenClaw Z.AI OpenAI-compatible protocol", () => {
@@ -96,46 +96,65 @@ describe("built-in InfiniAI catalog metadata", () => {
 	});
 
 	it("does not turn missing tool scene tags into hard tool-calling negatives", () => {
-		assert.equal(getBuiltInInfiniAIModelMetadata("deepseek-v4-pro")?.capabilities?.toolCalling, undefined);
-		assert.equal(getBuiltInInfiniAIModelMetadata("deepseek-v4-flash")?.capabilities?.toolCalling, undefined);
-		assert.equal(getBuiltInInfiniAIModelMetadata("mimo-v2-pro")?.capabilities?.toolCalling, undefined);
-		assert.equal(getBuiltInInfiniAIModelMetadata("mimo-v2.5-pro")?.capabilities?.toolCalling, undefined);
+		assert.equal(getBuiltInGenStudioModelMetadata("deepseek-v4-pro")?.capabilities?.toolCalling, undefined);
+		assert.equal(getBuiltInGenStudioModelMetadata("deepseek-v4-flash")?.capabilities?.toolCalling, undefined);
+		assert.equal(getBuiltInGenStudioModelMetadata("mimo-v2-pro")?.capabilities?.toolCalling, undefined);
+		assert.equal(getBuiltInGenStudioModelMetadata("mimo-v2.5-pro")?.capabilities?.toolCalling, undefined);
 	});
 
 	it("uses a practical output reserve for VS Code prompt budgets", () => {
 		const cases: Array<[string, number]> = [
-			["glm-5.2", 983616],
-			["glm-5.1", 188416],
-			["glm-5", 188416],
-			["kimi-k2.6", 245760],
-			["deepseek-v4-pro", 1007616],
-			["deepseek-v4-flash", 1007616],
-			["kimi-k2.5", 245760],
-			["mimo-v2-pro", 245760],
-			["mimo-v2.5-pro", 245760],
+			["glm-5.2", 1015808],
+			["glm-5.1", 172032],
+			["glm-5", 172032],
+			["kimi-k2.6", 229376],
+			["deepseek-v4-pro", 991232],
+			["deepseek-v4-flash", 991232],
+			["kimi-k2.5", 229376],
+			["mimo-v2-pro", 258048],
+			["mimo-v2.5-pro", 258048],
 			["qwen3-14b", 122880],
 			["deepseek-v3", 114688],
 		];
 
 		for (const [id, expectedMaxInputTokens] of cases) {
-			assert.equal(getBuiltInInfiniAIModelMetadata(id)?.maxInputTokens, expectedMaxInputTokens, id);
+			assert.equal(getBuiltInGenStudioModelMetadata(id)?.maxInputTokens, expectedMaxInputTokens, id);
 		}
 	});
 
 	it("records GLM 5.2 million-token metadata", () => {
-		const metadata = getBuiltInInfiniAIModelMetadata("glm-5.2");
+		const metadata = getBuiltInGenStudioModelMetadata("glm-5.2");
 
 		assert.equal(metadata?.family, "glm-5");
-		assert.equal(metadata?.maxContextTokens, 1000000);
-		assert.equal(metadata?.maxInputTokens, 983616);
+		assert.equal(metadata?.maxContextTokens, 1048576);
+		assert.equal(metadata?.maxInputTokens, 1015808);
 		assert.equal(metadata?.maxOutputTokens, 131072);
 		assert.equal(metadata?.apiMode, "openai");
 		assert.equal(metadata?.endpointKind, "chat.completions");
-		assert.match(metadata?.tooltip ?? "", /Context: 1,000,000 tokens/);
+		assert.match(metadata?.tooltip ?? "", /Context: 1,048,576 tokens/);
+	});
+
+	it("uses reviewed limits only as fallbacks, never as capability declarations", () => {
+		const kimi = getBuiltInGenStudioModelMetadata("kimi-k3");
+		assert.equal(kimi?.maxContextTokens, 1048576);
+		assert.equal(kimi?.maxOutputTokens, undefined); // context copied into output is ambiguous
+		assert.equal(kimi?.capabilities, undefined);
+		assert.equal(kimi?.apiMode, undefined);
+		const current = enrichModelWithBuiltInMetadata(
+			liveModel("glm-5.4", {
+				context_length: 128000,
+				max_output_length: 20000,
+			})
+		);
+		assert.equal(current.context_length, 128000);
+		assert.equal(current.maxOutputTokens, 20000);
+		assert.equal(current.maxInputTokens, 108000);
+		for (const id of ["__proto__", "constructor", "toString"])
+			assert.equal(getBuiltInGenStudioModelMetadata(id), undefined);
 	});
 
 	it("keeps a useful family for unknown models", () => {
-		assert.equal(getBuiltInInfiniAIModelMetadata("unknown-model"), undefined);
+		assert.equal(getBuiltInGenStudioModelMetadata("unknown-model"), undefined);
 		assert.equal(enrichModelWithBuiltInMetadata(liveModel("unknown-model")).family, "unknown-model");
 		assert.equal(inferModelFamily("qwen3-next-80b-a3b-thinking"), "qwen3-next");
 		assert.equal(inferModelFamily("kimi-k3"), "kimi-k3");

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Local capture proxy for diagnosing InfiniAI request rejections.
+// Local capture proxy for diagnosing GenStudio request rejections.
 //
 // Usage:
-//   node scripts/capture-proxy.mjs [--port 8788] [--target https://cloud.infini-ai.com/maas/v1] [--out ~/.infiniai-captures]
+//   node scripts/capture-proxy.mjs [--port 8788] [--target https://cloud.infini-ai.com/maas/v1] [--out ~/.genstudio-captures]
 //
 // Then set the VS Code setting:
-//   "infiniai.baseUrl": "http://127.0.0.1:8788"
+//   "genstudio.baseUrl": "http://127.0.0.1:8788"
 // reproduce the failing chat turn, and restore the setting afterwards.
 //
 // Every POST body is saved to the output directory (Authorization headers are
@@ -24,7 +24,7 @@ function arg(name, fallback) {
 
 const port = Number(arg("--port", "8788"));
 const target = arg("--target", "https://cloud.infini-ai.com/maas/v1").replace(/\/$/, "");
-const outDir = arg("--out", path.join(homedir(), ".infiniai-captures"));
+const outDir = arg("--out", path.join(homedir(), ".genstudio-captures"));
 mkdirSync(outDir, { recursive: true });
 
 let seq = 0;
@@ -101,5 +101,5 @@ server.listen(port, "127.0.0.1", () => {
 	console.log(`capture-proxy listening on http://127.0.0.1:${port}`);
 	console.log(`forwarding to ${target}`);
 	console.log(`captures in ${outDir}`);
-	console.log(`VS Code setting: "infiniai.baseUrl": "http://127.0.0.1:${port}"`);
+	console.log(`VS Code setting: "genstudio.baseUrl": "http://127.0.0.1:${port}"`);
 });

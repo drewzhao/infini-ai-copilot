@@ -5,12 +5,12 @@ import {
 	applyOpenAIModelConfiguration,
 	applyVertexModelConfiguration,
 	appendModelConfigurationSummaryToTooltip,
-	buildInfiniAIModelConfigurationSchema,
-	resolveInfiniAIModelConfiguration,
+	buildGenStudioModelConfigurationSchema,
+	resolveGenStudioModelConfiguration,
 } from "./modelConfiguration";
-import type { InfiniAIModelInfo } from "./types";
+import type { GenStudioModelInfo } from "./types";
 
-function modelInfo(overrides: Partial<InfiniAIModelInfo> = {}): InfiniAIModelInfo {
+function modelInfo(overrides: Partial<GenStudioModelInfo> = {}): GenStudioModelInfo {
 	return {
 		id: "qwen3-32b",
 		object: "model",
@@ -26,7 +26,7 @@ function modelInfo(overrides: Partial<InfiniAIModelInfo> = {}): InfiniAIModelInf
 
 describe("model configuration schema", () => {
 	it("creates token and unset-safe thinking controls without unsupported effort", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(modelInfo(), 8192);
+		const schema = buildGenStudioModelConfigurationSchema(modelInfo(), 8192);
 
 		assert.deepEqual(schema.properties.maxOutputTokens.enum, [0, 1024, 4096, 8192]);
 		assert.deepEqual(schema.properties.maxOutputTokens.enumItemLabels, ["Model default", "1K", "4K", "8K"]);
@@ -41,7 +41,7 @@ describe("model configuration schema", () => {
 	});
 
 	it("uses the built-in DeepSeek Anthropic profile to expose supported controls", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "deepseek-v3.2",
 				capabilities: {
@@ -57,8 +57,24 @@ describe("model configuration schema", () => {
 		assert.deepEqual(schema.properties.thinkingMode.enum, ["unset", "disabled", "enabled"]);
 	});
 
+	it("offers optional effort choices for K3.1 Pro and Flash 1214 without forcing an effort", () => {
+		for (const id of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
+			const schema = buildGenStudioModelConfigurationSchema(modelInfo({ id }), 8192);
+			assert.deepEqual(schema.properties.thinkingMode.enum, ["unset", "disabled", "enabled"]);
+			assert.deepEqual(schema.properties.reasoningEffort.enum, ["unset", "low", "medium", "high", "max"]);
+			assert.equal(schema.properties.reasoningEffort.default, "unset");
+			const body: Record<string, unknown> = { model: id };
+			applyOpenAIModelConfiguration(body, { thinkingMode: "enabled" }, undefined, { useDefaultReasoningEffort: true });
+			assert.deepEqual({ ...body }, { model: id, thinking: { type: "enabled" } });
+			applyOpenAIModelConfiguration(body, { thinkingMode: "enabled", reasoningEffort: "high" });
+			assert.equal(body.reasoning_effort, "high");
+			applyOpenAIModelConfiguration(body, { thinkingMode: "disabled", reasoningEffort: "high" });
+			assert.deepEqual(body, { model: id, thinking: { type: "disabled" } });
+		}
+	});
+
 	it("uses DeepSeek V4 OpenAI-specific reasoning effort choices", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "deepseek-v4-pro",
 				capabilities: {
@@ -76,7 +92,7 @@ describe("model configuration schema", () => {
 	});
 
 	it("uses GLM 5.2 OpenAI-specific reasoning effort choices", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "glm-5.2",
 				capabilities: {
@@ -98,7 +114,7 @@ describe("model configuration schema", () => {
 	});
 
 	it("shows only the safe Anthropic disable control for DeepSeek V4 catalog routes", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "deepseek-v4-pro",
 				capabilities: {
@@ -117,7 +133,7 @@ describe("model configuration schema", () => {
 	});
 
 	it("does not expose thinking or effort controls for forced DeepSeek R1", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "deepseek-r1",
 			}),
@@ -131,7 +147,7 @@ describe("model configuration schema", () => {
 	});
 
 	it("shows only the safe Anthropic disable control for manually routed Kimi K2", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "kimi-k2.6",
 				capabilities: {
@@ -149,7 +165,7 @@ describe("model configuration schema", () => {
 	});
 
 	it("exposes only K3 reasoning effort levels on the OpenAI-compatible route", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "kimi-k3",
 				capabilities: {
@@ -166,14 +182,14 @@ describe("model configuration schema", () => {
 	});
 
 	it("does not expose thinking or effort controls for forced Kimi K2.7 Code", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(modelInfo({ id: "kimi-k2.7-code" }), 131072, "openai");
+		const schema = buildGenStudioModelConfigurationSchema(modelInfo({ id: "kimi-k2.7-code" }), 131072, "openai");
 
 		assert.equal(schema.properties.reasoningEffort, undefined);
 		assert.equal(schema.properties.thinkingMode, undefined);
 	});
 
 	it("shows Claude adaptive thinking controls without unproven effort controls", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "claude-opus-4-6",
 				capabilities: {
@@ -191,7 +207,7 @@ describe("model configuration schema", () => {
 	});
 
 	it("shows Claude budgeted-thinking controls for non-adaptive extended-thinking model IDs", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "claude-sonnet-4-5-20250929",
 				capabilities: {
@@ -209,7 +225,7 @@ describe("model configuration schema", () => {
 	});
 
 	it("does not expose thinking controls for unknown Claude Anthropic model IDs", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "claude-future-experimental",
 				capabilities: {
@@ -226,7 +242,7 @@ describe("model configuration schema", () => {
 	});
 
 	it("exposes thinking mode and reasoning effort for confirmed MiMo OpenAI models", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "mimo-v2.5-pro",
 				capabilities: {
@@ -243,7 +259,7 @@ describe("model configuration schema", () => {
 	});
 
 	it("shows only the safe disable control for unprobed MiMo OpenAI variants", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "mimo-v2-flash",
 				capabilities: {
@@ -260,7 +276,7 @@ describe("model configuration schema", () => {
 	});
 
 	it("does not expose thinking controls for unknown profiles", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(
+		const schema = buildGenStudioModelConfigurationSchema(
 			modelInfo({
 				id: "custom-frontier-model",
 			}),
@@ -272,7 +288,7 @@ describe("model configuration schema", () => {
 	});
 
 	it("can append a model-picker tooltip summary for configurable controls", () => {
-		const schema = buildInfiniAIModelConfigurationSchema(modelInfo({ id: "deepseek-v3.2" }), 8192, "anthropic");
+		const schema = buildGenStudioModelConfigurationSchema(modelInfo({ id: "deepseek-v3.2" }), 8192, "anthropic");
 
 		const tooltip = appendModelConfigurationSummaryToTooltip("DeepSeek model", schema);
 
@@ -284,7 +300,7 @@ describe("model configuration schema", () => {
 	it("localizes runtime model-control labels and descriptions", () => {
 		const translate = (message: string, ...args: readonly (string | number | boolean)[]) =>
 			`zh:${message.replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)]))}`;
-		const schema = buildInfiniAIModelConfigurationSchema(modelInfo({ id: "glm-5.2" }), 8192, "openai", translate);
+		const schema = buildGenStudioModelConfigurationSchema(modelInfo({ id: "glm-5.2" }), 8192, "openai", translate);
 
 		assert.equal(schema.properties.maxOutputTokens.title, "zh:Max output tokens");
 		assert.equal(schema.properties.reasoningEffort.enumItemLabels?.[0], "zh:Automatic");
@@ -294,7 +310,7 @@ describe("model configuration schema", () => {
 
 describe("model configuration resolution", () => {
 	it("reads modelConfiguration and ignores unknown or default values", () => {
-		const result = resolveInfiniAIModelConfiguration({
+		const result = resolveGenStudioModelConfiguration({
 			modelConfiguration: {
 				maxOutputTokens: 2048,
 				reasoningEffort: "high",
@@ -311,7 +327,7 @@ describe("model configuration resolution", () => {
 	});
 
 	it("reads fallback configuration and lets modelConfiguration win", () => {
-		const result = resolveInfiniAIModelConfiguration({
+		const result = resolveGenStudioModelConfiguration({
 			configuration: {
 				maxOutputTokens: 1024,
 				reasoningEffort: "low",
@@ -328,7 +344,7 @@ describe("model configuration resolution", () => {
 	});
 
 	it("drops invalid and unset/model-default values", () => {
-		const result = resolveInfiniAIModelConfiguration({
+		const result = resolveGenStudioModelConfiguration({
 			modelConfiguration: {
 				maxOutputTokens: 0,
 				reasoningEffort: "unset",
@@ -340,7 +356,7 @@ describe("model configuration resolution", () => {
 	});
 
 	it("keeps default as a backward-compatible unset alias", () => {
-		const result = resolveInfiniAIModelConfiguration({
+		const result = resolveGenStudioModelConfiguration({
 			modelConfiguration: {
 				reasoningEffort: "default",
 				thinkingMode: "default",
@@ -351,7 +367,7 @@ describe("model configuration resolution", () => {
 	});
 
 	it("drops a persisted output limit that exceeds the current model maximum", () => {
-		const result = resolveInfiniAIModelConfiguration(
+		const result = resolveGenStudioModelConfiguration(
 			{
 				modelConfiguration: {
 					maxOutputTokens: 16384,

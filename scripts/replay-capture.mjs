@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Replay a captured chat-completions request body against the InfiniAI
+// Replay a captured chat-completions request body against the GenStudio
 // gateway, optionally bisecting the message history down to a minimal failing
 // subset.
 //

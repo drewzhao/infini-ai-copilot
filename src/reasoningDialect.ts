@@ -13,6 +13,7 @@ export type CurrentTurnThinkingControlSpec =
 	  };
 
 export type ReplayCarrier =
+	| "responses_output"
 	| "none"
 	| "reasoning_content"
 	| "reasoning_details"
@@ -28,6 +29,7 @@ export type ReplayPreservationControlSpec =
 	| { readonly kind: "qwen-preserve-thinking" };
 
 export type ReplayRisk =
+	| "responses-output-best-effort"
 	| "none"
 	| "reasoning-content-required-after-tool-call"
 	| "reasoning-content-best-effort-after-tool-call"
@@ -221,6 +223,8 @@ function anthropicProfile(modelId: string): ReasoningDialectProfile {
 	const isGlmDefaultThinking = /^glm-(5|4\.7)(\.|$|-)/.test(modelId) || modelId === "glm-5" || modelId === "glm-4.7";
 	return profile({
 		id: isGlmDefaultThinking ? "glm-5-default-thinking" : "anthropic-messages-compatible",
+		replayScope:
+			modelId === "glm-5.3" || modelId === "glm-5.4" ? "all-assistant-messages" : "tool-call-assistant-messages",
 		transport: "anthropic",
 		family: modelId.split(/[-_.]/)[0] || "anthropic",
 		defaultThinking: isGlmDefaultThinking ? "on" : "unknown",
@@ -331,6 +335,29 @@ function openAIProfile(modelId: string): ReasoningDialectProfile {
 			replayRequiredByDefault: true,
 			allowsMissingReplayPayload: true,
 			requiredToolChoiceControl: "unsupported",
+		});
+	}
+
+	// Both exact Chat Completions endpoints accept explicit on/off, string required
+	// tool choice, and history with gaps. Keep effort server-selected by default.
+	if (modelId === "kimi-k3.1-pro" || modelId === "deepseek-v4.1-flash-1214") {
+		return profile({
+			id: `${modelId}-openai`,
+			transport: "openai",
+			family: modelId === "kimi-k3.1-pro" ? "kimi" : "deepseek",
+			defaultThinking: "on",
+			currentTurnControl: { kind: "thinking-type" },
+			replayCarrier: "reasoning_content",
+			preservationControl: { kind: "none" },
+			canDisableThinking: true,
+			canEnableThinking: true,
+			replayRisk: "reasoning-content-required-for-all-assistant-messages",
+			replayScope: "all-assistant-messages",
+			replayRequiredByDefault: true,
+			allowsMissingReplayPayload: true,
+			requiredToolChoiceControl: "required-string",
+			reasoningEffortControl: "openai-reasoning-effort",
+			reasoningEffortLevels: ["low", "medium", "high", "max"],
 		});
 	}
 
@@ -621,6 +648,26 @@ function openAIProfile(modelId: string): ReasoningDialectProfile {
 
 export function resolveReasoningDialectProfile(input: ResolveReasoningDialectProfileInput): ReasoningDialectProfile {
 	const modelId = normalizedModelId(input.modelId);
+	if (input.transport === "responses") {
+		return profile({
+			id: "responses-stateless-v1",
+			transport: "responses",
+			family: "responses",
+			defaultThinking: "auto",
+			currentTurnControl: { kind: "none" },
+			replayCarrier: "responses_output",
+			replayScope: "all-assistant-messages",
+			replayRequiredByDefault: true,
+			allowsMissingReplayPayload: true,
+			preservationControl: { kind: "none" },
+			canDisableThinking: false,
+			canEnableThinking: false,
+			replayRisk: "responses-output-best-effort",
+			// Expose an optional picker only. Never infer an effort value from a model ID.
+			reasoningEffortControl: /^gpt-(?:[5-9]|[1-9]\d+)(?:[.-]|$)/.test(modelId) ? "openai-reasoning-effort" : "none",
+			reasoningEffortLevels: ["low", "medium", "high"],
+		});
+	}
 	if (input.transport === "anthropic") {
 		return anthropicProfile(modelId);
 	}

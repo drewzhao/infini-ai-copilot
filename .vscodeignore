@@ -1,8 +1,10 @@
+.claude/**
 .vscode/**
 .vscode-test/**
 src/**
 node_modules/**
 reports/**
+config/**
 BACKLOG.md
 CONTRIBUTE.md
 .gitignore
@@ -18,4 +20,5 @@ vsc-extension-quickstart.md
 **/*.test.js
 **/*.test.js.map
 scripts/**
+test/**
 *.vsix

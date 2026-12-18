@@ -8,7 +8,7 @@ export function initStatusBar(context: vscode.ExtensionContext): vscode.StatusBa
 	tokenCountStatusBarItem.name = "Token Count";
 	tokenCountStatusBarItem.text = "$(symbol-numeric) Ready";
 	tokenCountStatusBarItem.tooltip = "Current model token usage - Click to Manage Models";
-	tokenCountStatusBarItem.command = "infiniai.openManageModels";
+	tokenCountStatusBarItem.command = "genstudio.openManageModels";
 	context.subscriptions.push(tokenCountStatusBarItem);
 	// Show the status bar item initially
 	tokenCountStatusBarItem.show();

@@ -83,7 +83,7 @@ function token() {
 describe("chat participant", () => {
 	it("reports sanitized doctor output", async () => {
 		const loaded = loadParticipant();
-		const participant = loaded.module.registerInfiniAIChatParticipant(
+		const participant = loaded.module.registerGenStudioChatParticipant(
 			{
 				getDiagnostics: async () => ({
 					vscodeVersion: "1.117.0",
@@ -105,7 +105,7 @@ describe("chat participant", () => {
 					lastError: "authorization: Bearer secret-token",
 					groups: [
 						{
-							name: "InfiniAI",
+							name: "GenStudio",
 							modelCount: 2,
 							lastError: "authorization: Bearer secret-token",
 						},
@@ -120,7 +120,8 @@ describe("chat participant", () => {
 
 		assert.equal(participant.id, "infiniai");
 		assert.equal(participant.iconPath.id, "sparkle");
-		assert.match(out.chunks[0], /InfiniAI Doctor/);
+		assert.match(out.chunks[0], /GenStudio Doctor/);
+		assert.match(out.chunks[0], /localEncrypted.*Encrypted replay history/);
 		assert.match(out.chunks[0], /Provider groups: 1/);
 		assert.match(out.chunks[0], /Discovery summary: 5 rows; 2 chat-eligible; 2 non-chat filtered/);
 		assert.match(out.chunks[0], /Route overrides: 3/);
@@ -129,17 +130,72 @@ describe("chat participant", () => {
 		assert.doesNotMatch(out.chunks[0], /secret-token/);
 	});
 
+	it("reports the active memory fallback when encrypted storage is unavailable", async () => {
+		const loaded = loadParticipant();
+		loaded.module.registerGenStudioChatParticipant(
+			{ getDiagnostics: async () => ({ groups: [] }) } as any,
+			{ appendLine() {} } as any,
+			() => "memory"
+		);
+		const out = stream();
+		await loaded.withMock(() => loaded.getHandler()({ command: "doctor", prompt: "" }, {}, out.stream, token()));
+		assert.match(out.chunks[0], /memory.*lost on reload/);
+		assert.doesNotMatch(out.chunks[0], /localEncrypted/);
+	});
+
+	it("describes the latest outgoing body separately from stream success and local storage", async () => {
+		const loaded = loadParticipant();
+		const last = {
+			model: "kimi-k3",
+			protocol: "Chat Completions",
+			delivery: "failed",
+			createdAt: 1,
+			identified: true,
+			coverage: "complete",
+			ordinary: { included: 2, eligible: 2 },
+			tools: { included: 1, eligible: 1 },
+			empty: 1,
+		};
+		loaded.module.registerGenStudioChatParticipant(
+			{
+				getDiagnostics: async () => ({
+					groups: [],
+					latestReplay: {
+						...last,
+						delivery: "completed",
+						identified: false,
+						coverage: "none",
+						ordinary: undefined,
+						tools: { included: 0, eligible: 0 },
+					},
+					lastHistoryReplay: last,
+					stale: true,
+				}),
+			} as any,
+			{ appendLine() {} } as any
+		);
+		const out = stream();
+		await loaded.withMock(() => loaded.getHandler()({ command: "doctor", prompt: "" }, {}, out.stream, token()));
+		assert.match(out.chunks[0], /Session identity unavailable/);
+		assert.match(out.chunks[0], /Using cached model information/);
+		assert.match(
+			out.chunks[0],
+			/Latest request with assistant history[\s\S]*Request failed[\s\S]*Replies without tools: 2\/2[\s\S]*Tool turns: 1\/1/
+		);
+		assert.match(out.chunks[0], /original response .*: 1/);
+		assert.match(out.chunks[0], /do not confirm/);
+	});
 	it("refreshes and lists models", async () => {
 		const loaded = loadParticipant();
 		let refreshValue: boolean | undefined;
-		loaded.module.registerInfiniAIChatParticipant(
+		loaded.module.registerGenStudioChatParticipant(
 			{
 				getModelDescriptions: async (refresh: boolean) => {
 					refreshValue = refresh;
 					return [
 						{
 							id: "model-a",
-							group: "InfiniAI",
+							group: "GenStudio",
 							transport: "anthropic",
 							routeSource: "metadata",
 							toolCalling: true,
@@ -157,7 +213,7 @@ describe("chat participant", () => {
 		await loaded.getHandler()({ command: "models", prompt: "refresh" }, {}, out.stream, token());
 
 		assert.equal(refreshValue, true);
-		assert.match(out.chunks[0], /InfiniAI Models/);
+		assert.match(out.chunks[0], /GenStudio Models/);
 		assert.match(out.chunks[0], /model-a/);
 		assert.match(out.chunks[0], /anthropic/);
 		assert.match(out.chunks[0], /metadata/);
@@ -165,7 +221,7 @@ describe("chat participant", () => {
 
 	it("shows command help by default", async () => {
 		const loaded = loadParticipant();
-		loaded.module.registerInfiniAIChatParticipant({} as any, { appendLine() {} } as any);
+		loaded.module.registerGenStudioChatParticipant({} as any, { appendLine() {} } as any);
 
 		const out = stream();
 		await loaded.getHandler()({ command: undefined, prompt: "" }, {}, out.stream, token());

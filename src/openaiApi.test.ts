@@ -5,6 +5,7 @@ const Module = require("module") as any;
 function withVscodeMock<T>(configValues: Record<string, unknown>, fn: (vscodeMock: any) => T): T {
 	const originalLoad = Module._load;
 	const vscodeMock = {
+		CancellationError: class CancellationError extends Error {},
 		workspace: {
 			getConfiguration: () => ({
 				get: (key: string, defaultValue?: unknown) => configValues[key] ?? defaultValue,
@@ -50,6 +51,7 @@ function withVscodeMock<T>(configValues: Record<string, unknown>, fn: (vscodeMoc
 function loadOpenaiApi(configValues: Record<string, unknown> = {}) {
 	for (const id of [
 		"./utils",
+		"./sse",
 		"./thinkingMode",
 		"./proposedApi",
 		"./commonApi",
@@ -210,7 +212,9 @@ describe("OpenaiApi.prepareRequestBody thinking-mode guard", () => {
 
 		assert.equal(rb.tool_choice, "required");
 		assert.equal(rb.reasoning_effort, "max");
-		assert.deepEqual(rb.tools[0].function.parameters.properties.query, {
+		assert.equal(rb.tools[0].function.name, "read");
+		assert.equal(rb.tools[1].function.name, "search");
+		assert.deepEqual(rb.tools[1].function.parameters.properties.query, {
 			type: "string",
 			enum: ["code"],
 		});
@@ -239,6 +243,37 @@ describe("OpenaiApi.prepareRequestBody thinking-mode guard", () => {
 
 			assert.equal(rb.tool_choice, "required", modelId);
 			assert.equal(rb.reasoning_effort, undefined, modelId);
+		}
+	});
+
+	it("keeps the selected effort for verified replay and honors explicit pattern disables", () => {
+		for (const model of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
+			const prepare = (disableThinkingForModels: string[], replaySafe: boolean) => {
+				const { openai, withVscode } = loadOpenaiApi({ disableThinkingForModels });
+				return withVscode(() =>
+					new openai.OpenaiApi().prepareRequestBody(
+						{ model },
+						undefined,
+						{
+							modelConfiguration: { thinkingMode: "enabled", reasoningEffort: "high" },
+							toolMode: 1,
+							tools: [{ name: "read", inputSchema: { type: "object", properties: {} } }],
+						} as any,
+						replaySafe
+					)
+				);
+			};
+			const enabled = prepare([], true);
+			assert.deepEqual(enabled.thinking, { type: "enabled" }, model);
+			assert.equal(enabled.reasoning_effort, "high", model);
+			assert.equal(enabled.tool_choice, "required", model);
+			const disabled = prepare([model], true);
+			assert.deepEqual(disabled.thinking, { type: "disabled" }, model);
+			assert.equal(disabled.reasoning_effort, undefined, model);
+			if (model.startsWith("deepseek")) {
+				assert.deepEqual(prepare([], false).thinking, { type: "disabled" });
+				assert.deepEqual(prepare(["deepseek-v4*"], true).thinking, { type: "disabled" });
+			}
 		}
 	});
 
@@ -389,6 +424,99 @@ describe("OpenaiApi.prepareRequestBody thinking-mode guard", () => {
 		);
 
 		assert.equal(rb.max_tokens, undefined);
+	});
+});
+
+describe("OpenaiApi replay terminal conditions", () => {
+	const reasoning = 'data: {"choices":[{"delta":{"reasoning_content":"private"}}]}\n\n';
+	const text = 'data: {"choices":[{"delta":{"content":"Answer"}}]}\n\n';
+	const tool =
+		'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read","arguments":"{}"}}]}}]}\n\n';
+	const done = "data: [DONE]\n\n";
+
+	async function setup() {
+		const { openai, replayStore, vscode } = loadOpenaiApi();
+		const store = new replayStore.ThinkingReplayStore();
+		const storage = new replayStore.MemoryThinkingReplayStorage();
+		let persisted = 0;
+		storage.append = storage.save = async (records) => {
+			persisted += records.length;
+		};
+		await store.initialize(storage);
+		const pendingThinkingTurn = store.beginTurn({
+			modelId: "kimi-k3.1-pro",
+			profileId: "kimi-k3.1-pro-openai",
+			transport: "openai",
+			carrier: "reasoning_content",
+			replayScopeKey: "session",
+			historyKey: replayStore.buildOpenAIReplayHistoryKey([{ role: "user", content: "Question" }]),
+			captureAssistantMessages: true,
+		});
+		const api = new openai.OpenaiApi({ thinkingReplayStore: store, pendingThinkingTurn, emitThinkingParts: false });
+		return {
+			api,
+			vscode,
+			check: (expected: number) => {
+				assert.equal(store.stats().pendingCount, 0);
+				assert.equal(store.stats().entryCount, expected);
+				assert.equal(persisted, expected);
+			},
+		};
+	}
+
+	for (const [name, delta] of [
+		["ordinary reply", text],
+		["tool call", tool],
+	]) {
+		it(`discards a truncated ${name} without finish_reason or [DONE]`, async () => {
+			const { api, check } = await setup();
+			await api.processStreamingResponse(streamFromChunks([reasoning, delta]), { report() {} }, token());
+			check(0);
+		});
+	}
+
+	for (const reason of ["length", "content_filter", "not_a_valid_reason"]) {
+		it(`discards finish_reason=${reason} even if [DONE] follows`, async () => {
+			const { api, check } = await setup();
+			const terminal = `data: {"choices":[{"delta":{},"finish_reason":"${reason}"}]}\n\n`;
+			await api.processStreamingResponse(streamFromChunks([reasoning, text, terminal, done]), { report() {} }, token());
+			check(0);
+		});
+	}
+
+	it("discards a cancellation after visible text even with a queued success marker", async () => {
+		const { api, check, vscode } = await setup();
+		const controller = new AbortController();
+		const signal = controller.signal;
+		const cancellation = {
+			get isCancellationRequested() {
+				return signal.aborted;
+			},
+			onCancellationRequested(listener: (event: Event) => void) {
+				signal.addEventListener("abort", listener);
+				return { dispose: () => signal.removeEventListener("abort", listener) };
+			},
+		};
+		await assert.rejects(
+			api.processStreamingResponse(
+				streamFromChunks([reasoning, text + done]),
+				{
+					report() {
+						controller.abort();
+					},
+				},
+				cancellation
+			),
+			vscode.CancellationError
+		);
+		check(0);
+	});
+
+	it("commits a complete reply with finish_reason=stop even if [DONE] is absent", async () => {
+		const { api, check } = await setup();
+		const stop = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n';
+		await api.processStreamingResponse(streamFromChunks([reasoning, text, stop]), { report() {} }, token());
+		check(1);
 	});
 });
 
@@ -826,5 +954,33 @@ describe("OpenaiApi response model capture", () => {
 		);
 
 		assert.equal(api.lastResponseModel, undefined);
+	});
+});
+
+describe("cache-stable tool definitions", () => {
+	it("sorts a copy only for a tested route and leaves schemas, membership and required tool choice intact", () => {
+		const { openai, withVscode } = loadOpenaiApi();
+		const api = new openai.OpenaiApi();
+		const schema = { type: "object", properties: { value: { type: "string", enum: ["z", "a"] } } };
+		const read = { name: "read", inputSchema: schema };
+		const defs = Object.freeze([read, { name: "edit", inputSchema: schema }]);
+		const convert = (model: string, tools: readonly unknown[], toolMode = 0) =>
+			withVscode(() => api.prepareRequestBody({ model }, { id: model } as any, { tools, toolMode } as any));
+		const result = convert("kimi-k3", defs);
+		assert.deepEqual(result.tools, convert("kimi-k3", [...defs].reverse()).tools);
+		assert.deepEqual(
+			result.tools?.map((t: { function: { name: string } }) => t.function.name),
+			["edit", "read"]
+		);
+		assert.deepEqual(result.tools?.[0].function.parameters, schema);
+		assert.deepEqual(
+			convert("another", defs).tools?.map((t: { function: { name: string } }) => t.function.name),
+			["read", "edit"]
+		);
+		assert.deepEqual(
+			convert("kimi-k3", [read]).tools?.map((t: { function: { name: string } }) => t.function.name),
+			["read"]
+		);
+		assert.deepEqual(convert("kimi-k3", [read], 1).tool_choice, "required");
 	});
 });

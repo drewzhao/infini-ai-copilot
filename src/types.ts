@@ -102,9 +102,13 @@ export interface HFExtraModelInfo {
 }
 
 /**
- * InfiniAI model information (standard OpenAI format)
+ * GenStudio model information (standard OpenAI format)
  */
-export interface InfiniAIModelInfo {
+export interface GenStudioModelInfo {
+	supportedTransports?: ModelTransport[];
+	protocolCapabilities?: Partial<
+		Record<ModelTransport, { toolCalling?: boolean; imageInput?: boolean; reasoning?: boolean }>
+	>;
 	id: string;
 	object: string;
 	created: number;
@@ -138,11 +142,11 @@ export interface InfiniAIModelInfo {
 }
 
 /**
- * InfiniAI model listing response (standard OpenAI format)
+ * GenStudio model listing response (standard OpenAI format)
  */
-export interface InfiniAIModelResponse {
+export interface GenStudioModelResponse {
 	object: string;
-	data: InfiniAIModelInfo[];
+	data: GenStudioModelInfo[];
 }
 
 /**
@@ -170,9 +174,9 @@ export interface RetryConfig {
 	status_codes?: number[];
 }
 
-export type ModelTransport = "openai" | "anthropic" | "vertex";
+export type ModelTransport = "responses" | "openai" | "anthropic" | "vertex";
 
-export type ModelEndpointKind = "chat.completions" | "messages" | "generateContent";
+export type ModelEndpointKind = "responses" | "chat.completions" | "messages" | "generateContent";
 
 export interface ModelRouteConfig {
 	pattern: string;
@@ -181,6 +185,7 @@ export interface ModelRouteConfig {
 }
 
 export interface ModelRoute {
+	deploymentId?: string;
 	transport: ModelTransport;
 	endpointKind: ModelEndpointKind;
 	baseUrl: string;

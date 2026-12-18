@@ -1,21 +1,21 @@
 import type * as vscode from "vscode";
 
-import type { InfiniAIModelConfigurationSchema } from "./modelConfiguration";
+import type { GenStudioModelConfigurationSchema } from "./modelConfiguration";
 
 export interface StableSafeGrayLanguageModelMetadata {
 	readonly isBYOK?: boolean;
 	readonly isUserSelectable?: boolean;
 	readonly statusIcon?: vscode.ThemeIcon;
-	readonly configurationSchema?: InfiniAIModelConfigurationSchema;
+	readonly configurationSchema?: GenStudioModelConfigurationSchema;
 }
 
-export type InfiniAILanguageModelChatInformation = vscode.LanguageModelChatInformation &
+export type GenStudioLanguageModelChatInformation = vscode.LanguageModelChatInformation &
 	StableSafeGrayLanguageModelMetadata;
 
 export function withStableSafeGrayLanguageModelMetadata(
 	info: vscode.LanguageModelChatInformation,
 	metadata: StableSafeGrayLanguageModelMetadata
-): InfiniAILanguageModelChatInformation {
+): GenStudioLanguageModelChatInformation {
 	return {
 		...info,
 		...(metadata.isBYOK !== undefined ? { isBYOK: metadata.isBYOK } : {}),
@@ -27,8 +27,8 @@ export function withStableSafeGrayLanguageModelMetadata(
 
 export function makeUserSelectableLanguageModelInfo(
 	info: vscode.LanguageModelChatInformation,
-	modelConfigSchema?: InfiniAIModelConfigurationSchema
-): InfiniAILanguageModelChatInformation {
+	modelConfigSchema?: GenStudioModelConfigurationSchema
+): GenStudioLanguageModelChatInformation {
 	return withStableSafeGrayLanguageModelMetadata(info, {
 		// The 1.130 Agents bridge enumerates isBYOK models and assumes they can
 		// call tools, so export only models whose tool capability is confirmed.

@@ -1,22 +1,21 @@
 import {
-	BUILT_IN_INFINIAI_MODEL_METADATA,
-	type BuiltInInfiniAIModelMetadata,
-} from "./generated/infiniaiCatalogMetadata.generated";
-import type { InfiniAIModelInfo, ModelEndpointKind, ModelTransport } from "./types";
+	BUILT_IN_GENSTUDIO_MODEL_METADATA,
+	type BuiltInGenStudioModelMetadata,
+} from "./generated/genstudioCatalogMetadata.generated";
+import { catalogPolicy } from "./generated/catalogPolicy.generated";
+import { computeLanguageModelTokenBudget } from "./tokenBudget";
+import type { GenStudioModelInfo, ModelEndpointKind, ModelTransport } from "./types";
 
-const BUILT_IN_INFINIAI_MODEL_METADATA_OVERRIDES: Record<string, BuiltInInfiniAIModelMetadata> = {
+const historicalCatalog: Readonly<Record<string, BuiltInGenStudioModelMetadata>> = {
+	...BUILT_IN_GENSTUDIO_MODEL_METADATA,
 	"glm-5.2": {
 		name: "glm-5.2",
 		family: "glm-5",
 		manufacturer: "智谱",
-		maxContextTokens: 1000000,
-		maxInputTokens: 983616,
-		maxOutputTokens: 131072,
 		apiMode: "openai",
 		endpointKind: "chat.completions",
 		detail: "智谱 · Code · Tools",
-		tooltip:
-			"glm-5.2\nProvider: 智谱 · 大语言模型\nCapabilities: Text, Code, Tools\nContext: 1,000,000 tokens\nMax output: 131,072 tokens\nBilling: 后付费",
+		tooltip: "glm-5.2\nProvider: 智谱 · 大语言模型\nCapabilities: Text, Code, Tools\nBilling: 后付费",
 		capabilities: {
 			toolCalling: true,
 			imageInput: false,
@@ -25,11 +24,23 @@ const BUILT_IN_INFINIAI_MODEL_METADATA_OVERRIDES: Record<string, BuiltInInfiniAI
 	},
 };
 
-export function getBuiltInInfiniAIModelMetadata(modelId: string): BuiltInInfiniAIModelMetadata | undefined {
-	return (
-		BUILT_IN_INFINIAI_MODEL_METADATA_OVERRIDES[modelId] ??
-		BUILT_IN_INFINIAI_MODEL_METADATA[modelId as keyof typeof BUILT_IN_INFINIAI_MODEL_METADATA]
-	);
+export function getBuiltInGenStudioModelMetadata(modelId: string): BuiltInGenStudioModelMetadata | undefined {
+	const historical = Object.hasOwn(historicalCatalog, modelId) ? historicalCatalog[modelId] : undefined;
+	const recent = catalogPolicy(modelId);
+	if (!historical && !recent) return undefined;
+	const maxContextTokens = recent?.context ?? historical?.maxContextTokens;
+	const maxOutputTokens = recent?.output ?? historical?.maxOutputTokens;
+	return {
+		...historical,
+		name: historical?.name ?? modelId,
+		family: historical?.family ?? inferModelFamily(modelId),
+		maxContextTokens,
+		maxOutputTokens,
+		maxInputTokens: maxContextTokens
+			? computeLanguageModelTokenBudget(maxContextTokens, maxOutputTokens).maxInputTokens
+			: undefined,
+		tooltip: refreshLiveTokenMetadata(historical?.tooltip, recent?.context, recent?.output),
+	};
 }
 
 export function inferModelFamily(modelId: string): string {
@@ -68,9 +79,9 @@ export function inferModelFamily(modelId: string): string {
 }
 
 function mergeCapabilities(
-	live: InfiniAIModelInfo["capabilities"],
-	builtIn: BuiltInInfiniAIModelMetadata["capabilities"]
-): InfiniAIModelInfo["capabilities"] | undefined {
+	live: GenStudioModelInfo["capabilities"],
+	builtIn: BuiltInGenStudioModelMetadata["capabilities"]
+): GenStudioModelInfo["capabilities"] | undefined {
 	if (!live && !builtIn) {
 		return undefined;
 	}
@@ -92,7 +103,7 @@ function normalizedCreated(value: number | undefined, fallback?: number): number
 }
 
 function normalizedOwner(value: string | undefined, fallback?: string): string {
-	return value?.trim() || fallback?.trim() || "InfiniAI";
+	return value?.trim() || fallback?.trim() || "GenStudio";
 }
 
 function refreshLiveTokenMetadata(
@@ -118,8 +129,13 @@ function refreshLiveTokenMetadata(
 	return refreshed;
 }
 
-export function enrichModelWithBuiltInMetadata(model: InfiniAIModelInfo): InfiniAIModelInfo {
-	const builtIn = getBuiltInInfiniAIModelMetadata(model.id);
+export function enrichModelWithBuiltInMetadata(model: GenStudioModelInfo): GenStudioModelInfo {
+	return enrichModelForDeployment(model, true);
+}
+
+/** Public metadata supplements a matching cloud discovery row only. */
+export function enrichModelForDeployment(model: GenStudioModelInfo, cloud: boolean): GenStudioModelInfo {
+	const builtIn = cloud ? getBuiltInGenStudioModelMetadata(model.id) : undefined;
 	const liveToolCalling = model.capabilities?.toolCalling;
 	const builtInToolCalling = builtIn?.capabilities?.toolCalling;
 	const toolCallingMetadataSource =
@@ -149,6 +165,8 @@ export function enrichModelWithBuiltInMetadata(model: InfiniAIModelInfo): Infini
 
 	const capabilities = mergeCapabilities(model.capabilities, builtIn.capabilities);
 	const imageInput = capabilities?.imageInput;
+	const context = liveContextLength ?? builtIn.maxContextTokens;
+	const completion = liveMaxOutput ?? builtIn.maxOutputTokens;
 
 	return {
 		...model,
@@ -158,11 +176,13 @@ export function enrichModelWithBuiltInMetadata(model: InfiniAIModelInfo): Infini
 		family: model.family ?? builtIn.family ?? inferModelFamily(model.id),
 		apiMode: model.apiMode ?? (builtIn.apiMode as ModelTransport | undefined),
 		endpointKind: model.endpointKind ?? (builtIn.endpointKind as ModelEndpointKind | undefined),
-		context_length: liveContextLength ?? builtIn.maxContextTokens,
+		context_length: context,
 		max_output_length: liveMaxOutput,
-		max_tokens: liveMaxOutput ?? builtIn.maxOutputTokens,
-		maxInputTokens: model.maxInputTokens ?? builtIn.maxInputTokens,
-		maxOutputTokens: liveMaxOutput ?? builtIn.maxOutputTokens,
+		max_tokens: completion,
+		maxInputTokens: context
+			? computeLanguageModelTokenBudget(context, completion).maxInputTokens
+			: model.maxInputTokens,
+		maxOutputTokens: completion,
 		displayName: model.displayName ?? builtIn.name,
 		version: model.version ?? builtIn.version,
 		detail: model.detail ?? builtIn.detail,

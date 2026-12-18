@@ -12,6 +12,7 @@ const PACKAGE_JSON = path.join(REPO_ROOT, "package.json");
 const GRAY_HELPER = path.join("src", "grayLanguageModelMetadata.ts");
 const DEFAULT_VSCODE_APP = "/Applications/Visual Studio Code.app";
 const DEFAULT_VSCODE_SOURCE = path.resolve(REPO_ROOT, "../vscode");
+const AGENT_HOST_LAUNCHER = "src/vs/platform/agentHost/node/copilot/copilotSessionLauncher.ts";
 const AGENT_HOST_BYOK_BRIDGE_FILES = [
 	"src/vs/platform/agentHost/common/agentHostByokLm.ts",
 	"src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostByokLmHandler.ts",
@@ -77,13 +78,10 @@ const REQUIRED_SOURCE_PATTERNS = [
 		file: "src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostLanguageModelProvider.ts",
 		strings: ["toolCalling: true", "agentMode: true"],
 	},
-	{
-		file: "src/vs/platform/agentHost/node/copilot/copilotSessionLauncher.ts",
-		strings: ["const selectionId = `${m.vendor}/${m.id}`;"],
-	},
 ];
 
 const results = [];
+const agentWindowNotes = [];
 
 function pass(name, detail) {
 	results.push({ status: "PASS", name, detail });
@@ -223,6 +221,36 @@ function checkInstalledStableBundle() {
 	}
 }
 
+function checkByokSelection(launcher, bridge) {
+	const source = launcher.replace(/\s+/g, " ");
+	const legacy = source.includes("const selectionId = `${m.vendor}/${m.id}`;");
+	const grouped = source.includes("const selectionId = `${m.vendor}/${getByokLmSelectionModelId(m)}`;");
+	if (legacy === grouped) {
+		fail("Known BYOK selection id", AGENT_HOST_LAUNCHER);
+		return;
+	}
+
+	// The id used to deduplicate models must also be the one registered with the runtime.
+	const binding = grouped ? "getByokLmSelectionModelId(m)" : "m.id";
+	if (!source.includes(`byokModels.map(m => ({ id: ${binding}, provider: m.vendor,`)) {
+		fail("BYOK model registration matches its selection id", AGENT_HOST_LAUNCHER);
+		return;
+	}
+	if (grouped && !bridge.replace(/\s+/g, " ").includes(
+		"function getByokLmSelectionModelId(model: IByokLmModelInfo): string { " +
+		"const vendorPrefix = `${model.vendor}/`; " +
+		"return model.modelIdentifier?.startsWith(vendorPrefix) " +
+		"? model.modelIdentifier.slice(vendorPrefix.length) : model.id; }"
+	)) {
+		fail("BYOK group-qualified selection preserves the group and falls back to model.id", AGENT_HOST_BYOK_BRIDGE_FILES[0]);
+		return;
+	}
+	pass("BYOK model registration matches its selection id", grouped ? "vendor/[group/]id" : "vendor/id");
+	agentWindowNotes.push(grouped
+		? "BYOK selection ids preserve the configured group when present"
+		: "duplicate model ids across provider groups share one vendor/model selection id");
+}
+
 function checkOptionalVSCodeSource() {
 	const sourceDir = process.env.VSCODE_SOURCE_DIR || DEFAULT_VSCODE_SOURCE;
 	if (!pathExists(sourceDir)) {
@@ -246,7 +274,7 @@ function checkOptionalVSCodeSource() {
 		}
 	}
 
-	const bridgeFiles = AGENT_HOST_BYOK_BRIDGE_FILES.map((relative) => ({
+	const bridgeFiles = [...AGENT_HOST_BYOK_BRIDGE_FILES, AGENT_HOST_LAUNCHER].map((relative) => ({
 		relative,
 		file: path.join(sourceDir, relative),
 	}));
@@ -258,20 +286,29 @@ function checkOptionalVSCodeSource() {
 		}
 		return;
 	}
-	const bridgeCarriesModelConfigurationSchema = bridgeFiles.some(({ file }) => {
-		const content = readText(file);
-		return content.includes("configurationSchema") || content.includes("configSchema");
-	});
-	if (bridgeCarriesModelConfigurationSchema) {
+	const [bridge, handler, launcher] = bridgeFiles.map(({ file }) => readText(file));
+	checkByokSelection(launcher, bridge);
+
+	const effortSchema = "metadata.configurationSchema?.properties?.reasoningEffort";
+	const hasEffortMapping = handler.includes(effortSchema)
+		&& handler.includes("supportedReasoningEfforts")
+		&& handler.includes("defaultReasoningEffort")
+		&& handler.includes("configuration: { reasoningEffort: request.reasoningEffort }");
+	const remaining = hasEffortMapping ? handler.replace(effortSchema, "") : handler;
+	if (/config(?:uration)?Schema/.test(bridge + remaining)) {
 		warn(
 			"Agents-window model-control limitation needs revalidation",
 			"agent-host BYOK bridge now mentions a model configuration schema"
 		);
+	} else if (hasEffortMapping) {
+		pass("Agents-window BYOK bridge maps reasoning effort", "supported values, default and request selection");
+		agentWindowNotes.push("BYOK bridge maps reasoning effort, not the full per-model control schema");
 	} else {
 		pass(
 			"Agents-window model-control limitation is still present",
 			"BYOK bridge omits the model configuration schema; saved request configuration is merged separately"
 		);
+		agentWindowNotes.push("BYOK bridge omits per-model control schemas");
 	}
 }
 
@@ -281,8 +318,9 @@ function printClassification() {
 	console.log("- safe gray surface: isBYOK, isUserSelectable, statusIcon, configurationSchema, modelConfiguration");
 	console.log("- proposal-gated: capabilities.editTools, requiresAuthorization, isDefault");
 	console.log("- trap / avoid: targetChatSessionType for Agents-window compatibility");
-	console.log("- Agents window: BYOK requests work, but its bridge currently omits per-model control schemas");
-	console.log("- Agents window: duplicate model ids across provider groups share one vendor/model selection id");
+	for (const note of agentWindowNotes) {
+		console.log(`- Agents window: ${note}`);
+	}
 	console.log("- copied but inert unless wired to request mapping: unknown model configuration keys");
 }
 

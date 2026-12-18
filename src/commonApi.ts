@@ -10,19 +10,44 @@ import * as vscode from "vscode";
 import type { OpenAIChatMessage } from "./openai/openaiTypes";
 import type { AnthropicMessage } from "./anthropic/anthropicTypes";
 import type { VertexContent } from "./vertex/vertexTypes";
-import { InfiniAIModelInfo } from "./types";
+import { GenStudioModelInfo } from "./types";
 import { tryParseJSONObject } from "./utils";
 import { getThinkingPartCtor } from "./proposedApi";
 
-export interface ApiUsage {
-	readonly inputTokens: number;
-	readonly outputTokens: number;
-	readonly cachedTokens?: number;
-}
+import type { TokenUsage } from "./usageMetrics";
+
+export type ApiUsage = TokenUsage;
 
 export abstract class CommonApi {
 	/** Last usage reported by the model on this request, if any. */
-	public lastUsage?: ApiUsage;
+	private usage?: ApiUsage;
+	/** Transport outcome is independent of history coverage and cache availability. */
+	protected completed = false;
+	public get responseComplete() {
+		return this.completed;
+	}
+	private startedAt?: number;
+	private ttftMs?: number;
+
+	public startTiming(): void {
+		this.startedAt = performance.now();
+		this.ttftMs = undefined;
+	}
+
+	protected firstToken(): void {
+		if (this.startedAt !== undefined && this.ttftMs === undefined) {
+			this.ttftMs = Math.round(performance.now() - this.startedAt);
+		}
+	}
+
+	// Messages may report usage before the first token is streamed.
+	public get lastUsage(): ApiUsage | undefined {
+		return this.usage && this.ttftMs !== undefined ? { ...this.usage, ttftMs: this.ttftMs } : this.usage;
+	}
+
+	protected set lastUsage(value: ApiUsage | undefined) {
+		this.usage = value;
+	}
 
 	/**
 	 * The `model` value reported inside the response body, if any. This is the
@@ -76,7 +101,7 @@ export abstract class CommonApi {
 	 */
 	abstract prepareRequestBody(
 		rb: any,
-		um: InfiniAIModelInfo | undefined,
+		um: GenStudioModelInfo | undefined,
 		options: ProvideLanguageModelChatResponseOptions
 	): any;
 
@@ -115,7 +140,7 @@ export abstract class CommonApi {
 		const id = buf.id ?? `call_${Math.random().toString(36).slice(2, 10)}`;
 		const parameters = canParse.value;
 		progress.report(new LanguageModelToolCallPart(id, buf.name, parameters));
-		this.onToolCallEmitted(id);
+		this.onToolCallEmitted(id, buf.name, parameters);
 		this._toolCallBuffers.delete(index);
 		this._completedToolCallIndices.add(index);
 	}
@@ -127,12 +152,14 @@ export abstract class CommonApi {
 	 */
 	protected async flushToolCallBuffers(
 		progress: Progress<vscode.LanguageModelResponsePart>,
-		throwOnInvalid: boolean
+		throwOnInvalid: boolean,
+		onlyIndex?: number
 	): Promise<void> {
 		if (this._toolCallBuffers.size === 0) {
 			return;
 		}
 		for (const [idx, buf] of Array.from(this._toolCallBuffers.entries())) {
+			if (onlyIndex !== undefined && idx !== onlyIndex) continue;
 			const parsed = tryParseJSONObject(buf.args);
 			const fallbackInput = buf.args.length === 0 && buf.startInput !== undefined ? buf.startInput : undefined;
 			if (!parsed.ok && fallbackInput === undefined) {
@@ -152,13 +179,13 @@ export abstract class CommonApi {
 						? parsed.value
 						: {};
 			progress.report(new LanguageModelToolCallPart(id, name, parameters));
-			this.onToolCallEmitted(id);
+			this.onToolCallEmitted(id, name, parameters);
 			this._toolCallBuffers.delete(idx);
 			this._completedToolCallIndices.add(idx);
 		}
 	}
 
-	protected onToolCallEmitted(_callId: string): void {}
+	protected onToolCallEmitted(_callId: string, _name: string, _args: unknown): void {}
 
 	/**
 	 * Report to VS Code for ending thinking

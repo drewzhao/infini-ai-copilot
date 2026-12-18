@@ -1,111 +1,126 @@
+import { Deployments } from "./deployments";
+import { registerDeployments } from "./views/deployments";
 import * as vscode from "vscode";
-import { InfiniAIChatModelProvider } from "./provider";
+import { GenStudioChatModelProvider } from "./provider";
 import { initStatusBar } from "./statusBar";
-import { registerInfiniAIChatParticipant } from "./participant";
-import { logInfo } from "./utils";
-import { registerInfiniAIModelsTreeView } from "./views/modelsView";
-import { registerInfiniAIUsageDashboard } from "./views/usageDashboard";
-import { registerInfiniAILanguageStatus } from "./views/languageStatusItem";
+import { registerGenStudioChatParticipant } from "./participant";
+import { logInfo, logWarn } from "./utils";
+import { registerGenStudioModelsTreeView } from "./views/modelsView";
+import { registerReplayCacheCommands } from "./views/replayCache";
+import { registerGenStudioUsageDashboard } from "./views/usageDashboard";
+import { registerGenStudioLanguageStatus } from "./views/languageStatusItem";
 import { getThinkingReplayStoreMode } from "./thinkingMode";
-import {
-	LocalJsonlThinkingReplayStorage,
-	MemoryThinkingReplayStorage,
-	thinkingReplayStore,
-} from "./thinkingReplayStore";
+import { thinkingReplayStore } from "./thinkingReplayStore";
+import { openReplayStorage } from "./replayEncryption";
 
-const DISCOVERY_CONFIGURATION_KEYS = ["infiniai.modelDiscoveryUrl", "infiniai.modelDiscoveryTimeoutMs"] as const;
+const DISCOVERY_CONFIGURATION_KEYS = [
+	"genstudio.gatewayUrl",
+	"genstudio.baseUrl",
+	"genstudio.anthropic.baseUrl",
+	"genstudio.modelDiscoveryUrl",
+	"genstudio.modelDiscoveryTimeoutMs",
+] as const;
 
 const MODEL_METADATA_CONFIGURATION_KEYS = [
-	"infiniai.baseUrl",
-	"infiniai.anthropic.baseUrl",
-	"infiniai.modelRoutes",
-	"infiniai.imageInputModels",
-	"infiniai.disableImageInputModels",
-	"infiniai.toolCallingModels",
-	"infiniai.disableToolCallingModels",
+	"genstudio.modelRoutes",
+	"genstudio.imageInputModels",
+	"genstudio.disableImageInputModels",
+	"genstudio.toolCallingModels",
+	"genstudio.disableToolCallingModels",
+	"genstudio.enableThinkingRoundTripForModels",
+	"genstudio.disableThinkingForModels",
 ] as const;
 
 const MODEL_VISIBILITY_CONFIGURATION_KEYS = [
-	"infiniai.hiddenModels",
-	"infiniai.hiddenModelPatterns",
-	"infiniai.visibleModels",
+	"genstudio.hiddenModels",
+	"genstudio.hiddenModelPatterns",
+	"genstudio.visibleModels",
 ] as const;
 
-async function configureThinkingReplayStore(
-	context: vscode.ExtensionContext,
-	output: vscode.LogOutputChannel
-): Promise<void> {
-	const mode = getThinkingReplayStoreMode();
-	const storageRoot = context.storageUri ?? context.globalStorageUri;
-	const storageFile = vscode.Uri.joinPath(storageRoot, "thinking-replay-v2.jsonl");
-	const legacyStorageFile = vscode.Uri.joinPath(storageRoot, "thinking-replay-v1.json");
-	const storage = new LocalJsonlThinkingReplayStorage(storageFile.fsPath, {
-		legacyJsonFile: legacyStorageFile.fsPath,
-	});
-	if (mode === "memory") {
-		await storage.clear();
-		await thinkingReplayStore.initialize(new MemoryThinkingReplayStorage());
-		logInfo(output, "Thinking replay store initialized mode=memory");
-		return;
-	}
-
+async function configureThinkingReplayStore(context: vscode.ExtensionContext, output: vscode.LogOutputChannel) {
+	const root = (context.storageUri ?? context.globalStorageUri).fsPath;
+	const storage = await openReplayStorage(
+		root,
+		getThinkingReplayStoreMode(),
+		context.secrets,
+		(message) => logWarn(output, message),
+		context.globalStorageUri.fsPath
+	);
 	await thinkingReplayStore.initialize(storage);
 	logInfo(
 		output,
-		`Thinking replay store initialized mode=localJsonl entries=${thinkingReplayStore.stats().entryCount}`
+		`Thinking replay store initialized mode=${storage.mode} entries=${thinkingReplayStore.stats().entryCount}`
 	);
+	return storage;
 }
 
 export async function activate(context: vscode.ExtensionContext) {
 	// Build a descriptive User-Agent to help quantify API usage
-	const ext = vscode.extensions.getExtension("drewzhao.infiniai-copilot");
-	const extVersion = ext?.packageJSON?.version ?? "unknown";
+	const extVersion = context.extension.packageJSON.version ?? "unknown";
 	const vscodeVersion = vscode.version;
 	// Keep UA minimal: only extension version and VS Code version
-	const ua = `infiniai-copilot/${extVersion} VSCode/${vscodeVersion}`;
+	const ua = `genstudio-copilot/${extVersion} VSCode/${vscodeVersion}`;
 
 	const tokenCountStatusBarItem: vscode.StatusBarItem = initStatusBar(context);
 	// Create an output channel for logging and add it to subscriptions so it is disposed with the extension
-	const output = vscode.window.createOutputChannel("InfiniAI", { log: true });
+	const output = vscode.window.createOutputChannel("GenStudio", { log: true });
 	context.subscriptions.push(output);
-	await configureThinkingReplayStore(context, output);
+	let replayStorage = await configureThinkingReplayStore(context, output);
+	let replaySetup = Promise.resolve();
 
-	const provider = new InfiniAIChatModelProvider(ua, tokenCountStatusBarItem, output);
-	// Register the InfiniAI provider under the vendor id used in package.json
+	const deployments = new Deployments(context.secrets);
+	const provider = new GenStudioChatModelProvider(ua, tokenCountStatusBarItem, output, deployments);
+	// Register the GenStudio provider under the vendor id used in package.json
 	context.subscriptions.push(
 		provider,
+		registerDeployments(context.secrets, deployments, () => provider.invalidateDeployments()),
 		vscode.lm.registerLanguageModelChatProvider("infiniai", provider),
-		registerInfiniAIChatParticipant(provider, output),
-		registerInfiniAIModelsTreeView(provider, output),
-		registerInfiniAIUsageDashboard(context, provider),
-		registerInfiniAILanguageStatus(provider),
+		registerGenStudioChatParticipant(provider, output, () => replayStorage.mode),
+		registerGenStudioModelsTreeView(provider, output),
+		registerReplayCacheCommands(thinkingReplayStore, !!context.storageUri, async () => {
+			await replaySetup;
+			return replayStorage;
+		}),
+		registerGenStudioUsageDashboard(context, provider),
+		registerGenStudioLanguageStatus(provider),
 		vscode.workspace.onDidChangeConfiguration((event) => {
-			if (DISCOVERY_CONFIGURATION_KEYS.some((key) => event.affectsConfiguration(key))) {
+			const affected = (key: string) =>
+				event.affectsConfiguration(key) || event.affectsConfiguration(key.replace(/^genstudio\./, "infiniai."));
+			if (DISCOVERY_CONFIGURATION_KEYS.some((key) => affected(key))) {
 				provider.refreshModels();
-			} else if (MODEL_METADATA_CONFIGURATION_KEYS.some((key) => event.affectsConfiguration(key))) {
+			} else if (MODEL_METADATA_CONFIGURATION_KEYS.some((key) => affected(key))) {
 				provider.rebuildCachedModelMetadata();
-			} else if (MODEL_VISIBILITY_CONFIGURATION_KEYS.some((key) => event.affectsConfiguration(key))) {
+			} else if (MODEL_VISIBILITY_CONFIGURATION_KEYS.some((key) => affected(key))) {
 				provider.notifyModelVisibilityChanged();
 			}
-			if (event.affectsConfiguration("infiniai.thinkingReplayStore")) {
-				void configureThinkingReplayStore(context, output).catch((err) => {
-					logInfo(
-						output,
-						`Thinking replay store reconfiguration failed: ${err instanceof Error ? err.message : String(err)}`
-					);
-				});
+			if (affected("genstudio.thinkingReplayStore")) {
+				replaySetup = replaySetup
+					.then(async () => {
+						if (getThinkingReplayStoreMode() === "memory") {
+							// Drain queued writes before the in-memory backend removes the old cache.
+							await thinkingReplayStore
+								.clear()
+								.catch(() => logWarn(output, "Could not clear the previous replay cache."));
+						}
+						replayStorage = await configureThinkingReplayStore(context, output);
+					})
+					.catch(() => {
+						logWarn(output, "Thinking replay store reconfiguration failed.");
+					});
 			}
 		})
 	);
 
-	logInfo(output, "InfiniAI Chat Model Provider activated.");
+	// Preserve existing keybindings without listing duplicate commands in the palette.
+	for (const { command } of context.extension.packageJSON.contributes.commands as { command: string }[]) {
+		if (!command.startsWith("genstudio.")) continue;
+		const legacy = command.replace(/^genstudio\./, "infiniai.");
+		context.subscriptions.push(
+			vscode.commands.registerCommand(legacy, (...args: unknown[]) => vscode.commands.executeCommand(command, ...args))
+		);
+	}
 
-	context.subscriptions.push(
-		vscode.commands.registerCommand("infiniai.clearThinkingReplayCache", async () => {
-			await thinkingReplayStore.clear();
-			vscode.window.showInformationMessage(vscode.l10n.t("InfiniAI thinking replay cache cleared."));
-		})
-	);
+	logInfo(output, "GenStudio Chat Model Provider activated.");
 }
 
 export function deactivate() {}

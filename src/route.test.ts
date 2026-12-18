@@ -6,8 +6,8 @@ function loadRoute(configValues: Record<string, unknown>) {
 	const originalLoad = Module._load;
 	const vscodeMock = {
 		workspace: {
-			getConfiguration: () => ({
-				get: (key: string, defaultValue?: unknown) => configValues[key] ?? defaultValue,
+			getConfiguration: (section?: string) => ({
+				get: (key: string, defaultValue?: unknown) => configValues[section ? section + "." + key : key] ?? defaultValue,
 			}),
 		},
 	};
@@ -27,10 +27,50 @@ function loadRoute(configValues: Record<string, unknown>) {
 }
 
 describe("model routing", () => {
+	it("uses a single deployment root even if a legacy route named another host", () => {
+		const route = loadRoute({
+			"genstudio.gatewayUrl": "https://private.example/gateway/v1",
+			"genstudio.baseUrl": "https://legacy.example/v1",
+		});
+		const row = { id: "any-id", object: "model", created: 1, owned_by: "" };
+		const result = route.resolveModelRoute(row, [
+			{ pattern: "*", transport: "responses", baseUrl: "https://unrelated.example/v1" },
+		]);
+		assert.equal(result.baseUrl, "https://private.example/gateway/v1");
+		assert.equal(result.transport, "responses");
+		assert.equal(result.source, "user");
+	});
+	it("keeps unlisted models on the default route unless the user or endpoint selects Responses", () => {
+		const route = loadRoute({});
+		const model = { id: "example-reasoner", object: "model", created: 1, owned_by: "" };
+		assert.equal(route.resolveModelRoute(model, []).transport, "openai");
+		assert.equal(
+			route.resolveModelRoute(model, [{ pattern: model.id, transport: "responses" }]).transport,
+			"responses"
+		);
+		assert.equal(route.resolveModelRoute({ ...model, supportedTransports: ["responses"] }, []).transport, "responses");
+	});
+	it("prefers Messages for configured GLM IDs without overriding user routes or crossing gateways", () => {
+		const route = loadRoute({});
+		const local = loadRoute({ "genstudio.gatewayUrl": "https://private.invalid/maas" });
+		const split = loadRoute({
+			"genstudio.baseUrl": "https://example.org/v1",
+			"genstudio.anthropic.baseUrl": "https://second.example.org",
+		});
+		for (const id of ["glm-5.3", "glm-5.4"]) {
+			const model = { id, object: "model", created: 1, owned_by: "infini" };
+			assert.equal(route.resolveModelRoute(model, []).transport, "anthropic");
+			assert.equal(route.resolveModelRoute(model, [{ pattern: id, transport: "openai" }]).transport, "openai");
+			assert.equal(route.resolveModelRoute({ ...model, apiMode: "openai" }, []).transport, "openai");
+			assert.equal(split.resolveModelRoute(model, []).transport, "openai");
+			assert.equal(local.resolveModelRoute(model, []).transport, "openai");
+			assert.equal(route.resolveModelRoute({ ...model, id: id + "-preview" }, []).transport, "openai");
+		}
+	});
 	it("prefers OpenAI-compatible routing for DeepSeek V4 defaults even when catalog metadata says Anthropic", () => {
 		const route = loadRoute({
-			"infiniai.baseUrl": "https://openai.example/v1",
-			"infiniai.anthropic.baseUrl": "https://anthropic.example",
+			"genstudio.baseUrl": "https://openai.example/v1",
+			"genstudio.anthropic.baseUrl": "https://anthropic.example",
 		});
 		const { enrichModelWithBuiltInMetadata } = require("./catalogMetadata") as typeof import("./catalogMetadata");
 
@@ -47,8 +87,8 @@ describe("model routing", () => {
 
 	it("routes GLM catalog models like the bundled OpenClaw Z.AI provider", () => {
 		const route = loadRoute({
-			"infiniai.baseUrl": "https://openai.example/v1",
-			"infiniai.anthropic.baseUrl": "https://anthropic.example",
+			"genstudio.baseUrl": "https://openai.example/v1",
+			"genstudio.anthropic.baseUrl": "https://anthropic.example",
 		});
 		const { enrichModelWithBuiltInMetadata } = require("./catalogMetadata") as typeof import("./catalogMetadata");
 
@@ -65,8 +105,8 @@ describe("model routing", () => {
 
 	it("prefers OpenAI-compatible routing for Kimi K2 defaults even when catalog metadata says Anthropic", () => {
 		const route = loadRoute({
-			"infiniai.baseUrl": "https://openai.example/v1",
-			"infiniai.anthropic.baseUrl": "https://anthropic.example",
+			"genstudio.baseUrl": "https://openai.example/v1",
+			"genstudio.anthropic.baseUrl": "https://anthropic.example",
 		});
 		const { enrichModelWithBuiltInMetadata } = require("./catalogMetadata") as typeof import("./catalogMetadata");
 
@@ -83,8 +123,8 @@ describe("model routing", () => {
 
 	it("prefers OpenAI-compatible routing for Kimi K3", () => {
 		const route = loadRoute({
-			"infiniai.baseUrl": "https://openai.example/v1",
-			"infiniai.anthropic.baseUrl": "https://anthropic.example",
+			"genstudio.baseUrl": "https://openai.example/v1",
+			"genstudio.anthropic.baseUrl": "https://anthropic.example",
 		});
 		const { enrichModelWithBuiltInMetadata } = require("./catalogMetadata") as typeof import("./catalogMetadata");
 
@@ -99,10 +139,21 @@ describe("model routing", () => {
 		assert.equal(result.source, "catalog");
 	});
 
+	it("uses Chat Completions for K3.1 Pro and Flash 1214 unless the user chose another protocol", () => {
+		const route = loadRoute({});
+		for (const id of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
+			const model = { id, object: "model", created: 1, owned_by: "infini", apiMode: "anthropic" } as const;
+			assert.equal(route.resolveModelRoute(model, []).endpointKind, "chat.completions");
+			const override = route.resolveModelRoute(model, [{ pattern: id, transport: "anthropic" }]);
+			assert.equal(override.transport, "anthropic");
+			assert.equal(override.source, "user");
+		}
+	});
+
 	it("prefers OpenAI-compatible routing for MiMo defaults even when catalog metadata says Anthropic", () => {
 		const route = loadRoute({
-			"infiniai.baseUrl": "https://openai.example/v1",
-			"infiniai.anthropic.baseUrl": "https://anthropic.example",
+			"genstudio.baseUrl": "https://openai.example/v1",
+			"genstudio.anthropic.baseUrl": "https://anthropic.example",
 		});
 		const { enrichModelWithBuiltInMetadata } = require("./catalogMetadata") as typeof import("./catalogMetadata");
 
@@ -119,8 +170,8 @@ describe("model routing", () => {
 
 	it("still lets user route overrides send Kimi K2 through Anthropic Messages", () => {
 		const route = loadRoute({
-			"infiniai.baseUrl": "https://openai.example/v1",
-			"infiniai.anthropic.baseUrl": "https://anthropic.example",
+			"genstudio.baseUrl": "https://openai.example/v1",
+			"genstudio.anthropic.baseUrl": "https://anthropic.example",
 		});
 		const { enrichModelWithBuiltInMetadata } = require("./catalogMetadata") as typeof import("./catalogMetadata");
 
@@ -137,8 +188,8 @@ describe("model routing", () => {
 
 	it("matches wildcard route overrides before metadata", () => {
 		const route = loadRoute({
-			"infiniai.baseUrl": "https://openai.example/v1",
-			"infiniai.anthropic.baseUrl": "https://anthropic.example",
+			"genstudio.baseUrl": "https://openai.example/v1",
+			"genstudio.anthropic.baseUrl": "https://anthropic.example",
 		});
 
 		const result = route.resolveModelRoute(
@@ -154,8 +205,8 @@ describe("model routing", () => {
 
 	it("matches exact route overrides before catalog metadata", () => {
 		const route = loadRoute({
-			"infiniai.baseUrl": "https://openai.example/v1",
-			"infiniai.anthropic.baseUrl": "https://anthropic.example",
+			"genstudio.baseUrl": "https://openai.example/v1",
+			"genstudio.anthropic.baseUrl": "https://anthropic.example",
 		});
 		const { enrichModelWithBuiltInMetadata } = require("./catalogMetadata") as typeof import("./catalogMetadata");
 
@@ -171,7 +222,7 @@ describe("model routing", () => {
 
 	it("falls back to OpenAI-compatible routing", () => {
 		const route = loadRoute({
-			"infiniai.baseUrl": "https://openai.example/v1",
+			"genstudio.baseUrl": "https://openai.example/v1",
 		});
 
 		const result = route.resolveModelRoute({ id: "generic-chat", object: "model", created: 1, owned_by: "infini" }, []);
@@ -285,8 +336,8 @@ describe("model routing", () => {
 
 	it("resets exact overrides without removing wildcard behavior", () => {
 		const route = loadRoute({
-			"infiniai.baseUrl": "https://openai.example/v1",
-			"infiniai.anthropic.baseUrl": "https://anthropic.example",
+			"genstudio.baseUrl": "https://openai.example/v1",
+			"genstudio.anthropic.baseUrl": "https://anthropic.example",
 		});
 		const routes = route.resetExactModelRouteOverride(
 			[
@@ -307,8 +358,8 @@ describe("model routing", () => {
 
 	it("returns DeepSeek V4 catalog models to the safer OpenAI-compatible default after exact reset", () => {
 		const route = loadRoute({
-			"infiniai.baseUrl": "https://openai.example/v1",
-			"infiniai.anthropic.baseUrl": "https://anthropic.example",
+			"genstudio.baseUrl": "https://openai.example/v1",
+			"genstudio.anthropic.baseUrl": "https://anthropic.example",
 		});
 		const { enrichModelWithBuiltInMetadata } = require("./catalogMetadata") as typeof import("./catalogMetadata");
 		const routes = route.resetExactModelRouteOverride(

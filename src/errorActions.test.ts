@@ -43,14 +43,10 @@ function loadErrorActions() {
 	}
 }
 
-describe("InfiniAI actionable error classification", () => {
+describe("GenStudio actionable error classification", () => {
 	it("treats the live 503 Wrong Bearer Token response as an authentication rejection", () => {
 		const { actions, utils } = loadErrorActions();
-		const error = new utils.HttpError(
-			503,
-			"Service Unavailable",
-			'{"code":60000,"msg":"Wrong Bearer Token"}'
-		);
+		const error = new utils.HttpError(503, "Service Unavailable", '{"code":60000,"msg":"Wrong Bearer Token"}');
 
 		assert.equal(actions.categorizeError(error)?.category, "auth");
 	});

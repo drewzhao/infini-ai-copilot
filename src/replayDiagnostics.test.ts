@@ -1,0 +1,107 @@
+import assert from "assert/strict";
+import { ReplayDiagnostics, replaySnapshot } from "./replayDiagnostics";
+import { resolveReasoningDialectProfile } from "./reasoningDialect";
+import type { ThinkingReplayPreflight } from "./thinkingReplay";
+
+function sample(anthropic = false) {
+	const id = anthropic ? "glm-5.4" : "kimi-k3";
+	const route = anthropic
+		? ({
+				transport: "anthropic",
+				endpointKind: "messages",
+				source: "catalog",
+				baseUrl: "https://private.invalid",
+			} as const)
+		: ({
+				transport: "openai",
+				endpointKind: "chat.completions",
+				source: "catalog",
+				baseUrl: "https://private.invalid",
+			} as const);
+	return { id, route, profile: resolveReasoningDialectProfile({ modelId: id, transport: route.transport }) };
+}
+const preflight: ThinkingReplayPreflight<unknown> = {
+	messages: [],
+	allRequiredReasoningReplayed: true,
+	hasAssistantToolCalls: true,
+	hasAssistantMessagesRequiringReplay: true,
+	replayedCount: 42,
+	observedWithoutReplayPayloadCount: 0,
+	missingCallIds: [],
+	conflictingCallIds: [],
+	missingAssistantMessageIndexes: [],
+	conflictingAssistantMessageIndexes: [],
+};
+const decision = { allowThinkingRoundTrip: true, failLocalReason: undefined };
+const reply = { role: "assistant", content: "private message", reasoning_content: "private thought" };
+const calls = { ...reply, tool_calls: [{ id: "secret-a" }, { id: "secret-b" }] };
+describe("Outgoing reasoning diagnostics", () => {
+	it("counts actual messages instead of lookups, empty turns or individual parallel calls", () => {
+		const snapshot = replaySnapshot(sample(), { ...preflight, emptyTurnIndexes: [2] }, decision, true, [
+			reply,
+			calls,
+			{ role: "assistant", content: "empty" },
+		]);
+		assert.equal(snapshot.coverage, "complete");
+		assert.deepEqual(snapshot.ordinary, { included: 1, eligible: 1 });
+		assert.deepEqual(snapshot.tools, { included: 1, eligible: 1 });
+		assert.equal(snapshot.empty, 1);
+		assert.doesNotMatch(JSON.stringify(snapshot), /private|secret/);
+		const partial = replaySnapshot(sample(), preflight, decision, true, [
+			calls,
+			{ role: "assistant", content: "no thought" },
+		]);
+		assert.equal(partial.coverage, "partial");
+		assert.deepEqual(partial.ordinary, { included: 0, eligible: 1 });
+	});
+	it("does not retain Messages signatures, redactions, raw session data or endpoints", () => {
+		const wire = [
+			{
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "raw-data", signature: "raw-signature" },
+					{ type: "redacted_thinking", data: "raw-hidden" },
+					{ type: "tool_use", id: "raw-id" },
+				],
+			},
+		];
+		const snap = replaySnapshot(sample(true), preflight, decision, false, wire);
+		assert.equal(snap.identified, false);
+		assert.equal(snap.tools.included, 1);
+		assert.doesNotMatch(JSON.stringify(snap), /raw-|private/);
+	});
+	it("separates identity, local rejection, history reset, conflicts and response status", () => {
+		const blocked = replaySnapshot(sample(), preflight, { ...decision, failLocalReason: "secret" }, true, [reply]);
+		assert.equal(blocked.delivery, "blocked");
+		assert.equal(blocked.ordinary?.included, 0);
+		assert.doesNotMatch(JSON.stringify(blocked), /secret/);
+		assert.equal(
+			replaySnapshot(sample(), { ...preflight, conflictingCallIds: ["secret"] }, decision, true, [calls]).coverage,
+			"conflict"
+		);
+		assert.equal(
+			replaySnapshot(sample(), preflight, { ...decision, resetThinkingHistory: true }, true, []).coverage,
+			"reset"
+		);
+		assert.equal(
+			replaySnapshot(sample(), preflight, { ...decision, allowThinkingRoundTrip: false }, true, [reply]).coverage,
+			"disabled"
+		);
+		assert.equal(replaySnapshot(sample(), preflight, decision, false, []).coverage, "none");
+	});
+	it("retains the most recent request with history despite background titles and out-of-order completions", () => {
+		const d = new ReplayDiagnostics();
+		const send = (messages: unknown[]) => d.record(replaySnapshot(sample(), preflight, decision, true, messages));
+		const old = send([reply]);
+		const recent = send([calls]);
+		const title = send([]);
+		title("completed");
+		recent("failed");
+		old("completed");
+		assert.equal(d.latest?.delivery, "completed");
+		assert.equal(d.lastHistory?.delivery, "failed");
+		assert.equal(d.lastHistory?.tools.included, 1);
+		send([calls])("cancelled");
+		assert.equal(d.lastHistory?.delivery, "cancelled");
+	});
+});

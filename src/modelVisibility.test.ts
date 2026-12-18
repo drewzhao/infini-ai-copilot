@@ -17,7 +17,7 @@ describe("isModelHiddenByVisibilityConfig", () => {
 		];
 
 		assert.deepEqual(
-			ids.map(id => isModelHiddenByVisibilityConfig(id, hidden, visible, DEFAULT_HIDDEN_MODEL_PATTERNS)),
+			ids.map((id) => isModelHiddenByVisibilityConfig(id, hidden, visible, DEFAULT_HIDDEN_MODEL_PATTERNS)),
 			[true, true, true, true, true, true, true]
 		);
 	});

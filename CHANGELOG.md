@@ -5,7 +5,58 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-18
+
+**InfiniAI Provider for Copilot is now GenStudio Provider for Copilot.**
+Keep your existing provider groups, API keys and keyboard shortcuts. Use
+`@genstudio /doctor` in Chat to check the active configuration.
+
+### Added
+
+- Resume a conversation after restarting VS Code with reasoning from both
+  ordinary replies and tool calls. GenStudio Cloud includes replay settings
+  for `kimi-k3`, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214` over Chat
+  Completions and for `glm-5.3` and `glm-5.4` over Anthropic Messages.
+  Messages preserves the order of thinking blocks and their signatures.
+- Choose **OpenAI Responses** for models that support it. The extension sends
+  stateless requests and replays matching output items from completed responses,
+  including summaries and `encrypted_content` when available.
+- Use **GenStudio: Manage Deployments and Accounts** to connect another
+  gateway or account. Each deployment has its own API key and model protocol
+  choices in VS Code SecretStorage. The **Models** view shows the selected
+  protocol, capability sources and token limits.
+- Use **GenStudio: Manage Thinking Replay Cache** to inspect local reasoning
+  history, clear it for one model or the whole workspace, or switch to
+  memory-only storage. `@genstudio /doctor` reports what the extension
+  restored for the latest request and whether the request succeeded.
+- Review prompt cache reads, writes, read share, coverage and first-token
+  latency by model and protocol in **Usage**.
+
+### Changed
+
+- **Upgrade note** — The extension encrypts local reasoning history by default.
+  As each workspace opens, it removes the old plaintext cache. Your VS Code
+  chats remain available. If a model requires reasoning from a previous tool
+  call that is no longer available, start a new chat.
+- Use `genstudio.*` for new settings. Existing `infiniai.*` settings still
+  apply unless you explicitly set the corresponding GenStudio value at the
+  same scope. Use `genstudio.gatewayUrl` to set one gateway for default
+  groups. The extension ignores gateway and routing overrides in workspace
+  settings. Move trusted overrides to User Settings.
+- The extension now distinguishes built-in thinking defaults from your own
+  `genstudio.disableThinkingForModels` rules. An explicit rule still disables
+  thinking even if the model has built-in replay support.
+
+### Fixed
+
+- Anthropic Messages now sends parallel tool results from one turn together
+  in a single user message, matched by call ID. Sequential calls stay separate.
+- Restoring reasoning now handles parallel tool searches and cases where
+  Copilot moves an unchanged MCP tool list or adds code search help on restart.
+  The extension skips ambiguous matches.
+- Input and output budgets now fit within the model’s context window.
+  The output reserve is capped at the smallest of 25% of that window,
+  32,768 tokens and the provider’s output limit.
 
 ## [0.6.14] - 2026-09-22
 
@@ -368,7 +419,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Stable-safe model picker controls for max output tokens, reasoning effort, and thinking mode. Unset/Empty values send no optional reasoning or thinking parameters; selected reasoning effort is sent on OpenAI-compatible routes only.
 - `InfiniAI: Switch Model Protocol` command and InfiniAI Models tree context action for Claude-compatible models. The UI writes exact per-model `infiniai.modelRoutes` overrides for OpenAI Chat Completions or Anthropic Messages, and can reset the exact override.
-- Generated built-in InfiniAI catalog metadata for richer model families, context windows, route defaults, chat/non-chat filtering, and capability hints. Regenerate it from the static `reports/list-models.json` snapshot with `npm run catalog:normalize`.
+- Generated built-in InfiniAI catalog metadata for richer model families, context windows, route defaults, chat/non-chat filtering, and capability hints.
 
 ### Changed
 

@@ -55,7 +55,7 @@ describe("resolveImageInputCapability", () => {
 		assert.equal(result, true);
 	});
 
-	it("recognizes InfiniAI multimodal rows and the exact verified K3 fallback", () => {
+	it("recognizes GenStudio multimodal rows and the exact verified K3 fallback", () => {
 		const config = { verifiedPatterns: VERIFIED_IMAGE_INPUT_MODEL_PATTERNS };
 
 		assert.equal(resolveImageInputCapability({ id: "catalog-model", model_type: "多模态模型" }, config), true);
@@ -71,10 +71,10 @@ describe("resolveImageInputCapability", () => {
 		);
 	});
 
-	it("falls back to name heuristic (-vision / -vl- / glm*v)", () => {
-		assert.equal(resolveImageInputCapability({ id: "foo-vision" }), true);
-		assert.equal(resolveImageInputCapability({ id: "bar-vl-1" }), true);
-		assert.equal(resolveImageInputCapability({ id: "glm4.6v" }), true);
+	it("does not advertise images based only on a model name (-vision / -vl- / glm*v)", () => {
+		assert.equal(resolveImageInputCapability({ id: "foo-vision" }), false);
+		assert.equal(resolveImageInputCapability({ id: "bar-vl-1" }), false);
+		assert.equal(resolveImageInputCapability({ id: "glm4.6v" }), false);
 	});
 
 	it("returns false when no signals match", () => {
@@ -137,7 +137,7 @@ describe("resolveToolCallingCapability", () => {
 		);
 	});
 
-	it("includes exact models that passed the InfiniAI agent compatibility probes", () => {
+	it("includes exact models that passed the GenStudio agent compatibility probes", () => {
 		const config = { verifiedPatterns: VERIFIED_TOOL_CALLING_MODEL_PATTERNS };
 		for (const modelId of [
 			"deepseek-v3",
@@ -150,6 +150,15 @@ describe("resolveToolCallingCapability", () => {
 			"minimax-m3",
 		]) {
 			assert.equal(resolveToolCallingCapability({ id: modelId }, config), true, modelId);
+		}
+	});
+
+	it("limits newly verified tool support to exact models and respects catalog exclusions", () => {
+		const config = { verifiedPatterns: VERIFIED_TOOL_CALLING_MODEL_PATTERNS };
+		for (const id of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214", "glm-5.3", "glm-5.4"]) {
+			assert.equal(resolveToolCallingCapability({ id }, config), true);
+			assert.equal(resolveToolCallingCapability({ id: id + "-test" }, config), false);
+			assert.equal(resolveToolCallingCapability({ id, capabilities: { toolCalling: false } }, config), false);
 		}
 	});
 

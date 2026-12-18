@@ -1,20 +1,23 @@
 import * as vscode from "vscode";
 
-import { ChatUsageEvent, InfiniAIChatModelProvider } from "../provider";
+import { ChatUsageEvent, GenStudioChatModelProvider } from "../provider";
+import { summarizeUsage, type RoutedUsage } from "../usageMetrics";
 
 const STATE_KEY = "infiniai.usageRecords.v1";
 const MAX_RECORDS = 10000;
 
-interface UsageRecord {
+interface UsageRecord extends RoutedUsage {
 	readonly ts: number;
 	readonly modelId: string;
-	readonly transport: string;
-	readonly inputTokens: number;
-	readonly outputTokens: number;
-	readonly cachedTokens?: number;
+	readonly totalInput?: boolean;
 }
 
-export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvider, vscode.Disposable {
+function csvLabel(label: string): string {
+	const safe = /^\s*[=+@-]/.test(label) ? "'" + label : label;
+	return /[,"\n\r]/.test(safe) ? '"' + safe.replaceAll('"', '""') + '"' : safe;
+}
+
+export class GenStudioUsageDashboardProvider implements vscode.WebviewViewProvider, vscode.Disposable {
 	public static readonly viewType = "infiniai.usageView";
 
 	private _view?: vscode.WebviewView;
@@ -23,7 +26,7 @@ export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvide
 
 	constructor(
 		private readonly context: vscode.ExtensionContext,
-		private readonly provider: InfiniAIChatModelProvider
+		private readonly provider: GenStudioChatModelProvider
 	) {
 		this._records = this.loadRecords();
 		this._disposables.push(
@@ -46,11 +49,7 @@ export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvide
 		};
 		webviewView.webview.html = this.renderHtml(webviewView.webview);
 
-		webviewView.webview.onDidReceiveMessage(
-			(message) => this.handleMessage(message),
-			undefined,
-			this._disposables
-		);
+		webviewView.webview.onDidReceiveMessage((message) => this.handleMessage(message), undefined, this._disposables);
 
 		webviewView.onDidDispose(
 			() => {
@@ -71,6 +70,9 @@ export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvide
 			inputTokens: event.inputTokens,
 			outputTokens: event.outputTokens,
 			cachedTokens: event.cachedTokens,
+			cacheWriteTokens: event.cacheWriteTokens,
+			ttftMs: event.ttftMs,
+			totalInput: true,
 		});
 		if (this._records.length > MAX_RECORDS) {
 			this._records.splice(0, this._records.length - MAX_RECORDS);
@@ -84,7 +86,15 @@ export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvide
 		if (!Array.isArray(raw)) {
 			return [];
 		}
-		return raw.slice(-MAX_RECORDS);
+		// Older Messages records only stored the uncached input and read count.
+		// Recover the known portion once. Missing writes keep them out of ratios.
+		return raw
+			.slice(-MAX_RECORDS)
+			.map((r) =>
+				r.transport === "anthropic" && !r.totalInput
+					? { ...r, inputTokens: r.inputTokens + (r.cachedTokens ?? 0), totalInput: true }
+					: r
+			);
 	}
 
 	private persistRecords(): Thenable<void> {
@@ -128,18 +138,32 @@ export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvide
 			return;
 		}
 		const target = await vscode.window.showSaveDialog({
-			defaultUri: vscode.Uri.file("infiniai-usage.csv"),
+			defaultUri: vscode.Uri.file("genstudio-usage.csv"),
 			filters: { CSV: ["csv"] },
 			saveLabel: vscode.l10n.t("Export"),
 		});
 		if (!target) {
 			return;
 		}
-		const header = "timestamp,iso,model,transport,input_tokens,output_tokens,cached_tokens\n";
+		const header =
+			"timestamp,iso,model,transport,input_tokens,output_tokens,cached_tokens,cache_write_tokens,uncached_input_tokens,cache_read_share,ttft_ms\n";
 		const rows = this._records
 			.map((r) => {
 				const iso = new Date(r.ts).toISOString();
-				return [r.ts, iso, r.modelId, r.transport, r.inputTokens, r.outputTokens, r.cachedTokens ?? ""].join(",");
+				const { uncached, readShare } = summarizeUsage([r]);
+				return [
+					r.ts,
+					iso,
+					csvLabel(r.modelId),
+					csvLabel(r.transport),
+					r.inputTokens,
+					r.outputTokens,
+					r.cachedTokens,
+					r.cacheWriteTokens,
+					uncached,
+					readShare,
+					r.ttftMs,
+				].join(",");
 			})
 			.join("\n");
 		const data = Buffer.from(header + rows + "\n", "utf8");
@@ -154,41 +178,29 @@ export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvide
 		const summary = this.summarize(this._records);
 		void this._view.webview.postMessage({
 			type: "render",
-			records: this._records.slice(-200).reverse(),
+			records: this._records
+				.slice(-200)
+				.reverse()
+				.map((r) => ({ ts: r.ts, modelId: r.modelId, transport: r.transport, ...summarizeUsage([r]) })),
 			summary,
 			labels: this.labels(),
 		});
 	}
 
-	private summarize(records: readonly UsageRecord[]): {
-		total: { input: number; output: number; cached: number; requests: number };
-		last24h: { input: number; output: number; requests: number };
-		byModel: Array<{ modelId: string; input: number; output: number; requests: number }>;
-	} {
+	private summarize(records: readonly UsageRecord[]) {
 		const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-		const total = { input: 0, output: 0, cached: 0, requests: records.length };
-		const last24h = { input: 0, output: 0, requests: 0 };
-		const byModel = new Map<string, { input: number; output: number; requests: number }>();
+		const byRoute = new Map<string, UsageRecord[]>();
 		for (const r of records) {
-			total.input += r.inputTokens;
-			total.output += r.outputTokens;
-			total.cached += r.cachedTokens ?? 0;
-			if (r.ts >= cutoff) {
-				last24h.input += r.inputTokens;
-				last24h.output += r.outputTokens;
-				last24h.requests += 1;
-			}
-			const m = byModel.get(r.modelId) ?? { input: 0, output: 0, requests: 0 };
-			m.input += r.inputTokens;
-			m.output += r.outputTokens;
-			m.requests += 1;
-			byModel.set(r.modelId, m);
+			const key = JSON.stringify([r.modelId, r.transport]);
+			const group = byRoute.get(key);
+			if (group) group.push(r);
+			else byRoute.set(key, [r]);
 		}
 		return {
-			total,
-			last24h,
-			byModel: Array.from(byModel.entries())
-				.map(([modelId, v]) => ({ modelId, ...v }))
+			total: summarizeUsage(records),
+			last24h: summarizeUsage(records.filter((record) => record.ts >= cutoff)),
+			byModel: Array.from(byRoute.values())
+				.map((group) => ({ modelId: group[0].modelId, transport: group[0].transport, ...summarizeUsage(group) }))
 				.sort((a, b) => b.input + b.output - (a.input + a.output))
 				.slice(0, 10),
 		};
@@ -198,8 +210,13 @@ export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvide
 		return {
 			title: vscode.l10n.t("Local Usage"),
 			subtitle: vscode.l10n.t(
-				"Per-request usage captured locally from streaming responses. Account-level totals (Coming soon) require the InfiniAI usage API."
+				"Cache data is reported by the model service. Dashes indicate unavailable data. Read share is weighted by input tokens for requests with complete cache counts."
 			),
+			cacheWrite: vscode.l10n.t("Cache writes"),
+			share: vscode.l10n.t("Cache read share"),
+			uncached: vscode.l10n.t("Uncached input"),
+			coverage: vscode.l10n.t("Cache coverage"),
+			ttft: vscode.l10n.t("First token (ms)"),
 			totalRequests: vscode.l10n.t("Requests"),
 			totalInput: vscode.l10n.t("Input tokens"),
 			totalOutput: vscode.l10n.t("Output tokens"),
@@ -207,12 +224,6 @@ export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvide
 			last24hHeader: vscode.l10n.t("Last 24 hours"),
 			byModelHeader: vscode.l10n.t("Top models"),
 			recentHeader: vscode.l10n.t("Recent requests"),
-			columnTime: vscode.l10n.t("Time"),
-			columnModel: vscode.l10n.t("Model"),
-			columnRoute: vscode.l10n.t("Route"),
-			columnInput: vscode.l10n.t("Input"),
-			columnOutput: vscode.l10n.t("Output"),
-			columnCached: vscode.l10n.t("Cached"),
 			reset: vscode.l10n.t("Reset"),
 			exportCsv: vscode.l10n.t("Export CSV"),
 			empty: vscode.l10n.t("No usage data yet. Send a chat request to start tracking."),
@@ -238,10 +249,11 @@ export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvide
 	.card .value { font-size: 1.3em; font-weight: 600; margin-top: 2px; }
 	section { margin-top: 16px; }
 	section h3 { font-size: 0.95em; margin: 0 0 6px; }
-	table { width: 100%; border-collapse: collapse; font-size: 0.85em; }
-	th, td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--vscode-editorWidget-border); }
-	th { color: var(--vscode-descriptionForeground); font-weight: 500; }
-	td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+	details { border-top: 1px solid var(--vscode-editorWidget-border); padding: 6px 0; }
+	summary { cursor: pointer; overflow-wrap: anywhere; }
+	summary small { display: block; margin: 3px 0 0 14px; color: var(--vscode-descriptionForeground); }
+	dl { display: grid; grid-template-columns: 1fr auto; gap: 4px; margin: 8px 0 0 14px; }
+	dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
 	.actions { display: flex; gap: 8px; margin: 8px 0 16px; }
 	button { font: inherit; color: var(--vscode-button-foreground); background: var(--vscode-button-background); border: 0; padding: 4px 10px; border-radius: 2px; cursor: pointer; }
 	button.secondary { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); }
@@ -264,56 +276,72 @@ export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvide
 	</section>
 	<section>
 		<h3 id="byModelHeader"></h3>
-		<table id="byModelTable"><thead><tr></tr></thead><tbody></tbody></table>
+		<div id="byModel"></div>
 	</section>
 	<section>
 		<h3 id="recentHeader"></h3>
-		<table id="recentTable"><thead><tr></tr></thead><tbody></tbody></table>
-		<p class="empty" id="recentEmpty" hidden></p>
+		<div id="recent"></div>
 	</section>
 	<div class="coming-soon" id="comingSoon"></div>
 	<script nonce="${nonce}">
 		const vscode = acquireVsCodeApi();
 		let labels = {};
 
-		function fmt(n) { return Number(n || 0).toLocaleString(); }
-		function fmtTs(ts) {
-			const d = new Date(ts);
-			return d.toLocaleString();
+		function fmt(n) { return n == null ? '—' : n.toLocaleString(); }
+		function share(row) {
+			return row.readShare == null ? '—' : row.readShare.toLocaleString(undefined, {style:'percent', maximumFractionDigits:1});
+		}
+		function add(parent, tag, text, cls) {
+			const node = document.createElement(tag);
+			if (text != null) node.textContent = text;
+			if (cls) node.className = cls;
+			parent.appendChild(node);
+			return node;
+		}
+		function stats(row) {
+			return [
+				[labels.totalRequests, fmt(row.requests)],
+				[labels.totalInput, fmt(row.input)],
+				[labels.totalOutput, fmt(row.output)],
+				[labels.totalCached, fmt(row.cached)],
+				[labels.cacheWrite, fmt(row.written)],
+				[labels.uncached, fmt(row.uncached)],
+				[labels.share, share(row)],
+				[labels.coverage, fmt(row.covered) + ' / ' + fmt(row.requests)],
+				[labels.ttft, fmt(row.meanTtftMs)],
+			];
 		}
 
-		function renderCards(target, items) {
-			target.innerHTML = items.map(([label, value]) => \`
-				<div class="card">
-					<div class="label">\${label}</div>
-					<div class="value">\${value}</div>
-				</div>\`).join('');
-		}
-
-		function renderByModel(table, byModel) {
-			const headRow = table.querySelector('thead tr');
-			headRow.innerHTML = \`<th>\${labels.columnModel}</th><th class="num">\${labels.columnInput}</th><th class="num">\${labels.columnOutput}</th><th class="num">\${labels.totalRequests}</th>\`;
-			const tbody = table.querySelector('tbody');
-			if (!byModel.length) {
-				tbody.innerHTML = \`<tr><td colspan="4" class="empty">\${labels.empty}</td></tr>\`;
-				return;
+		function renderCards(id, row) {
+			const target = document.getElementById(id);
+			target.replaceChildren();
+			const items = stats(row);
+			const visible = id === 'last24' ? [items[0],items[1],items[2],items[6]] : items;
+			for (const [label, value] of visible) {
+				const card = add(target, 'div', null, 'card');
+				add(card, 'div', label, 'label');
+				add(card, 'div', value, 'value');
 			}
-			tbody.innerHTML = byModel.map(m => \`<tr><td>\${m.modelId}</td><td class="num">\${fmt(m.input)}</td><td class="num">\${fmt(m.output)}</td><td class="num">\${fmt(m.requests)}</td></tr>\`).join('');
 		}
 
-		function renderRecent(table, records) {
-			const headRow = table.querySelector('thead tr');
-			headRow.innerHTML = \`<th>\${labels.columnTime}</th><th>\${labels.columnModel}</th><th>\${labels.columnRoute}</th><th class="num">\${labels.columnInput}</th><th class="num">\${labels.columnOutput}</th><th class="num">\${labels.columnCached}</th>\`;
-			const tbody = table.querySelector('tbody');
-			const empty = document.getElementById('recentEmpty');
-			if (!records.length) {
-				tbody.innerHTML = '';
-				empty.textContent = labels.empty;
-				empty.hidden = false;
-				return;
+		// Disclosure rows keep each model/protocol pair readable in a narrow sidebar.
+		function renderRows(id, records) {
+			const target = document.getElementById(id);
+			target.replaceChildren();
+			if (!records.length) add(target, 'p', labels.empty, 'empty');
+			for (const r of records) {
+				const row = add(target, 'details');
+				const summary = add(row, 'summary', r.modelId + ' · ' + r.transport);
+				const title = r.ts != null ? new Date(r.ts).toLocaleString() : labels.totalRequests + ' ' + fmt(r.requests);
+				add(summary, 'small', title + ' · ' + labels.share + ' ' + share(r));
+				row.addEventListener('toggle', () => {
+					const list = add(row, 'dl');
+					for (const [label, value] of stats(r)) {
+						add(list, 'dt', label);
+						add(list, 'dd', value);
+					}
+				}, { once: true });
 			}
-			empty.hidden = true;
-			tbody.innerHTML = records.map(r => \`<tr><td>\${fmtTs(r.ts)}</td><td>\${r.modelId}</td><td>\${r.transport}</td><td class="num">\${fmt(r.inputTokens)}</td><td class="num">\${fmt(r.outputTokens)}</td><td class="num">\${r.cachedTokens != null ? fmt(r.cachedTokens) : ''}</td></tr>\`).join('');
 		}
 
 		function applyLabels() {
@@ -337,19 +365,10 @@ export class InfiniAIUsageDashboardProvider implements vscode.WebviewViewProvide
 			if (msg.type !== 'render') return;
 			labels = msg.labels;
 			applyLabels();
-			renderCards(document.getElementById('totals'), [
-				[labels.totalRequests, fmt(msg.summary.total.requests)],
-				[labels.totalInput, fmt(msg.summary.total.input)],
-				[labels.totalOutput, fmt(msg.summary.total.output)],
-				[labels.totalCached, fmt(msg.summary.total.cached)],
-			]);
-			renderCards(document.getElementById('last24'), [
-				[labels.totalRequests, fmt(msg.summary.last24h.requests)],
-				[labels.totalInput, fmt(msg.summary.last24h.input)],
-				[labels.totalOutput, fmt(msg.summary.last24h.output)],
-			]);
-			renderByModel(document.getElementById('byModelTable'), msg.summary.byModel);
-			renderRecent(document.getElementById('recentTable'), msg.records);
+			renderCards('totals', msg.summary.total);
+			renderCards('last24', msg.summary.last24h);
+			renderRows('byModel', msg.summary.byModel);
+			renderRows('recent', msg.records);
 		});
 
 		vscode.postMessage({ type: 'ready' });
@@ -368,14 +387,11 @@ function randomNonce(): string {
 	return result;
 }
 
-export function registerInfiniAIUsageDashboard(
+export function registerGenStudioUsageDashboard(
 	context: vscode.ExtensionContext,
-	provider: InfiniAIChatModelProvider
+	provider: GenStudioChatModelProvider
 ): vscode.Disposable {
-	const dashboard = new InfiniAIUsageDashboardProvider(context, provider);
-	const registration = vscode.window.registerWebviewViewProvider(
-		InfiniAIUsageDashboardProvider.viewType,
-		dashboard
-	);
+	const dashboard = new GenStudioUsageDashboardProvider(context, provider);
+	const registration = vscode.window.registerWebviewViewProvider(GenStudioUsageDashboardProvider.viewType, dashboard);
 	return vscode.Disposable.from(registration, dashboard);
 }

@@ -1,3 +1,10 @@
+import { canonicalResponsesMessage } from "./responses/codec";
+import { CLOUD_GATEWAY, defaultProfile, type ProviderProfile } from "./providerProfile";
+import { sameDeployment, type Deployments } from "./deployments";
+import { responsesReplay } from "./responsesReplay";
+import { buildResponsesRequest, processResponsesStream } from "./responses/responsesApi";
+import { getGenStudioConfiguration } from "./brandConfiguration";
+import { ReplayDiagnostics, replaySnapshot, type ReplaySnapshot } from "./replayDiagnostics";
 import * as vscode from "vscode";
 import {
 	CancellationToken,
@@ -16,45 +23,48 @@ import type {
 	AnthropicThinkingBlock,
 	AnthropicToolUseBlock,
 } from "./anthropic/anthropicTypes";
-import { enrichModelWithBuiltInMetadata, inferModelFamily } from "./catalogMetadata";
+import { enrichModelForDeployment, inferModelFamily } from "./catalogMetadata";
 import { categorizeError, surfaceActionableError, type ErrorCategory } from "./errorActions";
 import { makeUserSelectableLanguageModelInfo } from "./grayLanguageModelMetadata";
 import {
-	formatInfiniAIModelType,
-	resolveInfiniAIModelVersion,
-	selectInfiniAIChatModels,
-	type NormalizedInfiniAIModelsResponse,
+	formatGenStudioModelType,
+	resolveGenStudioModelVersion,
+	selectGenStudioChatModels,
+	type NormalizedGenStudioModelsResponse,
 } from "./modelDiscovery";
 import {
 	appendModelConfigurationSummaryToTooltip,
-	buildInfiniAIModelConfigurationSchema,
-	resolveInfiniAIModelConfiguration,
+	buildGenStudioModelConfigurationSchema,
+	resolveGenStudioModelConfiguration,
 } from "./modelConfiguration";
 import { OpenaiApi } from "./openai/openaiApi";
 import type { OpenAIChatMessage } from "./openai/openaiTypes";
 import { prepareTokenCount } from "./provideToken";
 import { hasThinkingPartApi } from "./proposedApi";
-import { resolveReasoningDialectProfile } from "./reasoningDialect";
+import { resolveModelPolicy, resolveReplayControls, type ResolvedModelPolicy } from "./modelPolicy";
 import { applyReasoningRequestControls, buildReplayPreservationRequestControls } from "./reasoningRequest";
 import { applyAnthropicThinkingReplay, applyThinkingReplay, decideThinkingReplayRequest } from "./thinkingReplay";
-import { buildOpenAIReplayHistoryKey, isStoredReplayCarrier, thinkingReplayStore } from "./thinkingReplayStore";
-import { countModelRouteOverrides, resolveModelRoute } from "./route";
+import { createReplayScope, getConversationId } from "./replayIdentity";
+import { openAIReplayPrefix } from "./replayFingerprint";
+import { anthropicReplayPrefix } from "./anthropicReplay";
+import { isStoredReplayCarrier, thinkingReplayStore } from "./thinkingReplayStore";
+import {
+	countModelRouteOverrides,
+	resolveModelRoute,
+	endpointKindForTransport,
+	parseModelRouteConfigs,
+	type ProtocolSwitchTransport,
+} from "./route";
 import { updateContextStatusBar } from "./statusBar";
-import { getVisibleInfiniAITestModels } from "./testModelSelection";
-import { computeLanguageModelTokenBudget } from "./tokenBudget";
+import { getVisibleGenStudioTestModels } from "./testModelSelection";
+
 import {
-	getDisableThinkingPatterns,
+	getEffectiveDisableThinkingPatterns,
+	isThinkingExplicitlyDisabled,
 	getThinkingRoundTripPatterns,
-	shouldDisableThinking,
-	shouldEnableThinkingRoundTrip,
 } from "./thinkingMode";
-import {
-	getDefaultRequestThinkingMode,
-	shouldCaptureDisabledThinkingObservation,
-	shouldHonorThinkingRoundTripForProfile,
-	shouldRequireThinkingReplayByProfile,
-} from "./thinkingPolicy";
-import { InfiniAIModelInfo, ModelRoute, ModelRouteConfig } from "./types";
+import { shouldCaptureDisabledThinkingObservation } from "./thinkingPolicy";
+import { GenStudioModelInfo, ModelRoute, ModelRouteConfig } from "./types";
 import {
 	cancellableDelay,
 	createRetryConfig,
@@ -63,7 +73,7 @@ import {
 	fetchWithCancellation,
 	formatGatewayTraceContext,
 	HttpError,
-	InfiniAILogger,
+	GenStudioLogger,
 	logDebug,
 	logError,
 	logInfo,
@@ -74,8 +84,6 @@ import {
 import { VertexApi } from "./vertex/vertexApi";
 import { VertexRequestBody } from "./vertex/vertexTypes";
 import {
-	resolveImageInputCapability,
-	resolveToolCallingCapabilityDecision,
 	type ToolCallingCapabilityConfig,
 	type ToolCallingCapabilitySource,
 	DEFAULT_TOOL_CALLING_MODEL_PATTERNS,
@@ -83,9 +91,7 @@ import {
 } from "./modelCapabilities";
 import { isModelHidden } from "./modelVisibility";
 import { hasProviderConfiguration, readProviderApiKey } from "./providerConfiguration";
-import { parseModelRouteConfigs } from "./route";
 
-const DEFAULT_CONTEXT_LENGTH = 128000;
 const DEFAULT_MAX_TOKENS = 4096;
 const DEFAULT_CACHE_TTL_MS = 300000;
 const DISCOVERY_FAILURE_BACKOFF_BASE_MS = 15000;
@@ -94,9 +100,10 @@ const DISCOVERY_PROTOCOL_BACKOFF_MS = 300000;
 
 interface ModelCacheEntry {
 	key: string;
-	models: InfiniAIModelInfo[];
+	models: GenStudioModelInfo[];
 	infos: LanguageModelChatInformation[];
-	routes: Map<string, ModelRoute>;
+	policies: Map<string, ResolvedModelPolicy>;
+	rawModels: GenStudioModelInfo[];
 	discoveryStats: ModelDiscoveryStats;
 	fetchedAt: number;
 	signature: string;
@@ -116,12 +123,13 @@ interface ModelDiscoveryFailure {
 }
 
 interface ProviderGroupState {
+	readonly profile?: ProviderProfile;
 	readonly name: string;
 	readonly apiKey: string;
 	readonly cacheKey: string;
 }
 
-type ModelCredentialBinding = ProviderGroupState;
+type ModelCredentialBinding = ProviderGroupState & { readonly modelId?: string };
 
 interface ModelDiscoveryStats {
 	rawModelCount: number;
@@ -133,11 +141,14 @@ interface ModelDiscoveryStats {
 	liveOutputLimitCount: number;
 }
 
-interface InfiniAITestModelPick extends vscode.QuickPickItem {
+interface GenStudioTestModelPick extends vscode.QuickPickItem {
 	readonly info: LanguageModelChatInformation;
 }
 
 interface DiagnosticSnapshot {
+	readonly latestReplay?: ReplaySnapshot;
+	readonly lastHistoryReplay?: ReplaySnapshot;
+	readonly stale: boolean;
 	vscodeVersion: string;
 	providerGroupCount: number;
 	modelCount: number;
@@ -151,6 +162,7 @@ interface DiagnosticSnapshot {
 }
 
 export interface ProviderGroupDiagnostic {
+	readonly managed?: boolean;
 	readonly name: string;
 	readonly modelCount: number;
 	readonly cacheAgeMs?: number;
@@ -158,12 +170,16 @@ export interface ProviderGroupDiagnostic {
 	readonly retryAt?: number;
 }
 
-export interface InfiniAIModelDescription {
+export interface GenStudioModelDescription {
+	supportedTransports?: readonly ModelRoute["transport"][];
+	deploymentId?: string;
+	deploymentRoutes?: ProviderProfile["routes"];
 	id: string;
 	group: string;
 	transport: ModelRoute["transport"];
 	endpointKind: ModelRoute["endpointKind"];
 	routeSource: ModelRoute["source"];
+	policyDetail?: string;
 	defaultTransport: ModelRoute["transport"];
 	defaultEndpointKind: ModelRoute["endpointKind"];
 	defaultRouteSource: ModelRoute["source"];
@@ -207,15 +223,15 @@ function summarizeThinkingMessages(messages: readonly OpenAIChatMessage[]): {
  * explicit per-model configuration reads the raw catalog limit instead.
  */
 function resolveProviderMaxOutputTokens(
-	infiniAIModel: InfiniAIModelInfo | undefined,
+	genStudioModel: GenStudioModelInfo | undefined,
 	advertisedMaxOutputTokens: number
 ): number {
-	return infiniAIModel?.max_output_length ?? infiniAIModel?.max_tokens ?? advertisedMaxOutputTokens;
+	return genStudioModel?.max_output_length ?? genStudioModel?.max_tokens ?? advertisedMaxOutputTokens;
 }
 
 /**
  * Compact per-message structural summary for diagnosing upstream request
- * rejections: role, content length, reasoning length, tool-call ids, and
+ * rejections: role, content length, reasoning length, tool-call count, and
  * tool_call_id linkage. Never includes message text.
  */
 function summarizeOpenAIRequestShapeForLog(messages: readonly OpenAIChatMessage[]): string {
@@ -228,11 +244,8 @@ function summarizeOpenAIRequestShapeForLog(messages: readonly OpenAIChatMessage[
 						? JSON.stringify(message.content).length
 						: -1;
 			const reasoning = typeof message.reasoning_content === "string" ? `+rc${message.reasoning_content.length}` : "";
-			const toolCalls =
-				message.tool_calls && message.tool_calls.length > 0
-					? `+tc[${message.tool_calls.map((toolCall) => toolCall.id || "<empty>").join(",")}]`
-					: "";
-			const toolCallId = message.tool_call_id !== undefined ? `@${message.tool_call_id || "<empty>"}` : "";
+			const toolCalls = message.tool_calls && message.tool_calls.length > 0 ? `+tc${message.tool_calls.length}` : "";
+			const toolCallId = message.tool_call_id !== undefined ? "@result" : "";
 			return `${message.role}:${contentChars}${reasoning}${toolCalls}${toolCallId}`;
 		})
 		.join(" ");
@@ -286,6 +299,23 @@ function hashString(value: string): string {
 	return (hash >>> 0).toString(16);
 }
 
+function removeReasoningOptions(body: Record<string, unknown>) {
+	for (const key of [
+		"enable_thinking",
+		"thinking",
+		"reasoning_effort",
+		"reasoning",
+		"preserve_thinking",
+		"thinking_budget",
+	])
+		delete body[key];
+	const config = body.output_config;
+	if (config && typeof config === "object") {
+		delete (config as Record<string, unknown>).effort;
+		if (!Object.keys(config).length) delete body.output_config;
+	}
+}
+
 function normalizeBaseUrl(baseUrl: string): string {
 	return baseUrl.replace(/\/+$/, "");
 }
@@ -297,10 +327,6 @@ function safeEndpointLabel(url: string): string {
 	} catch {
 		return sanitizeForLog(url, 160);
 	}
-}
-
-function lowerIncludes(value: string | undefined, needle: string): boolean {
-	return value?.toLowerCase().includes(needle) ?? false;
 }
 
 function requestBodyHasDisabledThinking(body: Record<string, unknown>): boolean {
@@ -322,13 +348,15 @@ export interface ChatUsageEvent {
 	readonly inputTokens: number;
 	readonly outputTokens: number;
 	readonly cachedTokens?: number;
+	readonly cacheWriteTokens?: number;
+	readonly ttftMs?: number;
 	readonly timestamp: number;
 }
 
 /**
- * VS Code Chat provider backed by InfiniAI Inference Providers.
+ * VS Code Chat provider backed by GenStudio Inference Providers.
  */
-export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vscode.Disposable {
+export class GenStudioChatModelProvider implements LanguageModelChatProvider, vscode.Disposable {
 	private readonly _onDidChange = new vscode.EventEmitter<void>();
 	readonly onDidChangeLanguageModelChatInformation = this._onDidChange.event;
 
@@ -336,6 +364,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	readonly onDidConsumeUsage = this._onDidConsumeUsage.event;
 
 	private _lastRequestTime: number | null = null;
+	private readonly replayStatus = new ReplayDiagnostics();
+	private readonly displayedStale = new WeakSet<ModelCacheEntry>();
 	private readonly _cacheByKey = new Map<string, ModelCacheEntry>();
 	private readonly _lastGoodCacheByKey = new Map<string, ModelCacheEntry>();
 	private readonly _modelDiscoveryOperations = new Map<string, ModelDiscoveryOperation>();
@@ -349,8 +379,21 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	constructor(
 		private readonly userAgent: string,
 		private readonly statusBarItem: vscode.StatusBarItem,
-		private readonly output: InfiniAILogger
+		private readonly output: GenStudioLogger,
+		private readonly deployments?: Deployments
 	) {}
+
+	private defaultProfile() {
+		return defaultProfile(getGenStudioConfiguration(vscode.workspace));
+	}
+	get dashboardUrl() {
+		return this.defaultProfile().dashboard;
+	}
+	invalidateDeployments() {
+		this._providerGroups.clear();
+		this._resolvedCacheKeysByBase.clear();
+		this.refreshModels();
+	}
 
 	dispose(): void {
 		this.cancelAllModelDiscoveries();
@@ -358,7 +401,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		this._onDidConsumeUsage.dispose();
 	}
 
-	getProviderGroupDiagnostics(): readonly ProviderGroupDiagnostic[] {
+	getProviderGroupDiagnostics(categoriesOnly = false): readonly ProviderGroupDiagnostic[] {
 		return [...this._providerGroups.values()]
 			.sort((a, b) => a.name.localeCompare(b.name))
 			.map((group) => {
@@ -366,9 +409,10 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				const failure = this._modelDiscoveryFailures.get(group.cacheKey);
 				return {
 					name: group.name,
+					...(group.profile ? { managed: true } : {}),
 					modelCount: cache?.infos.length ?? 0,
 					cacheAgeMs: cache ? Date.now() - cache.fetchedAt : undefined,
-					lastError: failure?.error.message,
+					lastError: categoriesOnly ? failure?.category : failure?.error.message,
 					retryAt: failure && Number.isFinite(failure.retryAt) ? failure.retryAt : undefined,
 				};
 			});
@@ -382,7 +426,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		const groups = [...this._providerGroups.values()];
 		this._providerGroups.clear();
 		for (const group of groups) {
-			const next = { ...group, cacheKey: this.resolveCacheKey(group.apiKey) };
+			const next = { ...group, cacheKey: this.resolveCacheKey(group.apiKey, group.profile) };
 			this._providerGroups.set(next.cacheKey, next);
 		}
 		this._cacheGeneration++;
@@ -403,10 +447,10 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		this._lastGoodCacheByKey.clear();
 		this._providerGroups.clear();
 		for (const group of previousGroups) {
-			const nextKey = this.resolveCacheKey(group.apiKey);
+			const nextKey = this.resolveCacheKey(group.apiKey, group.profile);
 			const existing = rebuiltByKey.get(nextKey);
 			const previous = previousCaches.get(group.cacheKey);
-			const rebuilt = existing ?? (previous ? this.rebuildCacheEntry(previous, nextKey) : undefined);
+			const rebuilt = existing ?? (previous ? this.rebuildCacheEntry(previous, nextKey, group.profile) : undefined);
 			if (rebuilt) {
 				rebuiltByKey.set(nextKey, rebuilt);
 				this._cacheByKey.set(nextKey, rebuilt);
@@ -430,17 +474,29 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			// calls arrive over later extension-host RPCs.
 			if (!hasProviderConfiguration(options)) {
 				this._providerGroups.clear();
-				return [];
+				const result: LanguageModelChatInformation[] = [];
+				for (const { profile, apiKey: credential } of (await this.deployments?.list()) ?? []) {
+					try {
+						result.push(...this.discoverGroup(credential, profile));
+					} catch {
+						logWarn(this.output, "An additional deployment is unavailable. See GenStudio diagnostics.");
+					}
+				}
+				return result;
 			}
 			throw new Error(
-				"InfiniAI provider group has no API key. Remove the incomplete group or add it again in Manage Models."
+				"GenStudio provider group has no API key. Remove the incomplete group or add it again in Manage Models."
 			);
 		}
-		const key = this.resolveCacheKey(apiKey);
-		const group = this.registerProviderCredential(apiKey, key);
+		return this.discoverGroup(apiKey);
+	}
+
+	private discoverGroup(apiKey: string, profile?: ProviderProfile) {
+		const key = this.resolveCacheKey(apiKey, profile);
+		const group = this.registerProviderCredential(apiKey, key, profile);
 		const cached = this._cacheByKey.get(key);
 		if (cached && this.isCacheFresh(cached)) {
-			return this.filterHiddenModels(this.modelsBoundToGroup(cached.infos, group));
+			return this.modelsBoundToGroup(this.filterHiddenModels(cached.infos), group);
 		}
 
 		const lastGood = this._lastGoodCacheByKey.get(key);
@@ -449,25 +505,41 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			throw failure.error;
 		}
 		if (!failure) {
-			this.ensureBackgroundDiscovery(apiKey, key);
+			this.ensureBackgroundDiscovery(apiKey, key, profile);
 		}
 		if (!lastGood) {
 			// Never hold VS Code's provider sequencer on network I/O. The
 			// background operation fires onDidChange when models or status arrive.
 			return [];
 		}
-		return this.filterHiddenModels(this.modelsBoundToGroup(lastGood.infos, group));
+		this.displayedStale.add(lastGood);
+		return this.modelsBoundToGroup(this.filterHiddenModels(lastGood.infos), group, true);
 	}
 
 	private modelsBoundToGroup(
 		infos: readonly LanguageModelChatInformation[],
-		group: ProviderGroupState
+		group: ProviderGroupState,
+		stale = false
 	): LanguageModelChatInformation[] {
 		return infos.map((info) => {
 			// Discovery caches are shared by credentials, but model instances are
 			// group-specific. Cloning prevents two provider groups that use the
 			// same key from overwriting each other's request/remediation context.
-			const bound = { ...info };
+			const bound = stale
+				? {
+						...info,
+						tooltip: [info.tooltip, vscode.l10n.t("Using cached model information")].filter(Boolean).join("\n"),
+					}
+				: { ...info };
+			if (group.profile) {
+				const labeled = {
+					...bound,
+					id: "gs-" + group.profile.id + "/" + info.id,
+					name: info.name + " · " + group.profile.displayName,
+				};
+				this._modelCredentials.set(labeled, { ...group, modelId: info.id });
+				return labeled;
+			}
 			this._modelCredentials.set(bound, group);
 			return bound;
 		});
@@ -498,35 +570,60 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			await this.applyRequestDelay(token);
 			if (!binding) {
 				throw new Error(
-					`InfiniAI model "${model.id}" is no longer bound to a VS Code provider group. Open Manage Models and select the model again.`
+					`GenStudio model "${model.id}" is no longer bound to a VS Code provider group. Open Manage Models and select the model again.`
 				);
 			}
 			const apiKey = binding.apiKey;
 
-			const cache = await this.getModelCache(apiKey, false, token, false, true);
-			const infiniAIModel = cache.models.find((m) => m.id === model.id);
-			const route =
-				cache.routes.get(model.id) ?? resolveModelRoute(this.toModelInfo(model, infiniAIModel), this.getRouteConfigs());
+			if (binding.profile) {
+				const profile = binding.profile;
+				if (!this.deployments || !(await this.deployments.list()).some((d) => sameDeployment(d, { apiKey, profile })))
+					throw new Error("GenStudio deployment changed. Select the model again.");
+				model = { ...model, id: binding.modelId! };
+			}
+			const cache = await this.getModelCache(apiKey, false, token, false, true, binding.profile);
+			const genStudioModel = cache.models.find((m) => m.id === model.id);
+			// Re-resolve settings even when discovery is stale or an older fetch just finished.
+			const current = this.toModelInfo(model, genStudioModel);
+			const policy = this.policyFor(
+				cache.rawModels?.find((m) => m.id === model.id) ?? current,
+				current,
+				resolveModelRoute(current, this.getRouteConfigs(binding.profile), binding.profile)
+			);
+			const route = policy.route;
 
 			logInfo(
 				this.output,
 				`Starting request model=${model.id} transport=${route.transport} endpoint=${safeEndpointLabel(route.baseUrl)}`
 			);
 
-			if (route.transport === "anthropic") {
-				await this.runAnthropicRequest(model, messages, options, streamedProgress, token, apiKey, infiniAIModel, route);
+			if (route.transport === "responses") {
+				await this.runResponsesRequest(model, messages, options, streamedProgress, token, apiKey, policy);
+			} else if (route.transport === "anthropic") {
+				await this.runAnthropicRequest(
+					model,
+					messages,
+					options,
+					streamedProgress,
+					token,
+					apiKey,
+					genStudioModel,
+					policy
+				);
 			} else if (route.transport === "vertex") {
-				await this.runVertexRequest(model, messages, options, streamedProgress, token, apiKey, infiniAIModel, route);
+				await this.runVertexRequest(model, messages, options, streamedProgress, token, apiKey, genStudioModel, route);
 			} else {
-				await this.runOpenAIRequest(model, messages, options, streamedProgress, token, apiKey, infiniAIModel, route);
+				await this.runOpenAIRequest(model, messages, options, streamedProgress, token, apiKey, genStudioModel, policy);
 			}
 		} catch (err) {
 			if (!(err instanceof vscode.CancellationError)) {
-				const message = err instanceof Error ? err.message : String(err);
+				const message = err instanceof HttpError ? "HTTP " + err.status : "request failed";
 				logError(this.output, `Chat request failed model=${model.id} error=${sanitizeForLog(message)}`);
 				void surfaceActionableError(err, {
 					modelId: model.id,
 					providerGroup: binding?.name,
+					dashboardUrl: binding?.profile?.dashboard ?? this.dashboardUrl,
+					managed: !!binding?.profile,
 				});
 			}
 			throw err;
@@ -549,9 +646,9 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		}
 		const discoveryUrl = this.getModelDiscoveryUrl();
 		const routeCounts = countModelRouteOverrides(
-			vscode.workspace.getConfiguration("infiniai").get<unknown>("modelRoutes", [])
+			getGenStudioConfiguration(vscode.workspace).get<unknown>("modelRoutes", [])
 		);
-		const groups = this.getProviderGroupDiagnostics();
+		const groups = this.getProviderGroupDiagnostics(true);
 		const caches = this.uniqueProviderGroupCaches();
 		const discoveryStats = this.sumDiscoveryStats(caches);
 		const cacheAges = caches.map((cache) => Date.now() - cache.fetchedAt);
@@ -560,23 +657,30 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			.find((failure) => failure !== undefined);
 		return {
 			vscodeVersion: vscode.version,
+			latestReplay: this.replayStatus.latest,
+			lastHistoryReplay: this.replayStatus.lastHistory,
+			stale: caches.some((entry) => this.staleModelInformation(entry)),
 			providerGroupCount: groups.length,
 			modelCount: groups.reduce((sum, group) => sum + group.modelCount, 0),
 			discoveryStats,
 			routeConfigCount: routeCounts.routeConfigCount,
 			exactModelRouteOverrideCount: routeCounts.exactModelRouteOverrideCount,
 			cacheAgeMs: cacheAges.length > 0 ? Math.max(...cacheAges) : undefined,
-			modelDiscoveryUrl: discoveryUrl,
-			lastError: firstFailure?.error.message,
+			modelDiscoveryUrl: safeEndpointLabel(discoveryUrl),
+			lastError: firstFailure?.category,
 			groups,
 		};
 	}
 
-	async getModelDescriptions(refresh: boolean, token: CancellationToken): Promise<InfiniAIModelDescription[]> {
+	async switchDeploymentProtocol(id: string, model: string, transport?: ProtocolSwitchTransport) {
+		if (!this.deployments) throw new Error("No deployment store configured.");
+		await this.deployments.switchProtocol(id, model, transport);
+	}
+	async getModelDescriptions(refresh: boolean, token: CancellationToken): Promise<GenStudioModelDescription[]> {
 		if (refresh) {
 			await this.refreshProviderGroups(token);
 		}
-		const descriptions: InfiniAIModelDescription[] = [];
+		const descriptions: GenStudioModelDescription[] = [];
 		for (const group of [...this._providerGroups.values()].sort((a, b) => a.name.localeCompare(b.name))) {
 			const entry = this._lastGoodCacheByKey.get(group.cacheKey);
 			if (!entry) {
@@ -585,17 +689,21 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			for (const info of entry.infos) {
 				const model = entry.models.find((candidate) => candidate.id === info.id);
 				const route =
-					entry.routes.get(info.id) ?? resolveModelRoute(this.toModelInfo(info, model), this.getRouteConfigs());
-				const defaultRoute = resolveModelRoute(this.toModelInfo(info, model), []);
-				const toolCallingDecision = model
-					? resolveToolCallingCapabilityDecision(model, this.getToolCallingCapabilityConfig())
-					: { enabled: !!info.capabilities.toolCalling, source: "unknown" as const };
+					entry.policies?.get(info.id)?.route ??
+					resolveModelRoute(this.toModelInfo(info, model), this.getRouteConfigs(group.profile), group.profile);
+				const defaultRoute = resolveModelRoute(this.toModelInfo(info, model), [], group.profile);
+				const policy = entry.policies?.get(info.id) ?? this.fallbackPolicy(this.toModelInfo(info, model));
+				const toolCallingDecision = policy.tools;
 				descriptions.push({
 					id: info.id,
 					group: group.name,
+					supportedTransports: policy.supportedTransports,
+					deploymentId: group.profile?.id,
+					deploymentRoutes: group.profile?.routes,
 					transport: route.transport,
 					endpointKind: route.endpointKind,
 					routeSource: route.source,
+					policyDetail: this.policySummary(policy, this.staleModelInformation(entry)),
 					defaultTransport: defaultRoute.transport,
 					defaultEndpointKind: defaultRoute.endpointKind,
 					defaultRouteSource: defaultRoute.source,
@@ -612,15 +720,16 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 
 	async testRoute(prompt: string, token: CancellationToken): Promise<string> {
 		const group = await this.pickProviderGroup(token);
-		const entry = await this.getModelCache(group.apiKey, false, token);
-		const candidates = getVisibleInfiniAITestModels(entry.infos, entry.models, isModelHidden);
+		const entry = await this.getModelCache(group.apiKey, false, token, false, false, group.profile);
+		const candidates = getVisibleGenStudioTestModels(entry.infos, entry.models, isModelHidden);
 		if (candidates.length === 0) {
-			throw new Error("No visible InfiniAI chat-capable models are available");
+			throw new Error("No visible GenStudio chat-capable models are available");
 		}
-		const selected = await this.pickInfiniAITestModel(entry, candidates, token);
+		const selected = await this.pickGenStudioTestModel(entry, candidates, token);
 		const model = entry.models.find((m) => m.id === selected.id);
 		const route =
-			entry.routes.get(selected.id) ?? resolveModelRoute(this.toModelInfo(selected, model), this.getRouteConfigs());
+			entry.policies?.get(selected.id)?.route ??
+			resolveModelRoute(this.toModelInfo(selected, model), this.getRouteConfigs(group.profile), group.profile);
 		const body = this.createTestRequestBody(selected.id, prompt || "Reply with OK.", route.transport);
 		const response = await this.postJsonWithRetry(
 			this.requestUrl(route, selected.id),
@@ -632,7 +741,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		return `OK: ${selected.id} via ${route.transport} in ${group.name} (${response.status})`;
 	}
 
-	private async pickInfiniAITestModel(
+	private async pickGenStudioTestModel(
 		entry: ModelCacheEntry,
 		candidates: readonly LanguageModelChatInformation[],
 		token: CancellationToken
@@ -641,9 +750,10 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			return candidates[0];
 		}
 		const routeConfigs = this.getRouteConfigs();
-		const picks = candidates.map<InfiniAITestModelPick>((info) => {
+		const picks = candidates.map<GenStudioTestModelPick>((info) => {
 			const model = entry.models.find((candidate) => candidate.id === info.id);
-			const route = entry.routes.get(info.id) ?? resolveModelRoute(this.toModelInfo(info, model), routeConfigs);
+			const route =
+				entry.policies?.get(info.id)?.route ?? resolveModelRoute(this.toModelInfo(info, model), routeConfigs);
 			return {
 				label: info.id,
 				description: route.transport,
@@ -652,7 +762,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			};
 		});
 		const pick = await vscode.window.showQuickPick(picks, {
-			placeHolder: vscode.l10n.t("Select an InfiniAI model to test"),
+			placeHolder: vscode.l10n.t("Select a GenStudio model to test"),
 			matchOnDescription: true,
 			matchOnDetail: true,
 			ignoreFocusOut: true,
@@ -686,9 +796,10 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		_silent: boolean,
 		token: CancellationToken,
 		force = false,
-		allowStaleWhileRefreshing = false
+		allowStaleWhileRefreshing = false,
+		profile?: ProviderProfile
 	): Promise<ModelCacheEntry> {
-		const key = this.resolveCacheKey(apiKey);
+		const key = this.resolveCacheKey(apiKey, profile);
 		if (force) {
 			this.cancelModelDiscovery(key);
 			this._cacheByKey.delete(key);
@@ -701,7 +812,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		const lastGood = this._lastGoodCacheByKey.get(key);
 		if (!force && allowStaleWhileRefreshing && lastGood) {
 			if (!this.activeDiscoveryFailure(key)) {
-				this.ensureBackgroundDiscovery(apiKey, key);
+				this.ensureBackgroundDiscovery(apiKey, key, profile);
 			}
 			return lastGood;
 		}
@@ -714,7 +825,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		}
 
 		try {
-			return await this.waitForDiscovery(this.startModelDiscovery(apiKey, key, force).promise, token);
+			return await this.waitForDiscovery(this.startModelDiscovery(apiKey, key, force, profile).promise, token);
 		} catch (err) {
 			if (err instanceof vscode.CancellationError) {
 				throw err;
@@ -733,7 +844,12 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		}
 	}
 
-	private startModelDiscovery(apiKey: string, key: string, force = false): ModelDiscoveryOperation {
+	private startModelDiscovery(
+		apiKey: string,
+		key: string,
+		force = false,
+		profile?: ProviderProfile
+	): ModelDiscoveryOperation {
 		if (force) {
 			this.cancelModelDiscovery(key);
 			this._cacheByKey.delete(key);
@@ -746,7 +862,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 
 		const generation = this._cacheGeneration;
 		const cancellation = new vscode.CancellationTokenSource();
-		const fetchPromise = this.fetchAndNormalizeModels(apiKey, key, cancellation.token);
+		const fetchPromise = this.fetchAndNormalizeModels(apiKey, key, cancellation.token, profile);
 		const trackedPromise = fetchPromise
 			.then((entry) => {
 				if (generation === this._cacheGeneration) {
@@ -755,7 +871,12 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 					this.clearModelDiscoveryRetry(key);
 					this._cacheByKey.set(key, entry);
 					this._lastGoodCacheByKey.set(key, entry);
-					if (!previous || previous.signature !== entry.signature || previousFailure) {
+					if (
+						!previous ||
+						previous.signature !== entry.signature ||
+						previousFailure ||
+						(this.displayedStale.has(previous) && this.isCacheFresh(entry))
+					) {
 						this._onDidChange.fire();
 					}
 				}
@@ -766,6 +887,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 					throw err;
 				}
 				if (generation === this._cacheGeneration) {
+					const lastGood = this._lastGoodCacheByKey.get(key);
+					if (lastGood) this.displayedStale.add(lastGood);
 					const changed = this.recordDiscoveryFailure(key, err);
 					if (changed) {
 						this._onDidChange.fire();
@@ -785,8 +908,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		return operation;
 	}
 
-	private ensureBackgroundDiscovery(apiKey: string, key: string): void {
-		void this.startModelDiscovery(apiKey, key).promise.catch((err) => {
+	private ensureBackgroundDiscovery(apiKey: string, key: string, profile?: ProviderProfile): void {
+		void this.startModelDiscovery(apiKey, key, false, profile).promise.catch((err) => {
 			if (err instanceof vscode.CancellationError) {
 				return;
 			}
@@ -800,25 +923,33 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	private async fetchAndNormalizeModels(
 		apiKey: string,
 		key: string,
-		token: CancellationToken
+		token: CancellationToken,
+		profile?: ProviderProfile
 	): Promise<ModelCacheEntry> {
-		const discovery = await fetchModels(apiKey, this.userAgent, this.output, token);
-		return this.createCacheEntry(discovery, key, Date.now());
+		const discovery = await fetchModels(apiKey, this.userAgent, this.output, token, profile?.discovery);
+		return this.createCacheEntry(discovery, key, Date.now(), profile);
 	}
 
 	private createCacheEntry(
-		discovery: NormalizedInfiniAIModelsResponse,
+		discovery: NormalizedGenStudioModelsResponse,
 		key: string,
-		fetchedAt: number
+		fetchedAt: number,
+		profile?: ProviderProfile
 	): ModelCacheEntry {
-		const selection = selectInfiniAIChatModels(discovery.models);
-		const routeConfigs = this.getRouteConfigs();
-		const routes = new Map<string, ModelRoute>();
-		const enrichedModels = selection.models.map(enrichModelWithBuiltInMetadata);
-		const infos = enrichedModels.map((model) => {
-			const route = resolveModelRoute(model, routeConfigs);
-			routes.set(model.id, route);
-			return this.toLanguageModelInfo(model, route);
+		const selection = selectGenStudioChatModels(discovery.models);
+		const routeConfigs = this.getRouteConfigs(profile);
+		const policies = new Map<string, ResolvedModelPolicy>();
+		const deployment = profile ?? this.defaultProfile();
+		const cloud =
+			deployment.gateway === CLOUD_GATEWAY &&
+			!deployment.split &&
+			deployment.discovery === CLOUD_GATEWAY + "/v1/models";
+		const enrichedModels = selection.models.map((m) => enrichModelForDeployment(m, cloud));
+		const infos = enrichedModels.map((model, index) => {
+			const route = resolveModelRoute(model, routeConfigs, profile);
+			const policy = this.policyFor(selection.models[index], model, route);
+			policies.set(model.id, policy);
+			return this.toLanguageModelInfo(model, route, policy);
 		});
 		const discoveryStats: ModelDiscoveryStats = {
 			rawModelCount: discovery.rawModelCount,
@@ -846,7 +977,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			key,
 			models: enrichedModels,
 			infos,
-			routes,
+			policies,
+			rawModels: selection.models,
 			discoveryStats,
 			fetchedAt,
 			signature: "",
@@ -855,46 +987,118 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		return entry;
 	}
 
-	private toLanguageModelInfo(model: InfiniAIModelInfo, route: ModelRoute): LanguageModelChatInformation {
-		const contextLength = model.context_length ?? this.inferContextLength(model.id) ?? DEFAULT_CONTEXT_LENGTH;
-		const providerMaxOutput = model.max_output_length ?? model.max_tokens ?? model.maxOutputTokens;
-		const { maxInputTokens: maxInput, maxOutputTokens: maxOutput } = computeLanguageModelTokenBudget(
-			contextLength,
-			providerMaxOutput,
-			DEFAULT_MAX_TOKENS
-		);
-		const cfg = vscode.workspace.getConfiguration("infiniai");
-		const enablePatterns = cfg.get<string[]>("imageInputModels", []);
-		const disablePatterns = cfg.get<string[]>("disableImageInputModels", []);
-		const imageInput = resolveImageInputCapability(model, {
-			enablePatterns,
-			verifiedPatterns: VERIFIED_IMAGE_INPUT_MODEL_PATTERNS,
-			disablePatterns,
+	private fallbackPolicy(model: GenStudioModelInfo) {
+		return this.policyFor(model, model, resolveModelRoute(model, this.getRouteConfigs()));
+	}
+	private policyFor(raw: GenStudioModelInfo, model: GenStudioModelInfo, route: ModelRoute): ResolvedModelPolicy {
+		const cfg = getGenStudioConfiguration(vscode.workspace);
+		return resolveModelPolicy(raw, model, route, {
+			images: {
+				enablePatterns: cfg.get<string[]>("imageInputModels", []),
+				disablePatterns: cfg.get<string[]>("disableImageInputModels", []),
+				verifiedPatterns: VERIFIED_IMAGE_INPUT_MODEL_PATTERNS,
+			},
+			tools: this.getToolCallingCapabilityConfig(),
+			disabled: getEffectiveDisableThinkingPatterns(cfg),
+			enabledReplay: getThinkingRoundTripPatterns(cfg),
+			explicitDisable: isThinkingExplicitlyDisabled(model.id, cfg),
 		});
-		const toolCalling = resolveToolCallingCapabilityDecision(model, this.getToolCallingCapabilityConfig()).enabled;
+	}
+	private policySummary(policy: ResolvedModelPolicy, stale = false): string {
+		const controls = resolveReplayControls(policy);
+		const source = (v: ResolvedModelPolicy["contextSource"]) =>
+			v === "api"
+				? vscode.l10n.t("Model service")
+				: v === "catalog"
+					? vscode.l10n.t("Built-in catalog")
+					: vscode.l10n.t("Estimated");
+		const scope = controls.enabled
+			? vscode.l10n.t(
+					"Default reasoning replay: {0}",
+					policy.profile.replayScope === "all-assistant-messages"
+						? vscode.l10n.t("Replies and tool calls")
+						: vscode.l10n.t("Tool calls only")
+				)
+			: vscode.l10n.t("Default reasoning replay is off");
+		const label = policy.hasReplayProfile
+			? vscode.l10n.t("Built-in reasoning replay profile available")
+			: vscode.l10n.t("No built-in replay profile for this endpoint and model");
+		const origin = {
+			user: vscode.l10n.t("User settings"),
+			api: source("api"),
+			catalog: source("catalog"),
+			inferred: vscode.l10n.t("Model name"),
+		};
+		const sources = {
+			api: vscode.l10n.t("Model service"),
+			"api-protocol": vscode.l10n.t("Protocol metadata"),
+			catalog: source("catalog"),
+			extension: vscode.l10n.t("Built-in rules"),
+			inferred: vscode.l10n.t("Inferred from model type"),
+			unknown: vscode.l10n.t("Not yet confirmed"),
+			"user-disabled": origin.user,
+			"user-enabled": origin.user,
+		};
+		return [
+			policy.tools.enabled
+				? vscode.l10n.t("Agent tools enabled ({0})", sources[policy.toolsOrigin])
+				: policy.toolsOrigin === "unknown"
+					? vscode.l10n.t("Tool support unconfirmed. Agent is unavailable by default.")
+					: vscode.l10n.t("Agent tools off ({0})", sources[policy.toolsOrigin]),
+			policy.imageInput
+				? vscode.l10n.t("Image input enabled ({0})", sources[policy.imageOrigin])
+				: vscode.l10n.t("Image input off ({0})", sources[policy.imageOrigin]),
+			label,
+			vscode.l10n.t("Protocol selected by {0}", origin[policy.protocolSource]),
+			policy.supportedTransports?.length
+				? vscode.l10n.t("Declared protocols: {0}", policy.supportedTransports.map(endpointKindForTransport).join(", "))
+				: "",
+			scope,
+			vscode.l10n.t(
+				"Context and output limit sources: {0} / {1}",
+				source(policy.contextSource),
+				source(policy.outputSource)
+			),
+			stale ? vscode.l10n.t("Using cached model information") : "",
+		]
+			.filter(Boolean)
+			.join(" · ");
+	}
+	private toLanguageModelInfo(
+		model: GenStudioModelInfo,
+		route: ModelRoute,
+		policy = this.policyFor(model, model, route)
+	): LanguageModelChatInformation {
+		const { maxInputTokens: maxInput, maxOutputTokens: maxOutput } = policy.budget;
+		const { providerMaxOutput, imageInput } = policy;
+		const toolCalling = policy.tools.enabled;
 		const translateModelConfiguration = (message: string, ...args: readonly (string | number | boolean)[]): string =>
 			vscode.l10n.t(message, ...args);
 
 		// The advertised/default output is capped (PRACTICAL_MAX_OUTPUT_TOKENS), but the
 		// per-model configuration schema keeps the provider's real ceiling so users can
 		// explicitly opt into longer completions.
-		const modelConfigSchema = buildInfiniAIModelConfigurationSchema(
+		const modelConfigSchema = buildGenStudioModelConfigurationSchema(
 			model,
 			providerMaxOutput ?? maxOutput,
 			route.transport,
 			translateModelConfiguration
 		);
-		const modelTypeLabel = formatInfiniAIModelType(model.model_type);
+		if (policy.reasoningSupported === false && modelConfigSchema) {
+			delete modelConfigSchema.properties.reasoningEffort;
+			delete modelConfigSchema.properties.thinkingMode;
+		}
+		const modelTypeLabel = formatGenStudioModelType(model.model_type);
 		const defaultTooltip = [
-			`InfiniAI Model ${model.id}`,
+			`GenStudio Model ${model.id}`,
 			modelTypeLabel ? `Type: ${modelTypeLabel}` : undefined,
 			model.context_length ? `Context: ${model.context_length.toLocaleString("en-US")} tokens` : undefined,
 			providerMaxOutput ? `Max output: ${providerMaxOutput.toLocaleString("en-US")} tokens` : undefined,
 			vscode.l10n.t(
-				'Thinking replay cache: stored as a local plaintext file by default; set infiniai.thinkingReplayStore to "memory" to keep it off disk.'
+				'Thinking replay cache is encrypted locally by default. Set genstudio.thinkingReplayStore to "memory" to keep it off disk.'
 			),
 		].filter((line): line is string => line !== undefined);
-		const defaultDetail = ["InfiniAI", modelTypeLabel, route.transport].filter(
+		const defaultDetail = ["GenStudio", modelTypeLabel, route.transport].filter(
 			(part): part is string => part !== undefined
 		);
 
@@ -903,13 +1107,17 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				id: model.id,
 				name: model.displayName ?? model.id,
 				tooltip: appendModelConfigurationSummaryToTooltip(
-					model.tooltip ?? defaultTooltip.join("\n"),
+					(model.tooltip ?? defaultTooltip.join("\n")) + "\n" + this.policySummary(policy),
 					modelConfigSchema,
 					translateModelConfiguration
 				),
-				detail: model.detail ?? defaultDetail.join(" · "),
+				detail: [
+					toolCalling ? vscode.l10n.t("Agent") : vscode.l10n.t("Chat only"),
+					route.endpointKind,
+					model.detail ?? defaultDetail.join(" · "),
+				].join(" · "),
 				family: model.family ?? inferModelFamily(model.id),
-				version: resolveInfiniAIModelVersion(model),
+				version: resolveGenStudioModelVersion(model),
 				maxInputTokens: maxInput,
 				maxOutputTokens: maxOutput,
 				capabilities: {
@@ -922,7 +1130,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	}
 
 	private getToolCallingCapabilityConfig(): ToolCallingCapabilityConfig {
-		const cfg = vscode.workspace.getConfiguration("infiniai");
+		const cfg = getGenStudioConfiguration(vscode.workspace);
 		return {
 			enablePatterns: cfg.get<string[]>("toolCallingModels", []),
 			verifiedPatterns: DEFAULT_TOOL_CALLING_MODEL_PATTERNS,
@@ -932,10 +1140,10 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 
 	private toModelInfo(
 		model: LanguageModelChatInformation,
-		infiniAIModel: InfiniAIModelInfo | undefined
-	): InfiniAIModelInfo {
+		genStudioModel: GenStudioModelInfo | undefined
+	): GenStudioModelInfo {
 		return (
-			infiniAIModel ?? {
+			genStudioModel ?? {
 				id: model.id,
 				object: "model",
 				created: Number(model.version) || 0,
@@ -947,6 +1155,68 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		);
 	}
 
+	private async runResponsesRequest(
+		model: LanguageModelChatInformation,
+		messages: readonly LanguageModelChatRequestMessage[],
+		options: ProvideLanguageModelChatResponseOptions,
+		progress: Progress<vscode.LanguageModelResponsePart>,
+		token: CancellationToken,
+		apiKey: string,
+		policy: ResolvedModelPolicy
+	): Promise<void> {
+		const { route, profile } = policy;
+		const endpoint = this.requestUrl(route, model.id);
+		const visible = new OpenaiApi()
+			.convertMessages(messages, { includeReasoningInRequest: false })
+			.map(canonicalResponsesMessage);
+		const conversationId = getConversationId(options);
+		const scope =
+			conversationId &&
+			createReplayScope({
+				apiKey,
+				endpoint,
+				modelId: model.id,
+				transport: route.transport,
+				deploymentId: route.deploymentId,
+				profileId: profile.id,
+				conversationId,
+			});
+		await thinkingReplayStore.prune();
+		const replay = responsesReplay(
+			thinkingReplayStore,
+			visible,
+			model.id,
+			profile.id,
+			scope,
+			policy.reasoningSupported !== false
+		);
+		let finish: ReturnType<ReplayDiagnostics["record"]> | undefined;
+		try {
+			const body = buildResponsesRequest({
+				model: model.id,
+				messages: visible,
+				options,
+				maxOutputTokens: policy.providerMaxOutput ?? model.maxOutputTokens,
+				lookup: replay.lookup,
+				reasoningSupported: policy.reasoningSupported,
+			});
+			finish = this.replayStatus.record(replay.snapshot());
+			const started = performance.now();
+			const response = await this.postJsonWithRetry(endpoint, this.requestHeaders(route, apiKey), body, token);
+			if (!response.body) throw new Error("Missing Responses stream.");
+			const result = await processResponsesStream(response.body, progress, token, body, started);
+			if (token.isCancellationRequested) throw new vscode.CancellationError();
+			await replay.commit(result.output);
+			this.fireUsage(model, route, result.usage);
+			finish("completed");
+		} catch (error) {
+			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
+			throw error;
+		} finally {
+			replay.abort();
+		}
+	}
+
 	private async runOpenAIRequest(
 		model: LanguageModelChatInformation,
 		messages: readonly LanguageModelChatRequestMessage[],
@@ -954,49 +1224,52 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		progress: Progress<vscode.LanguageModelResponsePart>,
 		token: CancellationToken,
 		apiKey: string,
-		infiniAIModel: InfiniAIModelInfo | undefined,
-		route: ModelRoute
+		genStudioModel: GenStudioModelInfo | undefined,
+		policy: ResolvedModelPolicy
 	): Promise<void> {
+		const {
+			route,
+			profile: reasoningProfile,
+			settings: { disabled: disableThinkingPatterns, enabledReplay: roundTripPatterns },
+		} = policy;
 		const converter = new OpenaiApi();
 		const openaiMessages = converter.convertMessages(messages, { includeReasoningInRequest: false });
-		const disableThinkingPatterns = getDisableThinkingPatterns();
-		const roundTripPatterns = getThinkingRoundTripPatterns();
-		const modelConfiguration = resolveInfiniAIModelConfiguration(options, {
-			maxOutputTokens: resolveProviderMaxOutputTokens(infiniAIModel, model.maxOutputTokens),
+
+		const modelConfiguration = resolveGenStudioModelConfiguration(options, {
+			maxOutputTokens: resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
 		});
-		const reasoningProfile = resolveReasoningDialectProfile({
+		const {
+			defaultRequestThinkingMode,
+			forceDisableThinking,
+			effectiveForceDisableThinking,
+			userOptedIntoRoundTrip,
+			replayRequiredByProfile,
+			profileDefaultDisablesThinking,
+		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
+		const conversationId = getConversationId(options);
+		const replayScopeKey = createReplayScope({
+			apiKey,
+			endpoint: this.requestUrl(route, model.id),
+			deploymentId: route.deploymentId,
 			modelId: model.id,
 			transport: route.transport,
+			profileId: reasoningProfile.id,
+			conversationId,
 		});
-		const defaultRequestThinkingMode = getDefaultRequestThinkingMode({
-			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
-		});
-		const profileDefaultDisablesThinking = defaultRequestThinkingMode === "disabled";
-		const userOptedIntoRoundTrip =
-			shouldEnableThinkingRoundTrip(model.id, roundTripPatterns) &&
-			shouldHonorThinkingRoundTripForProfile({
-				profile: reasoningProfile,
-				configuredThinkingMode: modelConfiguration.thinkingMode,
-			});
-		const forceDisableThinking = shouldDisableThinking(model.id, disableThinkingPatterns);
-		const effectiveForceDisableThinking = forceDisableThinking || profileDefaultDisablesThinking;
-		const replayRequiredByProfile = shouldRequireThinkingReplayByProfile({
-			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
-			forceDisableThinking: effectiveForceDisableThinking,
-		});
+		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
 		const replayPreflight = applyThinkingReplay({
 			modelId: model.id,
 			profile: reasoningProfile,
 			messages: openaiMessages,
 			store: thinkingReplayStore,
+			replayScopeKey,
+			allowAssistantLookup: !!conversationId,
 		});
 		const replayCarrier = isStoredReplayCarrier(reasoningProfile.replayCarrier)
 			? reasoningProfile.replayCarrier
 			: "reasoning_content";
-		// Live probes against the InfiniAI gateway (kimi-k3, kimi-k2.7-code, and kimi-k2.6 with
+		// Live probes against the GenStudio gateway (kimi-k3, kimi-k2.7-code, and kimi-k2.6 with
 		// thinking.keep "all"; stream and non-stream) accept assistant history whose
 		// reasoning_content is absent, empty, or mixed across plain and tool-call turns, so
 		// profiles that allow missing replay payloads degrade gracefully instead of failing
@@ -1017,7 +1290,12 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				carrier: replayCarrier,
 			},
 		});
+		const snapshot = (messages: unknown, body?: unknown) =>
+			this.replayStatus.record(
+				replaySnapshot(policy, replayPreflight, replayDecision, !!conversationId, messages, body)
+			);
 		if (replayDecision.failLocalReason) {
+			snapshot(replayPreflight.messages);
 			logWarn(this.output, sanitizeForLog(replayDecision.failLocalReason, 600));
 			throw new Error(replayDecision.failLocalReason);
 		}
@@ -1045,6 +1323,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			forceDisableThinking: effectiveForceDisableThinking,
 			allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
 		});
+		let finish: ReturnType<ReplayDiagnostics["record"]> | undefined;
 		const pendingThinkingTurn =
 			replayDecision.allowThinkingRoundTrip || captureDisabledThinkingObservation
 				? thinkingReplayStore.beginTurn({
@@ -1052,114 +1331,125 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 						profileId: reasoningProfile.id,
 						transport: reasoningProfile.transport,
 						carrier: replayCarrier,
-						historyKey:
-							reasoningProfile.replayScope === "all-assistant-messages"
-								? buildOpenAIReplayHistoryKey(openaiMessages)
-								: undefined,
-						captureAssistantMessages: reasoningProfile.replayScope === "all-assistant-messages",
+						replayScopeKey,
+						...(replayPreflight.capturePrefix ?? openAIReplayPrefix(openaiMessages)),
+						captureAssistantMessages,
 						allowsMissingReplayPayload:
 							reasoningProfile.allowsMissingReplayPayload || captureDisabledThinkingObservation,
 					})
 				: undefined;
-		const suppressResponseThinking =
-			(modelConfiguration.thinkingMode === "disabled" && reasoningProfile.canDisableThinking) ||
-			(effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip);
-		const openaiApi = new OpenaiApi({
-			thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
-			pendingThinkingTurn,
-			emitThinkingParts: !suppressResponseThinking,
-			replayCarrier,
-		});
-		let requestBody: Record<string, unknown> = {
-			model: model.id,
-			messages: requestMessages,
-			stream: true,
-			stream_options: { include_usage: true },
-		};
-		requestBody = openaiApi.prepareRequestBody(
-			requestBody,
-			infiniAIModel,
-			options,
-			replayDecision.allowThinkingRoundTrip,
-			model.maxOutputTokens
-		);
-		if (effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip) {
-			applyReasoningRequestControls(requestBody, reasoningProfile, { thinkingMode: "disabled" });
-		}
-		const replayPreservationControls = buildReplayPreservationRequestControls({
-			allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
-			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
-			resetThinkingHistory: replayDecision.resetThinkingHistory,
-		});
-		if (replayPreservationControls) {
-			applyReasoningRequestControls(requestBody, reasoningProfile, replayPreservationControls);
-		}
-		const thinkingSummary = summarizeThinkingMessages(requestMessages);
-		const requestInitiator = (options as { requestInitiator?: unknown }).requestInitiator;
-		const thinkingDisabled = requestBodyHasDisabledThinking(requestBody);
-		if (thinkingDisabled) {
-			const source =
-				modelConfiguration.thinkingMode === "disabled"
-					? "modelConfiguration"
-					: forceDisableThinking
-						? "safetyPattern"
-						: profileDefaultDisablesThinking
-							? "profileDefault"
-							: "requestBody";
-			logInfo(this.output, `Thinking disabled for request model=${sanitizeForLog(model.id, 120)} source=${source}`);
-		}
-		logDebug(
-			this.output,
-			`Thinking guard model=${sanitizeForLog(model.id, 120)} vscode=${sanitizeForLog(vscode.version, 40)} ` +
-				`app=${sanitizeForLog(vscode.env.appName, 80)} transport=OpenAI ` +
-				`requestInitiator=${sanitizeForLog(String(requestInitiator ?? ""), 120)} ` +
-				`hasThinkingPartApi=${hasThinkingPartApi()} ` +
-				`reasoningProfile=${sanitizeForLog(reasoningProfile.id, 120)} ` +
-				`reasoningDialect=${sanitizeForLog(reasoningProfile.currentTurnControl.kind, 120)} ` +
-				`replayCarrier=${sanitizeForLog(reasoningProfile.replayCarrier, 120)} ` +
-				`forceDisable=${forceDisableThinking} ` +
-				`profileDefaultThinkingMode=${sanitizeForLog(String(defaultRequestThinkingMode ?? ""), 40)} ` +
-				`roundTripOptIn=${userOptedIntoRoundTrip} ` +
-				`roundTripAllowed=${replayDecision.allowThinkingRoundTrip} ` +
-				`roundTripReplayed=${replayPreflight.replayedCount} ` +
-				`roundTripObservedEmpty=${replayPreflight.observedWithoutReplayPayloadCount} ` +
-				`roundTripMissing=${replayPreflight.missingCallIds.length} ` +
-				`roundTripConflicts=${replayPreflight.conflictingCallIds.length} ` +
-				`roundTripMissingAssistantMessages=${replayPreflight.missingAssistantMessageIndexes.length} ` +
-				`roundTripConflictingAssistantMessages=${replayPreflight.conflictingAssistantMessageIndexes.length} ` +
-				`roundTripReset=${replayDecision.resetThinkingHistory === true} ` +
-				`roundTripResetReason=${sanitizeForLog(replayDecision.resetReason ?? "none", 40)} ` +
-				`thinkingDisabled=${thinkingDisabled} ` +
-				`disablePatterns=${sanitizeForLog(disableThinkingPatterns.join(","), 300)} ` +
-				`roundTripPatterns=${sanitizeForLog(roundTripPatterns.join(","), 300)} ` +
-				`assistantToolCalls=${thinkingSummary.assistantToolCallCount} ` +
-				`assistantReasoning=${thinkingSummary.assistantReasoningCount} ` +
-				`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
-		);
-		let response: Response;
+		let openaiApi: OpenaiApi;
 		try {
-			response = await this.postJsonWithRetry(
-				this.requestUrl(route, model.id),
-				this.requestHeaders(route, apiKey),
+			const suppressResponseThinking =
+				(modelConfiguration.thinkingMode === "disabled" && reasoningProfile.canDisableThinking) ||
+				(effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip);
+			openaiApi = new OpenaiApi({
+				thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
+				pendingThinkingTurn,
+				emitThinkingParts: !suppressResponseThinking,
+				replayCarrier,
+			});
+			let requestBody: Record<string, unknown> = {
+				model: model.id,
+				messages: requestMessages,
+				stream: true,
+				stream_options: { include_usage: true },
+			};
+			requestBody = openaiApi.prepareRequestBody(
 				requestBody,
-				token
+				genStudioModel,
+				options,
+				replayDecision.allowThinkingRoundTrip,
+				policy.providerMaxOutput ?? model.maxOutputTokens
 			);
-		} catch (err) {
-			if (err instanceof HttpError) {
-				logWarn(
-					this.output,
-					`InfiniAI request rejected status=${err.status} model=${sanitizeForLog(model.id, 120)} ` +
-						`messages=${requestMessages.length} tools=${Array.isArray(requestBody.tools) ? requestBody.tools.length : 0} ` +
-						`shape=${sanitizeForLog(summarizeOpenAIRequestShapeForLog(requestMessages), 4000)}`
-				);
+			if (effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip) {
+				applyReasoningRequestControls(requestBody, reasoningProfile, { thinkingMode: "disabled" });
 			}
-			throw err;
+			const replayPreservationControls = buildReplayPreservationRequestControls({
+				allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
+				profile: reasoningProfile,
+				configuredThinkingMode: modelConfiguration.thinkingMode,
+				resetThinkingHistory: replayDecision.resetThinkingHistory,
+			});
+			if (replayPreservationControls) {
+				applyReasoningRequestControls(requestBody, reasoningProfile, replayPreservationControls);
+			}
+			if (policy.reasoningSupported === false) removeReasoningOptions(requestBody);
+			const thinkingSummary = summarizeThinkingMessages(requestMessages);
+			const requestInitiator = (options as { requestInitiator?: unknown }).requestInitiator;
+			const thinkingDisabled = requestBodyHasDisabledThinking(requestBody);
+			if (thinkingDisabled) {
+				const source =
+					modelConfiguration.thinkingMode === "disabled"
+						? "modelConfiguration"
+						: forceDisableThinking
+							? "safetyPattern"
+							: profileDefaultDisablesThinking
+								? "profileDefault"
+								: "requestBody";
+				logInfo(this.output, `Thinking disabled for request model=${sanitizeForLog(model.id, 120)} source=${source}`);
+			}
+			logDebug(
+				this.output,
+				`Thinking guard model=${sanitizeForLog(model.id, 120)} vscode=${sanitizeForLog(vscode.version, 40)} ` +
+					`app=${sanitizeForLog(vscode.env.appName, 80)} transport=OpenAI ` +
+					`requestInitiator=${sanitizeForLog(String(requestInitiator ?? ""), 120)} ` +
+					`hasThinkingPartApi=${hasThinkingPartApi()} ` +
+					`reasoningProfile=${sanitizeForLog(reasoningProfile.id, 120)} ` +
+					`reasoningDialect=${sanitizeForLog(reasoningProfile.currentTurnControl.kind, 120)} ` +
+					`replayCarrier=${sanitizeForLog(reasoningProfile.replayCarrier, 120)} ` +
+					`forceDisable=${forceDisableThinking} ` +
+					`profileDefaultThinkingMode=${sanitizeForLog(String(defaultRequestThinkingMode ?? ""), 40)} ` +
+					`roundTripOptIn=${userOptedIntoRoundTrip} ` +
+					`roundTripAllowed=${replayDecision.allowThinkingRoundTrip} ` +
+					`roundTripReplayed=${replayPreflight.replayedCount} ` +
+					`roundTripObservedEmpty=${replayPreflight.observedWithoutReplayPayloadCount} ` +
+					`roundTripMissing=${replayPreflight.missingCallIds.length} ` +
+					`roundTripConflicts=${replayPreflight.conflictingCallIds.length} ` +
+					`roundTripMissingAssistantMessages=${replayPreflight.missingAssistantMessageIndexes.length} ` +
+					`roundTripConflictingAssistantMessages=${replayPreflight.conflictingAssistantMessageIndexes.length} ` +
+					`roundTripReset=${replayDecision.resetThinkingHistory === true} ` +
+					`roundTripResetReason=${sanitizeForLog(replayDecision.resetReason ?? "none", 40)} ` +
+					`thinkingDisabled=${thinkingDisabled} ` +
+					`disablePatterns=${sanitizeForLog(disableThinkingPatterns.join(","), 300)} ` +
+					`roundTripPatterns=${sanitizeForLog(roundTripPatterns.join(","), 300)} ` +
+					`assistantToolCalls=${thinkingSummary.assistantToolCallCount} ` +
+					`assistantReasoning=${thinkingSummary.assistantReasoningCount} ` +
+					`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
+			);
+			let response: Response;
+			try {
+				finish = snapshot(requestBody.messages, requestBody);
+				openaiApi.startTiming();
+				response = await this.postJsonWithRetry(
+					this.requestUrl(route, model.id),
+					this.requestHeaders(route, apiKey),
+					requestBody,
+					token
+				);
+			} catch (err) {
+				if (err instanceof HttpError) {
+					logWarn(
+						this.output,
+						`GenStudio request rejected status=${err.status} model=${sanitizeForLog(model.id, 120)} ` +
+							`messages=${requestMessages.length} tools=${Array.isArray(requestBody.tools) ? requestBody.tools.length : 0} ` +
+							`shape=${sanitizeForLog(summarizeOpenAIRequestShapeForLog(requestMessages), 4000)}`
+					);
+				}
+				throw err;
+			}
+			if (!response.body) {
+				throw new Error("No response body from GenStudio API");
+			}
+			await openaiApi.processStreamingResponse(response.body, progress, token);
+			finish(token.isCancellationRequested ? "cancelled" : openaiApi.responseComplete ? "completed" : "incomplete");
+		} catch (error) {
+			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
+			throw error;
+		} finally {
+			// Also release a pending turn if request preparation, transport or body validation failed.
+			if (pendingThinkingTurn) thinkingReplayStore.abort(pendingThinkingTurn.turnId);
 		}
-		if (!response.body) {
-			throw new Error("No response body from InfiniAI API");
-		}
-		await openaiApi.processStreamingResponse(response.body, progress, token);
 		// Info level so users can self-serve which backing deployment answered:
 		// this is the model value from the RESPONSE body, not the request.
 		logInfo(
@@ -1177,47 +1467,51 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		progress: Progress<vscode.LanguageModelResponsePart>,
 		token: CancellationToken,
 		apiKey: string,
-		infiniAIModel: InfiniAIModelInfo | undefined,
-		route: ModelRoute
+		genStudioModel: GenStudioModelInfo | undefined,
+		policy: ResolvedModelPolicy
 	): Promise<void> {
+		const {
+			route,
+			profile: reasoningProfile,
+			settings: { disabled: disableThinkingPatterns, enabledReplay: roundTripPatterns },
+		} = policy;
 		const converter = new AnthropicApi();
 		const anthropicMessages = converter.convertMessages(messages, {
 			includeReasoningInRequest: false,
 			supportParameters: "",
+			joinAssistantFragments: reasoningProfile.replayScope === "all-assistant-messages",
 		});
-		const disableThinkingPatterns = getDisableThinkingPatterns();
-		const roundTripPatterns = getThinkingRoundTripPatterns();
-		const modelConfiguration = resolveInfiniAIModelConfiguration(options, {
-			maxOutputTokens: resolveProviderMaxOutputTokens(infiniAIModel, model.maxOutputTokens),
+
+		const modelConfiguration = resolveGenStudioModelConfiguration(options, {
+			maxOutputTokens: resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
 		});
-		const reasoningProfile = resolveReasoningDialectProfile({
+		const {
+			defaultRequestThinkingMode,
+			forceDisableThinking,
+			effectiveForceDisableThinking,
+			userOptedIntoRoundTrip,
+			replayRequiredByProfile,
+			profileDefaultDisablesThinking,
+		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
+		const conversationId = getConversationId(options);
+		const replayScopeKey = createReplayScope({
+			apiKey,
+			endpoint: this.requestUrl(route, model.id),
+			deploymentId: route.deploymentId,
 			modelId: model.id,
 			transport: route.transport,
+			profileId: reasoningProfile.id,
+			conversationId,
 		});
-		const defaultRequestThinkingMode = getDefaultRequestThinkingMode({
-			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
-		});
-		const profileDefaultDisablesThinking = defaultRequestThinkingMode === "disabled";
-		const userOptedIntoRoundTrip =
-			shouldEnableThinkingRoundTrip(model.id, roundTripPatterns) &&
-			shouldHonorThinkingRoundTripForProfile({
-				profile: reasoningProfile,
-				configuredThinkingMode: modelConfiguration.thinkingMode,
-			});
-		const forceDisableThinking = shouldDisableThinking(model.id, disableThinkingPatterns);
-		const effectiveForceDisableThinking = forceDisableThinking || profileDefaultDisablesThinking;
-		const replayRequiredByProfile = shouldRequireThinkingReplayByProfile({
-			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
-			forceDisableThinking: effectiveForceDisableThinking,
-		});
+		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
 		const replayPreflight = applyAnthropicThinkingReplay({
 			modelId: model.id,
 			profile: reasoningProfile,
 			messages: anthropicMessages,
 			store: thinkingReplayStore,
+			replayScopeKey,
+			allowAssistantLookup: !!conversationId,
 		});
 		const replayCarrier = isStoredReplayCarrier(reasoningProfile.replayCarrier)
 			? reasoningProfile.replayCarrier
@@ -1237,97 +1531,127 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				carrier: replayCarrier,
 			},
 		});
+		const snapshot = (messages: unknown, body?: unknown) =>
+			this.replayStatus.record(
+				replaySnapshot(policy, replayPreflight, replayDecision, !!conversationId, messages, body)
+			);
 		if (replayDecision.failLocalReason) {
+			snapshot(replayPreflight.messages);
 			logWarn(this.output, sanitizeForLog(replayDecision.failLocalReason, 600));
 			throw new Error(replayDecision.failLocalReason);
 		}
 		const requestMessages = replayDecision.allowThinkingRoundTrip ? replayPreflight.messages : anthropicMessages;
+		let finish: ReturnType<ReplayDiagnostics["record"]> | undefined;
 		const pendingThinkingTurn = replayDecision.allowThinkingRoundTrip
 			? thinkingReplayStore.beginTurn({
 					modelId: model.id,
 					profileId: reasoningProfile.id,
 					transport: reasoningProfile.transport,
+					replayScopeKey,
+					...(replayPreflight.capturePrefix ?? anthropicReplayPrefix(anthropicMessages)),
+					captureAssistantMessages,
 					carrier: replayCarrier,
 				})
 			: undefined;
-		const suppressResponseThinking =
-			(modelConfiguration.thinkingMode === "disabled" && reasoningProfile.canDisableThinking) ||
-			(effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip);
-		const anthropicApi = new AnthropicApi({
-			thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
-			pendingThinkingTurn,
-			emitThinkingParts: !suppressResponseThinking,
-		});
-		let requestBody: AnthropicRequestBody = {
-			model: model.id,
-			messages: requestMessages,
-			stream: true,
-			max_tokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
-		};
-		requestBody = anthropicApi.prepareRequestBody(requestBody, infiniAIModel, options, model.maxOutputTokens);
-		if (suppressResponseThinking) {
-			applyReasoningRequestControls(requestBody as unknown as Record<string, unknown>, reasoningProfile, {
-				thinkingMode: "disabled",
+		let anthropicApi: AnthropicApi;
+		try {
+			const suppressResponseThinking =
+				(modelConfiguration.thinkingMode === "disabled" && reasoningProfile.canDisableThinking) ||
+				(effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip);
+			anthropicApi = new AnthropicApi({
+				thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
+				pendingThinkingTurn,
+				emitThinkingParts: !suppressResponseThinking,
 			});
-		}
-		const replayPreservationControls = buildReplayPreservationRequestControls({
-			allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
-			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
-		});
-		if (replayPreservationControls) {
-			applyReasoningRequestControls(requestBody as unknown as Record<string, unknown>, reasoningProfile, {
-				...replayPreservationControls,
+			let requestBody: AnthropicRequestBody = {
+				model: model.id,
+				messages: requestMessages,
+				stream: true,
+				max_tokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
+			};
+			requestBody = anthropicApi.prepareRequestBody(
+				requestBody,
+				genStudioModel,
+				options,
+				policy.providerMaxOutput ?? model.maxOutputTokens
+			);
+			if (suppressResponseThinking) {
+				applyReasoningRequestControls(requestBody as unknown as Record<string, unknown>, reasoningProfile, {
+					thinkingMode: "disabled",
+				});
+			}
+			const replayPreservationControls = buildReplayPreservationRequestControls({
+				allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
+				profile: reasoningProfile,
+				configuredThinkingMode: modelConfiguration.thinkingMode,
 			});
+			if (replayPreservationControls) {
+				applyReasoningRequestControls(requestBody as unknown as Record<string, unknown>, reasoningProfile, {
+					...replayPreservationControls,
+				});
+			}
+			if (policy.reasoningSupported === false)
+				removeReasoningOptions(requestBody as unknown as Record<string, unknown>);
+			const thinkingSummary = summarizeAnthropicThinkingMessages(requestMessages);
+			const requestInitiator = (options as { requestInitiator?: unknown }).requestInitiator;
+			const thinkingDisabled = requestBodyHasDisabledThinking(requestBody as unknown as Record<string, unknown>);
+			if (thinkingDisabled) {
+				const source =
+					modelConfiguration.thinkingMode === "disabled"
+						? "modelConfiguration"
+						: forceDisableThinking
+							? "safetyPattern"
+							: profileDefaultDisablesThinking
+								? "profileDefault"
+								: "requestBody";
+				logInfo(this.output, `Thinking disabled for request model=${sanitizeForLog(model.id, 120)} source=${source}`);
+			}
+			logDebug(
+				this.output,
+				`Thinking guard model=${sanitizeForLog(model.id, 120)} vscode=${sanitizeForLog(vscode.version, 40)} ` +
+					`app=${sanitizeForLog(vscode.env.appName, 80)} transport=Anthropic ` +
+					`requestInitiator=${sanitizeForLog(String(requestInitiator ?? ""), 120)} ` +
+					`hasThinkingPartApi=${hasThinkingPartApi()} ` +
+					`reasoningProfile=${sanitizeForLog(reasoningProfile.id, 120)} ` +
+					`reasoningDialect=${sanitizeForLog(reasoningProfile.currentTurnControl.kind, 120)} ` +
+					`replayCarrier=${sanitizeForLog(reasoningProfile.replayCarrier, 120)} ` +
+					`forceDisable=${forceDisableThinking} ` +
+					`profileDefaultThinkingMode=${sanitizeForLog(String(defaultRequestThinkingMode ?? ""), 40)} ` +
+					`roundTripOptIn=${userOptedIntoRoundTrip} ` +
+					`roundTripAllowed=${replayDecision.allowThinkingRoundTrip} ` +
+					`roundTripReplayed=${replayPreflight.replayedCount} ` +
+					`roundTripObservedEmpty=${replayPreflight.observedWithoutReplayPayloadCount} ` +
+					`roundTripMissing=${replayPreflight.missingCallIds.length} ` +
+					`roundTripConflicts=${replayPreflight.conflictingCallIds.length} ` +
+					`roundTripMissingAssistantMessages=${replayPreflight.missingAssistantMessageIndexes.length} ` +
+					`roundTripConflictingAssistantMessages=${replayPreflight.conflictingAssistantMessageIndexes.length} ` +
+					`thinkingDisabled=${thinkingDisabled} ` +
+					`disablePatterns=${sanitizeForLog(disableThinkingPatterns.join(","), 300)} ` +
+					`roundTripPatterns=${sanitizeForLog(roundTripPatterns.join(","), 300)} ` +
+					`assistantToolCalls=${thinkingSummary.assistantToolCallCount} ` +
+					`assistantReasoning=${thinkingSummary.assistantReasoningCount} ` +
+					`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
+			);
+			finish = snapshot(requestBody.messages, requestBody);
+			anthropicApi.startTiming();
+			const response = await this.postJsonWithRetry(
+				this.requestUrl(route, model.id),
+				this.requestHeaders(route, apiKey),
+				requestBody,
+				token
+			);
+			if (!response.body) {
+				throw new Error("No response body from Anthropic API");
+			}
+			await anthropicApi.processStreamingResponse(response.body, progress, token);
+			finish(token.isCancellationRequested ? "cancelled" : anthropicApi.responseComplete ? "completed" : "incomplete");
+		} catch (error) {
+			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
+			throw error;
+		} finally {
+			// Also release a pending turn if request preparation, transport or body validation failed.
+			if (pendingThinkingTurn) thinkingReplayStore.abort(pendingThinkingTurn.turnId);
 		}
-		const thinkingSummary = summarizeAnthropicThinkingMessages(requestMessages);
-		const requestInitiator = (options as { requestInitiator?: unknown }).requestInitiator;
-		const thinkingDisabled = requestBodyHasDisabledThinking(requestBody as unknown as Record<string, unknown>);
-		if (thinkingDisabled) {
-			const source =
-				modelConfiguration.thinkingMode === "disabled"
-					? "modelConfiguration"
-					: forceDisableThinking
-						? "safetyPattern"
-						: profileDefaultDisablesThinking
-							? "profileDefault"
-							: "requestBody";
-			logInfo(this.output, `Thinking disabled for request model=${sanitizeForLog(model.id, 120)} source=${source}`);
-		}
-		logDebug(
-			this.output,
-			`Thinking guard model=${sanitizeForLog(model.id, 120)} vscode=${sanitizeForLog(vscode.version, 40)} ` +
-				`app=${sanitizeForLog(vscode.env.appName, 80)} transport=Anthropic ` +
-				`requestInitiator=${sanitizeForLog(String(requestInitiator ?? ""), 120)} ` +
-				`hasThinkingPartApi=${hasThinkingPartApi()} ` +
-				`reasoningProfile=${sanitizeForLog(reasoningProfile.id, 120)} ` +
-				`reasoningDialect=${sanitizeForLog(reasoningProfile.currentTurnControl.kind, 120)} ` +
-				`replayCarrier=${sanitizeForLog(reasoningProfile.replayCarrier, 120)} ` +
-				`forceDisable=${forceDisableThinking} ` +
-				`profileDefaultThinkingMode=${sanitizeForLog(String(defaultRequestThinkingMode ?? ""), 40)} ` +
-				`roundTripOptIn=${userOptedIntoRoundTrip} ` +
-				`roundTripAllowed=${replayDecision.allowThinkingRoundTrip} ` +
-				`roundTripReplayed=${replayPreflight.replayedCount} ` +
-				`roundTripObservedEmpty=${replayPreflight.observedWithoutReplayPayloadCount} ` +
-				`roundTripMissing=${replayPreflight.missingCallIds.length} ` +
-				`roundTripConflicts=${replayPreflight.conflictingCallIds.length} ` +
-				`thinkingDisabled=${thinkingDisabled} ` +
-				`disablePatterns=${sanitizeForLog(disableThinkingPatterns.join(","), 300)} ` +
-				`roundTripPatterns=${sanitizeForLog(roundTripPatterns.join(","), 300)} ` +
-				`assistantToolCalls=${thinkingSummary.assistantToolCallCount} ` +
-				`assistantReasoning=${thinkingSummary.assistantReasoningCount} ` +
-				`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
-		);
-		const response = await this.postJsonWithRetry(
-			this.requestUrl(route, model.id),
-			this.requestHeaders(route, apiKey),
-			requestBody,
-			token
-		);
-		if (!response.body) {
-			throw new Error("No response body from Anthropic API");
-		}
-		await anthropicApi.processStreamingResponse(response.body, progress, token);
 		logInfo(
 			this.output,
 			`Response body model=${sanitizeForLog(anthropicApi.lastResponseModel ?? "<absent>", 120)} ` +
@@ -1343,7 +1667,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		progress: Progress<vscode.LanguageModelResponsePart>,
 		token: CancellationToken,
 		apiKey: string,
-		infiniAIModel: InfiniAIModelInfo | undefined,
+		genStudioModel: GenStudioModelInfo | undefined,
 		route: ModelRoute
 	): Promise<void> {
 		const vertexApi = new VertexApi();
@@ -1354,7 +1678,12 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				maxOutputTokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
 			},
 		};
-		requestBody = vertexApi.prepareRequestBody(requestBody, infiniAIModel, options, model.maxOutputTokens);
+		requestBody = vertexApi.prepareRequestBody(
+			requestBody,
+			genStudioModel,
+			options,
+			resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens)
+		);
 		const response = await this.postJsonWithRetry(
 			this.requestUrl(route, model.id),
 			this.requestHeaders(route, apiKey),
@@ -1371,7 +1700,9 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	private fireUsage(
 		model: LanguageModelChatInformation,
 		route: ModelRoute,
-		usage: { inputTokens: number; outputTokens: number; cachedTokens?: number } | undefined
+		usage:
+			| { inputTokens: number; outputTokens: number; cachedTokens?: number; cacheWriteTokens?: number; ttftMs?: number }
+			| undefined
 	): void {
 		if (!usage) {
 			return;
@@ -1382,12 +1713,15 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			inputTokens: usage.inputTokens,
 			outputTokens: usage.outputTokens,
 			cachedTokens: usage.cachedTokens,
+			cacheWriteTokens: usage.cacheWriteTokens,
+			ttftMs: usage.ttftMs,
 			timestamp: Date.now(),
 		});
 	}
 
 	private requestUrl(route: ModelRoute, modelId: string): string {
 		const baseUrl = normalizeBaseUrl(route.baseUrl);
+		if (route.transport === "responses") return baseUrl + "/responses";
 		if (route.transport === "anthropic") {
 			return `${baseUrl}/v1/messages`;
 		}
@@ -1428,6 +1762,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 					url,
 					{
 						method: "POST",
+						redirect: "error",
 						headers,
 						body: JSON.stringify(body),
 					},
@@ -1453,6 +1788,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	}
 
 	private createTestRequestBody(modelId: string, prompt: string, transport: string): unknown {
+		if (transport === "responses")
+			return { model: modelId, input: prompt, store: false, stream: true, max_output_tokens: 128 };
 		if (transport === "anthropic") {
 			return {
 				model: modelId,
@@ -1476,8 +1813,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	}
 
 	private async applyRequestDelay(token: CancellationToken): Promise<void> {
-		const config = vscode.workspace.getConfiguration();
-		const delayMs = config.get<number>("infiniai.delay", 0);
+		const config = getGenStudioConfiguration(vscode.workspace);
+		const delayMs = config.get<number>("delay", 0);
 		if (delayMs > 0 && this._lastRequestTime !== null) {
 			const elapsed = Date.now() - this._lastRequestTime;
 			if (elapsed < delayMs) {
@@ -1490,7 +1827,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		await vscode.window.withProgress(
 			{
 				location: vscode.ProgressLocation.Notification,
-				title: vscode.l10n.t("InfiniAI: Refreshing available models…"),
+				title: vscode.l10n.t("GenStudio: Refreshing available models…"),
 				cancellable: true,
 			},
 			async (_progress, token) => {
@@ -1502,7 +1839,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	private async refreshProviderGroups(token: CancellationToken): Promise<void> {
 		const groups = [...this._providerGroups.values()];
 		if (groups.length === 0) {
-			throw new Error("No InfiniAI provider group is available. Add one in VS Code Manage Models.");
+			throw new Error("No GenStudio provider group is available. Add one in VS Code Manage Models.");
 		}
 		this.cancelAllModelDiscoveries();
 		this._cacheByKey.clear();
@@ -1513,7 +1850,10 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 			const uniqueGroups = new Map(groups.map((group) => [group.cacheKey, group]));
 			await Promise.all(
 				[...uniqueGroups.values()].map((group) =>
-					this.waitForDiscovery(this.startModelDiscovery(group.apiKey, group.cacheKey, true).promise, token)
+					this.waitForDiscovery(
+						this.startModelDiscovery(group.apiKey, group.cacheKey, true, group.profile).promise,
+						token
+					)
 				)
 			);
 		} finally {
@@ -1521,11 +1861,11 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		}
 	}
 
-	private registerProviderCredential(apiKey: string, cacheKey: string): ProviderGroupState {
+	private registerProviderCredential(apiKey: string, cacheKey: string, profile?: ProviderProfile): ProviderGroupState {
 		const existing = this._providerGroups.get(cacheKey);
 		if (existing) {
 			if (existing.apiKey !== apiKey) {
-				throw new Error("InfiniAI credential cache identity collision");
+				throw new Error("GenStudio credential cache identity collision");
 			}
 			return existing;
 		}
@@ -1534,7 +1874,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		// extension-owned commands; model identity remains VS Code group-scoped.
 		const ordinal = this._providerGroups.size + 1;
 		const group = {
-			name: vscode.l10n.t("Provider configuration {0}", ordinal),
+			...(profile ? { profile } : {}),
+			name: profile?.displayName ?? vscode.l10n.t("Provider configuration {0}", ordinal),
 			apiKey,
 			cacheKey,
 		};
@@ -1542,6 +1883,13 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		return group;
 	}
 
+	private staleModelInformation(entry: ModelCacheEntry) {
+		return (
+			!this.isCacheFresh(entry) ||
+			this._modelDiscoveryFailures.has(entry.key) ||
+			this._cacheByKey.get(entry.key) !== entry
+		);
+	}
 	private isCacheFresh(entry: ModelCacheEntry): boolean {
 		const ttl = this.getCacheTtlMs();
 		return ttl > 0 && Date.now() - entry.fetchedAt < ttl;
@@ -1598,7 +1946,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	private discoveryErrorForUser(err: unknown, category: ErrorCategory): Error {
 		if (category === "auth") {
 			return new Error(
-				"InfiniAI rejected this provider-group API key. Open VS Code Manage Models and use Update API Key."
+				"GenStudio rejected this provider-group API key. Open VS Code Manage Models and use Update API Key."
 			);
 		}
 		return err instanceof Error ? err : new Error(String(err));
@@ -1656,7 +2004,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				}
 				const group = this._providerGroups.get(key);
 				if (group) {
-					this.ensureBackgroundDiscovery(group.apiKey, key);
+					this.ensureBackgroundDiscovery(group.apiKey, key, group.profile);
 				}
 			},
 			Math.max(0, retryAt - Date.now())
@@ -1694,24 +2042,26 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				maxInputTokens: info.maxInputTokens,
 				maxOutputTokens: info.maxOutputTokens,
 				capabilities: info.capabilities,
-				route: entry.routes.get(info.id),
+				route: entry.policies?.get(info.id)?.route,
 			}))
 		);
 	}
 
-	private rebuildCacheEntry(previous: ModelCacheEntry, key: string): ModelCacheEntry {
-		const routeConfigs = this.getRouteConfigs();
-		const routes = new Map<string, ModelRoute>();
-		const infos = previous.models.map((model) => {
-			const route = resolveModelRoute(model, routeConfigs);
-			routes.set(model.id, route);
-			return this.toLanguageModelInfo(model, route);
+	private rebuildCacheEntry(previous: ModelCacheEntry, key: string, profile?: ProviderProfile): ModelCacheEntry {
+		const routeConfigs = this.getRouteConfigs(profile);
+		const policies = new Map<string, ResolvedModelPolicy>();
+		const infos = previous.models.map((model, index) => {
+			const route = resolveModelRoute(model, routeConfigs, profile);
+			const policy = this.policyFor((previous.rawModels ?? previous.models)[index], model, route);
+			policies.set(model.id, policy);
+			return this.toLanguageModelInfo(model, route, policy);
 		});
 		const rebuilt: ModelCacheEntry = {
 			key,
 			models: previous.models,
 			infos,
-			routes,
+			policies,
+			rawModels: previous.rawModels ?? previous.models,
 			discoveryStats: previous.discoveryStats,
 			fetchedAt: previous.fetchedAt,
 			signature: "",
@@ -1755,7 +2105,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 	private async pickProviderGroup(token: CancellationToken): Promise<ProviderGroupState> {
 		const groups = [...this._providerGroups.values()].sort((a, b) => a.name.localeCompare(b.name));
 		if (groups.length === 0) {
-			throw new Error("No InfiniAI provider group is available. Add one in VS Code Manage Models.");
+			throw new Error("No GenStudio provider group is available. Add one in VS Code Manage Models.");
 		}
 		if (groups.length === 1) {
 			return groups[0];
@@ -1770,7 +2120,7 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 				group,
 			})),
 			{
-				placeHolder: vscode.l10n.t("Select an InfiniAI provider group"),
+				placeHolder: vscode.l10n.t("Select a GenStudio provider group"),
 				ignoreFocusOut: true,
 			}
 		);
@@ -1780,8 +2130,8 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		return pick.group;
 	}
 
-	private resolveCacheKey(apiKey: string): string {
-		const baseKey = this.buildCacheKey(apiKey);
+	private resolveCacheKey(apiKey: string, profile?: ProviderProfile): string {
+		const baseKey = this.buildCacheKey(apiKey, profile);
 		let keysByCredential = this._resolvedCacheKeysByBase.get(baseKey);
 		if (!keysByCredential) {
 			keysByCredential = new Map<string, string>();
@@ -1796,65 +2146,45 @@ export class InfiniAIChatModelProvider implements LanguageModelChatProvider, vsc
 		return resolved;
 	}
 
-	private buildCacheKey(apiKey: string): string {
-		const cfg = vscode.workspace.getConfiguration("infiniai");
+	private buildCacheKey(apiKey: string, profile?: ProviderProfile): string {
+		const cfg = getGenStudioConfiguration(vscode.workspace);
 		const routeConfig = JSON.stringify(cfg.get<ModelRouteConfig[]>("modelRoutes", []));
 		const imageConfig = JSON.stringify({
 			enable: cfg.get<string[]>("imageInputModels", []),
 			disable: cfg.get<string[]>("disableImageInputModels", []),
+		});
+		const thinkingConfig = JSON.stringify({
+			disabled: cfg.get("disableThinkingForModels", []),
+			explicit: cfg.inspect?.("disableThinkingForModels"),
+			replay: cfg.get("enableThinkingRoundTripForModels", []),
 		});
 		const toolConfig = JSON.stringify({
 			enable: cfg.get<string[]>("toolCallingModels", []),
 			disable: cfg.get<string[]>("disableToolCallingModels", []),
 		});
 		return [
-			this.getModelDiscoveryUrl(),
+			JSON.stringify(profile ?? this.defaultProfile()),
 			hashString(apiKey),
 			hashString(routeConfig),
 			hashString(imageConfig),
 			hashString(toolConfig),
+			hashString(thinkingConfig),
 		].join("|");
 	}
 
 	private getModelDiscoveryUrl(): string {
-		const configured = vscode.workspace.getConfiguration("infiniai").get<string>("modelDiscoveryUrl", "").trim();
-		if (configured) {
-			return configured;
-		}
-		return "https://cloud.infini-ai.com/maas/v1/models";
+		return this.defaultProfile().discovery;
 	}
 
 	private getCacheTtlMs(): number {
 		return Math.max(
 			0,
-			vscode.workspace.getConfiguration("infiniai").get<number>("modelCacheTtlMs", DEFAULT_CACHE_TTL_MS)
+			getGenStudioConfiguration(vscode.workspace).get<number>("modelCacheTtlMs", DEFAULT_CACHE_TTL_MS)
 		);
 	}
 
-	private getRouteConfigs(): ModelRouteConfig[] {
-		return parseModelRouteConfigs(vscode.workspace.getConfiguration("infiniai").get<unknown>("modelRoutes", []));
-	}
-
-	private inferContextLength(modelId: string): number | undefined {
-		if (modelId.includes("128k")) return 128000;
-		if (modelId.includes("32k")) return 32000;
-		if (modelId.includes("16k")) return 16000;
-		if (modelId.includes("8k")) return 8000;
-		if (modelId.includes("4k")) return 4000;
-		if (modelId.includes("qwen3") || modelId.includes("deepseek-v3")) return 128000;
-		if (modelId.includes("glm-4.5v")) return 64000;
-		if (modelId.includes("glm-4.6v") || modelId.includes("glm-4.5-air") || modelId.includes("glm-4.5")) return 128000;
-		if (modelId.includes("glm-4.6") || modelId.includes("glm-4.7")) return 200000;
-		if (modelId.includes("glm-5.2")) return 1000000;
-		if (modelId.includes("glm-5")) return 198000;
-		if (modelId.includes("minimax-m")) return 200000;
-		if (
-			lowerIncludes(modelId, "kimi-k2.5") ||
-			lowerIncludes(modelId, "kimi-k2-instruct") ||
-			lowerIncludes(modelId, "kimi-k2-thinking")
-		) {
-			return 256000;
-		}
-		return undefined;
+	private getRouteConfigs(profile?: ProviderProfile): ModelRouteConfig[] {
+		if (profile) return [...(profile.routes ?? [])];
+		return parseModelRouteConfigs(getGenStudioConfiguration(vscode.workspace).get<unknown>("modelRoutes", []));
 	}
 }
