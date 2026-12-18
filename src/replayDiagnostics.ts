@@ -10,7 +10,7 @@ interface Counts {
 
 export interface ReplaySnapshot {
 	readonly model: string;
-	readonly protocol: "Messages" | "Chat Completions";
+	readonly protocol: "Messages" | "Chat Completions" | "Responses";
 	readonly createdAt: number;
 	readonly delivery: Delivery;
 	readonly thinking: "on" | "off" | "automatic";

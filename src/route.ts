@@ -136,6 +136,8 @@ export function resetExactModelRouteOverride(value: unknown, modelId: string): u
 
 export function endpointKindForTransport(transport: ModelTransport): ModelEndpointKind {
 	switch (transport) {
+		case "responses":
+			return "responses";
 		case "anthropic":
 			return "messages";
 		case "vertex":

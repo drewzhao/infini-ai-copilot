@@ -4,7 +4,7 @@ import type { ModelRoute, ModelTransport } from "./types";
 // Add a model only after a real restart test with both ordinary and tool turns.
 export const replayBaseline = {
 	scope: "all-assistant-messages",
-	carriers: { openai: "reasoning_content", anthropic: "anthropic_thinking_block" },
+	carriers: { openai: "reasoning_content", anthropic: "anthropic_thinking_block", responses: "responses_output" },
 	routes: {
 		"kimi-k3": "openai",
 		"kimi-k3.1-pro": "openai",

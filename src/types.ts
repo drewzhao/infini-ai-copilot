@@ -170,9 +170,9 @@ export interface RetryConfig {
 	status_codes?: number[];
 }
 
-export type ModelTransport = "openai" | "anthropic" | "vertex";
+export type ModelTransport = "responses" | "openai" | "anthropic" | "vertex";
 
-export type ModelEndpointKind = "chat.completions" | "messages" | "generateContent";
+export type ModelEndpointKind = "responses" | "chat.completions" | "messages" | "generateContent";
 
 export interface ModelRouteConfig {
 	pattern: string;

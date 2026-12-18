@@ -158,6 +158,7 @@ function byteLength(input: string): number {
 
 export function isStoredReplayCarrier(value: ReplayCarrier): value is StoredReplayCarrier {
 	return (
+		value === "responses_output" ||
 		value === "reasoning_content" ||
 		value === "reasoning_details" ||
 		value === "think_tag_content" ||
@@ -190,6 +191,7 @@ export function isReplayEntry(value: unknown): value is ThinkingReplayEntry {
 		(v.assistantMessageKey === undefined || typeof v.assistantMessageKey === "string") &&
 		(v.profileId === undefined || typeof v.profileId === "string") &&
 		(v.transport === undefined ||
+			v.transport === "responses" ||
 			v.transport === "openai" ||
 			v.transport === "anthropic" ||
 			v.transport === "vertex") &&
@@ -683,7 +685,7 @@ export class ThinkingReplayStore {
 		const reasoningSignature =
 			single?.type === "thinking" ? single.signature : pending.signatureChunks.join("") || undefined;
 		const hasReplayPayload =
-			pending.carrier === "reasoning_details"
+			pending.carrier === "reasoning_details" || pending.carrier === "responses_output"
 				? !!reasoningDetails
 				: !!(reasoningContent || redactedThinkingData || anthropicBlocks);
 		const observedWithoutReplayPayload =

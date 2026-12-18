@@ -115,6 +115,8 @@ function getReasoningEffortDescription(
 	profile: ReasoningDialectProfile,
 	translate: ModelConfigurationTranslate
 ): string {
+	if (profile.transport === "responses")
+		return translate("Responses uses reasoning.effort. Automatic lets the service choose.");
 	const parameterName = getReasoningEffortParameterName(profile.reasoningEffortControl);
 	const selectedDescription =
 		profile.reasoningEffortControl === "anthropic-output-config-effort"
@@ -137,6 +139,8 @@ function getAutomaticReasoningEffortDescription(
 	profile: ReasoningDialectProfile,
 	translate: ModelConfigurationTranslate
 ): string {
+	if (profile.transport === "responses")
+		return translate("Responses uses reasoning.effort. Automatic lets the service choose.");
 	const parameterName = getReasoningEffortParameterName(profile.reasoningEffortControl);
 	if (profile.defaultReasoningEffort) {
 		return translate(
@@ -193,7 +197,10 @@ function getReasoningEffortEnumDescriptions(
 	levels: readonly ReasoningEffort[],
 	translate: ModelConfigurationTranslate
 ): string[] {
-	const parameterName = getReasoningEffortParameterName(profile.reasoningEffortControl);
+	const parameterName =
+		profile.transport === "responses"
+			? "reasoning.effort"
+			: getReasoningEffortParameterName(profile.reasoningEffortControl);
 	const selectedSuffix = profile.canDisableThinking
 		? translate("This setting is ignored while thinking is disabled.")
 		: "";

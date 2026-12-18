@@ -13,6 +13,7 @@ export type CurrentTurnThinkingControlSpec =
 	  };
 
 export type ReplayCarrier =
+	| "responses_output"
 	| "none"
 	| "reasoning_content"
 	| "reasoning_details"
@@ -28,6 +29,7 @@ export type ReplayPreservationControlSpec =
 	| { readonly kind: "qwen-preserve-thinking" };
 
 export type ReplayRisk =
+	| "responses-output-best-effort"
 	| "none"
 	| "reasoning-content-required-after-tool-call"
 	| "reasoning-content-best-effort-after-tool-call"
@@ -646,6 +648,26 @@ function openAIProfile(modelId: string): ReasoningDialectProfile {
 
 export function resolveReasoningDialectProfile(input: ResolveReasoningDialectProfileInput): ReasoningDialectProfile {
 	const modelId = normalizedModelId(input.modelId);
+	if (input.transport === "responses") {
+		return profile({
+			id: "responses-stateless-v1",
+			transport: "responses",
+			family: "responses",
+			defaultThinking: "auto",
+			currentTurnControl: { kind: "none" },
+			replayCarrier: "responses_output",
+			replayScope: "all-assistant-messages",
+			replayRequiredByDefault: true,
+			allowsMissingReplayPayload: true,
+			preservationControl: { kind: "none" },
+			canDisableThinking: false,
+			canEnableThinking: false,
+			replayRisk: "responses-output-best-effort",
+			// Expose an optional picker only. Never infer an effort value from a model ID.
+			reasoningEffortControl: /^gpt-(?:[5-9]|[1-9]\d+)(?:[.-]|$)/.test(modelId) ? "openai-reasoning-effort" : "none",
+			reasoningEffortLevels: ["low", "medium", "high"],
+		});
+	}
 	if (input.transport === "anthropic") {
 		return anthropicProfile(modelId);
 	}
