@@ -19,7 +19,7 @@ Do not add `pnpm-lock.yaml`, `yarn.lock`, or generated proposed API files.
 
 Use the standalone scripts in `scripts/` only with synthetic projects. Keep raw captures out of source control and shared reports.
 
-- `capture-proxy.mjs`: a local logging proxy. Point `infiniai.baseUrl` at it to capture exact upstream request bodies.
+- `capture-proxy.mjs`: a local logging proxy. Point `genstudio.baseUrl` at it to capture exact upstream request bodies.
 - `replay-capture.mjs`: replays a captured request standalone, with `--times` backend-coverage sampling and
   `--bisect` minimal-failing-subset reduction.
 
@@ -34,18 +34,18 @@ Primary runtime surfaces:
 - `src/replayIdentity.ts`, `src/replayFingerprint.ts`, `src/replayEncryption.ts` and `src/thinkingReplayStore.ts` bind reasoning to the matching conversation and protect persisted records.
 - `src/agentEligibility.ts`: pure exact-ID Agent eligibility override handling used by the Models view.
 - `src/grayLanguageModelMetadata.ts`: centralized Stable-runtime metadata bridge for picker controls and Agents/BYOK.
-- `src/participant.ts`: stable `@infiniai` diagnostics participant with `/doctor`, `/models`, and `/test`.
+- `src/participant.ts`: stable `@genstudio` diagnostics participant with `/doctor`, `/models`, and `/test`.
 - `src/route.ts`: metadata-driven route resolution for OpenAI, Anthropic, and Vertex transports.
 - `src/sse.ts`: shared cancellation-aware SSE reader.
 - `src/openai`, `src/anthropic`, `src/vertex`: provider-specific request conversion and stream adaptation.
 
 The extension has five user-facing surfaces:
 
-1. A language model provider registered as `infiniai`.
-2. A diagnostic chat participant registered as `@infiniai`.
-3. An InfiniAI Models tree for discovery status, provider visibility, Agent eligibility, and route controls.
+1. The GenStudio language model provider registered under the existing vendor ID `infiniai` to preserve VS Code provider groups and their stored credentials.
+2. A diagnostic chat participant registered as `@genstudio`.
+3. A GenStudio Models tree for discovery status, provider visibility, Agent eligibility, and route controls.
 4. A local usage dashboard with token-weighted prompt cache metrics, CSV export and confirmed reset.
-5. **InfiniAI: Manage Thinking Replay Cache** for storage details, storage mode and scoped cleanup.
+5. **GenStudio: Manage Thinking Replay Cache** for storage details, storage mode and scoped cleanup.
 
 The participant is not a general assistant. Keep it focused on diagnostics, model inventory, and minimal route health checks.
 
@@ -84,9 +84,9 @@ correctness. Run `npm run validate:stable-gray` after any related change.
 
 Model routing precedence is:
 
-1. User `infiniai.modelRoutes` pattern match.
+1. User `genstudio.modelRoutes` pattern match.
 2. Provider-owned route preferences for compatibility-sensitive model families.
-3. Explicit model metadata from InfiniAI discovery.
+3. Explicit model metadata from GenStudio discovery.
 4. Provider-owned catalog metadata.
 5. Conservative OpenAI-compatible fallback.
 
@@ -177,8 +177,8 @@ Before publishing:
 
 ```bash
 release_version=$(node -p 'require("./package.json").version')
-npx @vscode/vsce ls --packagePath "infiniai-copilot-${release_version}.vsix"
-shasum -a 256 "infiniai-copilot-${release_version}.vsix"
+npx @vscode/vsce ls --packagePath "genstudio-copilot-${release_version}.vsix"
+shasum -a 256 "genstudio-copilot-${release_version}.vsix"
 ```
 
 6. Keep the previous VSIX archived for rollback.

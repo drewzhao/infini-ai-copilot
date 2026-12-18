@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- InfiniAI Provider for Copilot is now **GenStudio Provider for Copilot**.
+  Existing provider groups, API keys, shortcuts and API endpoints still work.
+  Use `@genstudio /doctor` to check your setup. Use `genstudio.*` for new
+  settings. The extension still reads `infiniai.*` settings and gives explicit
+  GenStudio settings priority at the same scope.
+
 ## [0.6.14] - 2026-09-22
 
 ### Changed

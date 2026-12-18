@@ -1,6 +1,6 @@
 # UX Enhancement Backlog
 
-This backlog enumerates stable VS Code APIs (from `vscode.d.ts`) that could meaningfully improve the user experience of **InfiniAI Provider for Copilot**. Each item is grouped by impact tier, with design rationale, implementation guidance, suggested file layout, and acceptance criteria.
+This backlog enumerates stable VS Code APIs (from `vscode.d.ts`) that could meaningfully improve the user experience of **GenStudio Provider for Copilot**. Each item is grouped by impact tier, with design rationale, implementation guidance, suggested file layout, and acceptance criteria.
 
 > Completed items have been removed. Items #8a and #9a shipped in 0.5.0; only their deferred 8b/9b follow-ups remain below.
 
@@ -9,7 +9,7 @@ This backlog enumerates stable VS Code APIs (from `vscode.d.ts`) that could mean
 ## Table of Contents
 
 - [Tier 2 — Strong UX upgrades](#tier-2--strong-ux-upgrades)
-  - [8. TreeView sidebar — Usage node (8b deferred)](#8-treeview-sidebar--infiniai-models)
+  - [8. TreeView sidebar — Usage node (8b deferred)](#8-treeview-sidebar--usage-node-8b)
   - [9. WebviewView usage dashboard (9b deferred)](#9-webviewview-usage-dashboard)
   - [10. Telemetry via env.createTelemetryLogger](#10-telemetry-via-envcreatetelemetrylogger)
 - [Tier 3 — Polish additions](#tier-3--polish-additions)
@@ -28,12 +28,12 @@ This backlog enumerates stable VS Code APIs (from `vscode.d.ts`) that could mean
 
 ### 8. TreeView sidebar — Usage node (8b)
 
-> **Status: Partially shipped.** Part 8a (Models / Account nodes) shipped in 0.5.0. Part **8b** (Usage node) is **deferred — blocked on an InfiniAI account-level quota / billing query API**.
+> **Status: Partially shipped.** Part 8a (Models / Account nodes) shipped in 0.5.0. Part **8b** (Usage node) is **deferred — blocked on a GenStudio account-level quota / billing query API**.
 
 **Problem.** The Models tree lacks a **Usage** node showing account-level quota and billing data.
 
 **Design.**
-- **8b — Usage** *(deferred until the InfiniAI quota / billing API is available)* — render a non-clickable "Coming soon" leaf until the billing API ships, then populate with quota used / remaining.
+- **8b — Usage** *(deferred until the GenStudio quota / billing API is available)* — render a non-clickable "Coming soon" leaf until the billing API ships, then populate with quota used / remaining.
 
 **Acceptance criteria.**
 - Usage node populates without requiring a tree-view schema change once the billing API is available.
@@ -42,12 +42,12 @@ This backlog enumerates stable VS Code APIs (from `vscode.d.ts`) that could mean
 
 ### 9. WebviewView usage dashboard — Account-wide (9b)
 
-> **Status: Partially shipped.** Part 9a (locally-observed token totals, local charts, Reset / Export CSV) shipped in 0.5.0. Part **9b** (account-wide aggregates, historical billing-accurate charts, cross-device numbers) is **deferred — blocked on an InfiniAI usage / billing query API**.
+> **Status: Partially shipped.** Part 9a (locally-observed token totals, local charts, Reset / Export CSV) shipped in 0.5.0. Part **9b** (account-wide aggregates, historical billing-accurate charts, cross-device numbers) is **deferred — blocked on a GenStudio usage / billing query API**.
 
 **Problem.** The local dashboard cannot show billing-accurate account-wide usage or cross-device totals.
 
 **Design.**
-- **9b** *(deferred)* — account-wide totals, billing units, multi-device aggregation; rendered as a disabled "Coming soon" panel until the InfiniAI usage API ships.
+- **9b** *(deferred)* — account-wide totals, billing units, multi-device aggregation; rendered as a disabled "Coming soon" panel until the GenStudio usage API ships.
 
 **Acceptance criteria.**
 - Account-wide panel populates once the usage API is available; the local-activity panel continues to function independently.
@@ -56,14 +56,14 @@ This backlog enumerates stable VS Code APIs (from `vscode.d.ts`) that could mean
 
 ### 10. Telemetry via env.createTelemetryLogger
 
-> **Status: Deferred — blocked on an InfiniAI telemetry ingestion endpoint and a published retention / PII policy.** The `TelemetrySender` plumbing is one file, but without an HTTPS sink and a documented data-handling policy there is nowhere to send events and no way to make the privacy claims the README would need to make. Revisit once the backend exposes an analytics ingestion endpoint.
+> **Status: Deferred — blocked on a GenStudio telemetry ingestion endpoint and a published retention / PII policy.** The `TelemetrySender` plumbing is one file, but without an HTTPS sink and a documented data-handling policy there is nowhere to send events and no way to make the privacy claims the README would need to make. Revisit once the backend exposes an analytics ingestion endpoint.
 
 **Problem.** No visibility into model-id frequencies, retry rates, or user-facing errors makes regressions hard to spot.
 
 **API.** `env.createTelemetryLogger(sender, options)` — automatically respects `env.isTelemetryEnabled` and the user's global telemetry setting.
 
 **Design.**
-- Implement a `TelemetrySender` that posts to InfiniAI's analytics endpoint (HTTPS only).
+- Implement a `TelemetrySender` that posts to GenStudio's analytics endpoint (HTTPS only).
 - Events: `provider.activate`, `models.fetched` (count), `request.completed` (model id hash, status, ttftMs, totalMs, retries), `error.<category>`.
 - **Never** send: API keys, prompts, completion text, file contents, repo paths.
 - Include extension version, VS Code version, OS/arch (already in UA).
@@ -79,7 +79,7 @@ context.subscriptions.push(telemetry);
 telemetry.logUsage("request.completed", { model: hashModelId(id), retries, totalMs });
 ```
 - Hash model ids if exposing them publicly is sensitive.
-- Add a settings toggle `infiniai.telemetry.enabled` (defaulting to true) but always also gate on `env.isTelemetryEnabled`.
+- Add a settings toggle `genstudio.telemetry.enabled` (defaulting to true) but always also gate on `env.isTelemetryEnabled`.
 
 **Acceptance criteria.**
 - With `telemetry.telemetryLevel: off`, no network calls are made.
@@ -95,14 +95,14 @@ Add and surface in the command palette + tree view actions:
 
 | Command id | Title | Notes |
 |---|---|---|
-| `infiniai.refreshModels` | InfiniAI: Refresh Models | Wired to `withProgress` |
-| `infiniai.showLastRequest` | InfiniAI: Show Last Request | Reveals log channel and scrolls to last entry |
-| `infiniai.clearApiKey` | InfiniAI: Clear API Key | Confirm removal of the single saved key |
-| `infiniai.openDashboard` | InfiniAI: Open Dashboard | `env.openExternal` |
-| `infiniai.showUsage` | InfiniAI: Show Token Usage | Focuses the WebviewView |
-| `infiniai.openWalkthrough` | InfiniAI: Open Walkthrough | Reopens item #21 |
+| `genstudio.refreshModels` | GenStudio: Refresh Models | Wired to `withProgress` |
+| `genstudio.showLastRequest` | GenStudio: Show Last Request | Reveals log channel and scrolls to last entry |
+| `genstudio.clearApiKey` | GenStudio: Clear API Key | Confirm removal of the single saved key |
+| `genstudio.openDashboard` | GenStudio: Open Dashboard | `env.openExternal` |
+| `genstudio.showUsage` | GenStudio: Show Token Usage | Focuses the WebviewView |
+| `genstudio.openWalkthrough` | GenStudio: Open Walkthrough | Reopens item #21 |
 
-Use `category: "InfiniAI"` for all commands and group them in the palette.
+Use `category: "GenStudio"` for all commands and group them in the palette.
 
 ---
 
@@ -110,16 +110,16 @@ Use `category: "InfiniAI"` for all commands and group them in the palette.
 
 ### 18. lm.registerTool — contribute language model tools
 
-> **Status: Split.** Part **18a** (`infiniai_list_models`) ships now against the existing `/v1/models` endpoint. Part **18b** (`infiniai_estimate_cost`, `infiniai_pick_model`) is **deferred — blocked on an InfiniAI pricing API (or a stable published price sheet) and, for the recommender, an optional server-side model-suggestion endpoint**.
+> **Status: Split.** Part **18a** (`genstudio_list_models`) ships now against the existing `/v1/models` endpoint. Part **18b** (`genstudio_estimate_cost`, `genstudio_pick_model`) is **deferred — blocked on a GenStudio pricing API (or a stable published price sheet) and, for the recommender, an optional server-side model-suggestion endpoint**.
 
-**Problem.** The provider is passive; it cannot expose InfiniAI-specific helpers (model discovery, pricing) to *other* models in the same chat.
+**Problem.** The provider is passive; it cannot expose GenStudio-specific helpers (model discovery, pricing) to *other* models in the same chat.
 
 **API.** `vscode.lm.registerTool<T>(name, tool)` + manifest `contributes.languageModelTools`.
 
 **Design.** Candidate tools:
-- **18a** *(ships now)* — `infiniai_list_models` — returns the latest model catalog with capabilities. **Source from `provider.getModelCache(...)`** rather than calling `/v1/models` directly so the tool benefits from the existing TTL cache, in-flight dedupe, and last-good fallback added in PR #5.
-- **18b** *(deferred until a pricing API or published price sheet exists)* — `infiniai_estimate_cost` — input: `{ model, inputTokens, outputTokens }`; output: estimated cost.
-- **18b** *(deferred until a recommender endpoint or curated mapping ships)* — `infiniai_pick_model` — takes a task description, returns a recommended model id.
+- **18a** *(ships now)* — `genstudio_list_models` — returns the latest model catalog with capabilities. **Source from `provider.getModelCache(...)`** rather than calling `/v1/models` directly so the tool benefits from the existing TTL cache, in-flight dedupe, and last-good fallback added in PR #5.
+- **18b** *(deferred until a pricing API or published price sheet exists)* — `genstudio_estimate_cost` — input: `{ model, inputTokens, outputTokens }`; output: estimated cost.
+- **18b** *(deferred until a recommender endpoint or curated mapping ships)* — `genstudio_pick_model` — takes a task description, returns a recommended model id.
 
 **Implementation guidance.** Follow the pattern in <https://github.com/microsoft/vscode-extension-samples/tree/main/lm-tools-sample>. Use small, deterministic outputs to keep prompts cheap.
 
@@ -127,9 +127,9 @@ Use `category: "InfiniAI"` for all commands and group them in the palette.
 
 ### 19. lm.registerMcpServerDefinitionProvider
 
-> **Status: Deferred — blocked on InfiniAI exposing MCP-compatible server endpoints.** The entire feature is gated on backend product work; until those endpoints exist there is nothing for the provider to publish.
+> **Status: Deferred — blocked on GenStudio exposing MCP-compatible server endpoints.** The entire feature is gated on backend product work; until those endpoints exist there is nothing for the provider to publish.
 
-**Problem.** If/when InfiniAI exposes MCP-compatible endpoints, users currently must hand-edit `mcp.json`.
+**Problem.** If/when GenStudio exposes MCP-compatible endpoints, users currently must hand-edit `mcp.json`.
 
 **API.** `vscode.lm.registerMcpServerDefinitionProvider(id, provider)`.
 
@@ -139,13 +139,13 @@ Use `category: "InfiniAI"` for all commands and group them in the palette.
 
 ### 20. workspace.registerTaskProvider — usage report task
 
-> **Status: Deferred — blocked on the same InfiniAI usage / billing query API as #9b.** A CSV that only reports locally-observed activity would mislead customers tracking real spend, so this should not ship until the backing API does.
+> **Status: Deferred — blocked on the same GenStudio usage / billing query API as #9b.** A CSV that only reports locally-observed activity would mislead customers tracking real spend, so this should not ship until the backing API does.
 
 **Problem.** Power users want a one-keystroke "give me a monthly usage CSV".
 
-**API.** `vscode.tasks.registerTaskProvider("infiniai", provider)`.
+**API.** `vscode.tasks.registerTaskProvider("genstudio", provider)`.
 
-**Design.** Contribute `provideTasks` returning a `Task` of kind `"infiniai"`, type `"usage-report"`, with `presentationOptions: { reveal: Always }`. The task spawns no shell; instead it uses a `CustomExecution` to run an in-process function that fetches usage, writes to `globalStorageUri/usage-YYYY-MM.csv`, and opens the file.
+**Design.** Contribute `provideTasks` returning a `Task` of kind `"genstudio"`, type `"usage-report"`, with `presentationOptions: { reveal: Always }`. The task spawns no shell; instead it uses a `CustomExecution` to run an in-process function that fetches usage, writes to `globalStorageUri/usage-YYYY-MM.csv`, and opens the file.
 
 Niche but appreciated by customers tracking spend.
 
@@ -156,7 +156,7 @@ Niche but appreciated by customers tracking spend.
 ### 21. Get-Started Walkthrough
 
 **Problem.** First-run users currently have to read the README to discover the multi-step path: open VS Code Chat →
-model picker → "Manage Models" → "Add Models" → "InfiniAI" → enter API key → select models. Drop-off here is high.
+model picker → "Manage Models" → "Add Models" → "GenStudio" → enter API key → select models. Drop-off here is high.
 
 > Deprioritized: most early adopters arrive via the README. Revisit once telemetry (#10) confirms onboarding drop-off is a real bottleneck.
 
@@ -165,19 +165,19 @@ model picker → "Manage Models" → "Add Models" → "InfiniAI" → enter API k
 **Design.**
 - 3–4 steps, each with a Markdown body, a media asset (PNG/SVG/MP4) and a `command:` link that performs the step.
 - Steps:
-  1. **Add an InfiniAI provider group** — runs `infiniai.openManageModels`.
-  2. **Open VS Code Chat & select InfiniAI** — runs `workbench.action.chat.open`.
-  3. **Pin your favorite models** — runs a new `infiniai.pinModels` quick pick (or links to the model picker).
-- Each step uses `completionEvents` like `onCommand:infiniai.openManageModels` so the checkmark auto-ticks after the user opens the provider-group flow.
+  1. **Add a GenStudio provider group** — runs `genstudio.openManageModels`.
+  2. **Open VS Code Chat & select GenStudio** — runs `workbench.action.chat.open`.
+  3. **Pin your favorite models** — runs a new `genstudio.pinModels` quick pick (or links to the model picker).
+- Each step uses `completionEvents` like `onCommand:genstudio.openManageModels` so the checkmark auto-ticks after the user opens the provider-group flow.
 
 **Implementation guidance.**
 - Add to `package.json`:
   ```jsonc
   "contributes": {
     "walkthroughs": [{
-      "id": "infiniai.gettingStarted",
-      "title": "Get Started with InfiniAI",
-      "description": "Set up the InfiniAI provider for VS Code Chat",
+      "id": "genstudio.gettingStarted",
+      "title": "Get Started with GenStudio",
+      "description": "Set up the GenStudio provider for VS Code Chat",
       "steps": [ /* 4–5 step entries */ ]
     }]
   }
@@ -185,19 +185,19 @@ model picker → "Manage Models" → "Add Models" → "InfiniAI" → enter API k
 - Place media under `assets/walkthrough/` (light/dark variants where useful).
 - Trigger the walkthrough on first activation only:
   ```ts
-  if (!context.globalState.get("infiniai.welcomed")) {
+  if (!context.globalState.get("genstudio.welcomed")) {
     vscode.commands.executeCommand(
       "workbench.action.openWalkthrough",
-      "drewzhao.infiniai-copilot#infiniai.gettingStarted",
+      "drewzhao.infiniai-copilot#genstudio.gettingStarted",
       false
     );
-    context.globalState.update("infiniai.welcomed", true);
+    context.globalState.update("genstudio.welcomed", true);
   }
   ```
 
 **Acceptance criteria.**
 - Fresh install → walkthrough auto-opens once.
-- "InfiniAI: Open Walkthrough" command reopens it.
+- "GenStudio: Open Walkthrough" command reopens it.
 - Each step's checkmark updates without a window reload.
 
 ---
@@ -207,8 +207,8 @@ model picker → "Manage Models" → "Add Models" → "InfiniAI" → enter API k
 | Sprint | Items | Rationale |
 |---|---|---|
 | **S1–S6** ✅ | ~~#2 LogOutputChannel, #3 withProgress, #4 onDidChangeConfiguration, #5 Localization, #8a TreeView, #9a local usage dashboard, #11 error toasts, #12 QuickPick builder, #15 LanguageStatusItem, #16 env.uiKind~~ | Shipped capabilities retained |
-| **Pending** | #17 additional commands, #18a `infiniai_list_models` tool | Not yet implemented; no server-side dependency |
-| **Deferred — server-side dependency** | #8b Usage tree node, #9b account-wide dashboard, #10 telemetry, #18b cost / picker tools, #19 MCP provider, #20 usage-report task | Pulled out of the active roadmap until the matching InfiniAI backend capability ships |
+| **Pending** | #17 additional commands, #18a `genstudio_list_models` tool | Not yet implemented; no server-side dependency |
+| **Deferred — server-side dependency** | #8b Usage tree node, #9b account-wide dashboard, #10 telemetry, #18b cost / picker tools, #19 MCP provider, #20 usage-report task | Pulled out of the active roadmap until the matching GenStudio backend capability ships |
 | **Nice to have** | #21 Walkthrough | Revisit only if onboarding telemetry shows drop-off |
 
 ---
