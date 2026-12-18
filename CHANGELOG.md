@@ -5,43 +5,58 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] - 0.7.0
+## [0.7.0] - 2026-12-18
+
+**InfiniAI Provider for Copilot is now GenStudio Provider for Copilot.**
+Keep your existing provider groups, API keys and keyboard shortcuts. Use
+`@genstudio /doctor` in Chat to check the active configuration.
 
 ### Added
 
-- **GenStudio: Manage Deployments and Accounts** keeps each additional gateway,
-  API key and exact model protocol choice together in VS Code SecretStorage.
-  Each deployment uses its own key for discovery and inference.
-- Native OpenAI Responses support alongside Chat Completions, Anthropic
-  Messages and Vertex GenerateContent. Stateless requests replay matching
-  output items for replies and tool calls, including summaries and encrypted
-  reasoning when provided. Client replay cannot establish how the server uses
-  those fields. No proposed VS Code APIs or environment changes are required.
-- The Models view explains protocol choices, capability sources and token
-  limits. Live protocol declarations can supplement the model catalog.
+- Resume a conversation after restarting VS Code with reasoning from both
+  ordinary replies and tool calls. GenStudio Cloud includes replay settings
+  for `kimi-k3`, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214` over Chat
+  Completions and for `glm-5.3` and `glm-5.4` over Anthropic Messages.
+  Messages preserves the order of thinking blocks and their signatures.
+- Choose **OpenAI Responses** for models that support it. The extension sends
+  stateless requests and replays matching output items from completed responses,
+  including summaries and `encrypted_content` when available.
+- Use **GenStudio: Manage Deployments and Accounts** to connect another
+  gateway or account. Each deployment has its own API key and model protocol
+  choices in VS Code SecretStorage. The **Models** view shows the selected
+  protocol, capability sources and token limits.
+- Use **GenStudio: Manage Thinking Replay Cache** to inspect local reasoning
+  history, clear it for one model or the whole workspace, or switch to
+  memory-only storage. `@genstudio /doctor` reports what the extension
+  restored for the latest request and whether the request succeeded.
+- Review prompt cache reads, writes, read share, coverage and first-token
+  latency by model and protocol in **Usage**.
 
 ### Changed
 
-- InfiniAI Provider for Copilot is now **GenStudio Provider for Copilot**.
-  Existing provider groups, API keys, shortcuts and API endpoints still work.
-  Use `@genstudio /doctor` to check your setup. Use `genstudio.*` for new
-  settings. The extension still reads `infiniai.*` settings and gives explicit
-  GenStudio settings priority at the same scope.
-- For default groups, `genstudio.gatewayUrl` replaces legacy URL overrides
-  while retaining protocol preferences. Gateway and routing overrides in
-  workspace settings are ignored. Review trusted settings before moving them
-  to User Settings.
-- The input and output budgets shown to VS Code now add up to one context
-  window. The output reserve is capped at 25% of that window, 32,768 tokens
-  and the provider's output limit.
-- The default local reasoning cache is encrypted. Previous plaintext caches
-  in the active storage directory are removed on upgrade.
+- **Upgrade note** — The extension encrypts local reasoning history by default.
+  As each workspace opens, it removes the old plaintext cache. Your VS Code
+  chats remain available. If a model requires reasoning from a previous tool
+  call that is no longer available, start a new chat.
+- Use `genstudio.*` for new settings. Existing `infiniai.*` settings still
+  apply unless you explicitly set the corresponding GenStudio value at the
+  same scope. Use `genstudio.gatewayUrl` to set one gateway for default
+  groups. The extension ignores gateway and routing overrides in workspace
+  settings. Move trusted overrides to User Settings.
+- The extension now distinguishes built-in thinking defaults from your own
+  `genstudio.disableThinkingForModels` rules. An explicit rule still disables
+  thinking even if the model has built-in replay support.
 
 ### Fixed
 
-- Resuming a Copilot session now preserves reasoning when VS Code moves an
-  unchanged deferred tool list containing MCP servers past earlier replies,
-  even when Copilot adds its built-in code search help on restart.
+- Anthropic Messages now sends parallel tool results from one turn together
+  in a single user message, matched by call ID. Sequential calls stay separate.
+- Restoring reasoning now handles parallel tool searches and cases where
+  Copilot moves an unchanged MCP tool list or adds code search help on restart.
+  The extension skips ambiguous matches.
+- Input and output budgets now fit within the model’s context window.
+  The output reserve is capped at the smallest of 25% of that window,
+  32,768 tokens and the provider’s output limit.
 
 ## [0.6.14] - 2026-09-22
 

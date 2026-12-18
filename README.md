@@ -1,10 +1,12 @@
 # GenStudio Provider for Copilot
 
-Use GenStudio models in VS Code Chat and run `@genstudio /doctor` to check your setup. The provider uses stable VS Code APIs and works without the standalone `github.copilot-chat` extension or Copilot private APIs. The Marketplace manifest declares no proposed API dependency. Replaying `reasoning_content` works even when the optional `LanguageModelThinkingPart` runtime probe is unavailable.
+[简体中文](README.zh.md) · [What’s new in 0.7.0](CHANGELOG.md) · 2026-12-18
 
-**0.7.0 is unreleased.** These instructions describe the development build. The Marketplace version may have different commands.
+Use your GenStudio API key to chat with a model in VS Code or ask an Agent to work with your project files.
+For [supported models](#thinking-mode), the extension can restore reasoning from replies and tool calls when
+you reopen the same chat after restarting VS Code. No system environment variables are required.
 
-**Upgrading from InfiniAI?** Keep your provider groups and saved API keys, even if a group still shows `InfiniAI`. The extension reads existing `infiniai.*` settings automatically. At the same scope, an explicit `genstudio.*` setting takes precedence. Use `@genstudio` in Chat. Existing keybindings still work. For new shortcuts, use the [GenStudio command IDs](#command-reference).
+**Upgrading from InfiniAI?** Keep your groups, saved API keys and shortcuts. See [what changes on upgrade](#upgrade-from-an-older-version) before resuming an older chat.
 
 ## Documentation
 
@@ -24,15 +26,14 @@ Use GenStudio models in VS Code Chat and run `@genstudio /doctor` to check your 
 
 ## Quick start
 
-1. For 0.7.0, use the development build or install its VSIX with **Extensions: Install from VSIX...**. For a released version, use the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=drewzhao.infiniai-copilot).
+1. Install **GenStudio Provider for Copilot** from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=drewzhao.infiniai-copilot). If you have the VSIX file, run **Extensions: Install from VSIX...** and select it.
 2. Open the Command Palette (`Cmd+Shift+P` on macOS or `Ctrl+Shift+P` on Windows/Linux) and run **GenStudio: Add Provider Group**. Read the Group Name guide, then select **Open Language Models**.
 3. In the Language Models window, select **Add Models**, then **GenStudio**.
 4. Accept the default **Group Name** `GenStudio` when using one API key, or enter a descriptive name such as `Work` or `Personal` when using multiple keys. Then enter your GenStudio API key.
-5. Return to Chat and select a GenStudio model from the model picker.
+5. Return to Chat, select a GenStudio model and send a message. For example, ask it to explain a function in the current file.
 
-For the [models with built-in replay settings](#thinking-mode), keep the defaults. The extension selects the protocol and
-reasoning settings automatically. You can resume a matching conversation after restarting VS Code Stable without
-setting any system environment variables.
+Keep the default protocol and reasoning settings for the [models with built-in replay settings](#thinking-mode).
+If no models appear, run `@genstudio /doctor` in Chat to check the provider group and model list.
 
 For a second gateway, [add a deployment](#add-a-deployment-or-account) so it uses its own key.
 The extension shows cached models while refreshing the list in the background. To retry, run **GenStudio: Refresh Models**.
@@ -109,15 +110,14 @@ select the deployment, then choose **Replace API Key** or **Remove deployment**.
 
 ## Requirements
 
-- VS Code `^1.130.0`
+- VS Code 1.130 or later (1.x)
 - A valid GenStudio API key from [the GenStudio console](https://cloud.infini-ai.com)
-- Node.js and npm for local development
 
 The extension uses VS Code's built-in Chat and language model provider APIs. No standalone Copilot Chat extension is required.
 
 ## Development
 
-This repository uses npm as the only package manager.
+To build the extension from source, use Node.js 24 and npm.
 
 ```bash
 npm ci
@@ -125,6 +125,7 @@ npm run lint
 npx prettier --check .
 npm run compile
 npm test
+npm run test:replay
 npm run catalog:check
 npm run build
 ```
@@ -314,7 +315,10 @@ back in the format the model expects. The following replay settings apply to the
 | `kimi-k3`, `kimi-k3.1-pro`, `deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` for ordinary replies and tool calls |
 | `glm-5.3`, `glm-5.4` | Anthropic Messages | Ordered `thinking` blocks and their signatures, when present, for ordinary replies and tool calls |
 
-With the default GenStudio endpoints, the two GLM models above normally use Anthropic Messages. To change an existing override, use **GenStudio: Switch Model Protocol**.
+For example, when an Agent reads two files in parallel over Messages, the extension returns both results
+in one message. Each result keeps its call ID so the model can tell which file it came from.
+
+To change an existing override, use **GenStudio: Switch Model Protocol**.
 Start a new conversation when changing protocols. An existing Chat Completions history cannot supply the
 signed blocks for Messages.
 
@@ -351,8 +355,8 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
 - MiniMax split profiles use `reasoning_split: true` and replay `assistant.reasoning_details`.
 - Anthropic Messages uses the original thinking blocks and any matching signatures. The extension restores
   ordinary replies on the two GLM models in the table. Other supported Messages profiles use tool call IDs.
-- **Responses** sends the conversation history with `store: false` and no `previous_response_id`. On reviewed
-  routes, the extension saves matching output items from `response.completed` for ordinary replies and tool
+- **Responses** sends the conversation history with `store: false` and no `previous_response_id`. When reasoning replay
+  is enabled, the extension saves matching output items from `response.completed` for ordinary replies and tool
   calls, including parallel calls. It resends the original items with their IDs, summaries and
   `encrypted_content` when present. For unmatched turns, the extension sends only visible messages and tool data.
   Seeing `encrypted_content` in the request confirms client replay. It cannot tell you whether the server used it.
@@ -491,24 +495,19 @@ A guarded runtime detector for `LanguageModelThinkingPart` remains for developme
 
 ### Upgrade From An Older Version
 
-VS Code may leave older extension version folders on disk, but it scans installed extensions by identifier and loads the latest valid version. Old proposed API files or old source files should not affect this release because the VSIX packages only compiled runtime files from `out/`.
+After updating, run **Developer: Reload Window**. The extension now appears as **GenStudio Provider for Copilot**.
+An existing group named `InfiniAI` can keep its name and saved API key. Use `@genstudio` in Chat.
+Existing shortcuts still work. For new shortcuts, use the [GenStudio command IDs](#command-reference).
 
-Persistent VS Code state can still affect upgraded installs:
-
-- VS Code continues to manage keys for the default groups. Use **GenStudio: Manage Deployments and Accounts**
-  for additional profiles.
-- Existing user-level URLs still apply when `genstudio.gatewayUrl` is empty. See [Configuration](#configuration)
-  before migrating a legacy configuration.
-- Already-open windows may keep the old extension host running until reload.
-
-After upgrading, run:
-
-```text
-@genstudio /doctor
-@genstudio /models refresh
-```
-
-If the diagnostics show an unexpected endpoint or route, check both `genstudio.*` and `infiniai.*` in **User Settings** for the default groups. To restore the default, remove the override under both names and reload the window.
+- **Existing chats.** Version 0.7.0 removes the old plaintext reasoning cache when the extension opens each
+  workspace. Your chat history stays in VS Code. If an older chat needs reasoning from a tool call that was
+  only in the old cache, start a new chat. New reasoning is [encrypted locally by default](#manage-local-reasoning-history).
+- **Settings.** Existing `infiniai.*` preferences still apply. At the same scope, an explicit `genstudio.*` value
+  takes priority. Existing URLs in User Settings still work when `genstudio.gatewayUrl` is empty. The extension
+  ignores gateway and routing overrides in workspace settings. Review the [gateway settings](#configuration)
+  before moving trusted values to User Settings.
+- **Connection.** Run `@genstudio /doctor` to check the endpoint and protocol. If a model is missing, run
+  `@genstudio /models refresh`. To reset an override, remove it under both setting names and reload the window.
 
 ### API Key Or Provider Group Needs Attention
 

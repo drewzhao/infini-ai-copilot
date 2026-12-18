@@ -1,6 +1,6 @@
 {
 	"extension.displayName": "GenStudio Provider for Copilot",
-	"extension.description": "面向 VS Code 的 GenStudio 语言模型提供方与诊断参与者",
+	"extension.description": "在 VS Code 的 Chat 和 Agent 中使用 GenStudio 模型。重启后继续对话时，可向支持的模型回传历史推理内容。",
 	"command.refreshModels.title": "刷新模型列表",
 	"command.hideModel.title": "从 GenStudio 提供方列表中排除模型",
 	"command.showModel.title": "在 GenStudio 提供方列表中包含模型",

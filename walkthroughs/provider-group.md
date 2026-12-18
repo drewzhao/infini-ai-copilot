@@ -12,5 +12,8 @@ configuration. It is not sent to GenStudio and does not affect requests or API-k
 After accepting the name, enter the API key on the separate **API Key** prompt. VS Code stores it securely and associates
 it with that group.
 
-Provider groups let multiple GenStudio accounts coexist while keeping their credentials and model settings separate. In
-the Agents window, use only one group when two groups expose the same model ID.
+For a different gateway, run **GenStudio: Manage Deployments and Accounts**. Each deployment uses its own
+API key for model discovery and chat.
+
+In VS Code 1.130, the Agents window identifies models by vendor and model ID. On that version, keep only
+one GenStudio group per model ID to avoid selecting a model from the wrong group.

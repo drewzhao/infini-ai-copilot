@@ -1,10 +1,12 @@
 # GenStudio Provider for Copilot
 
-安装扩展后，您可以在 VS Code Chat 中使用 GenStudio 模型，运行 `@genstudio /doctor` 检查配置。扩展使用稳定的 VS Code API，无需单独安装 `github.copilot-chat` 扩展，也不依赖 Copilot 私有 API。Marketplace 清单未声明 proposed API 依赖。即使运行时未检测到 `LanguageModelThinkingPart`，扩展也能正常回传 `reasoning_content`。
+[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.0 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md) · 2026-12-18
 
-**0.7.0 尚未发布。** 本文介绍开发版的用法，Marketplace 上的版本可能没有下文中的部分命令。
+在 VS Code 中添加 GenStudio API Key 后，您可以在 Chat 中向模型提问，也可以让 Agent 读取和修改项目文件。
 
-**从 InfiniAI 升级**后，原有分组和已保存的 API Key 仍可使用，无需重命名显示为 `InfiniAI` 的分组。扩展会自动读取原有的 `infiniai.*` 设置。同一作用域内新旧设置同时存在时，优先使用您指定的 `genstudio.*` 值。在 Chat 中请使用 `@genstudio`。原有快捷键仍然有效，添加快捷键时请使用 [GenStudio 命令 ID](#命令参考)。
+重启 VS Code 后，您可以打开原来的对话继续工作。使用[支持推理回传的模型](#为思考模型避免-http-400)时，扩展会把与此前回复和工具调用相匹配的推理内容发回模型，无需设置系统环境变量。
+
+**从 InfiniAI 升级**后，原有分组、API Key 和快捷键仍然有效。继续旧对话前，请先查看[升级说明](#从旧版本升级)。
 
 ## 文档导航
 
@@ -23,13 +25,13 @@
 
 ## 快速开始
 
-1. 要使用 0.7.0，请运行开发版，或通过 **Extensions: Install from VSIX...** 安装该版本的 VSIX 文件。已发布的版本可从 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=drewzhao.infiniai-copilot) 安装。
+1. 从 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=drewzhao.infiniai-copilot) 安装 **GenStudio Provider for Copilot**。如果已有 VSIX 文件，请运行 **Extensions: Install from VSIX...**，选择该文件安装。
 2. 打开命令面板，在 macOS 上按 `Cmd+Shift+P`，在 Windows/Linux 上按 `Ctrl+Shift+P`，运行 **GenStudio: 添加提供方分组**。阅读 Group Name 说明后选择 **打开语言模型**。
 3. 在 Language Models 窗口中选择 **Add Models** > **GenStudio**。
-4. 只使用一个 API Key 时保留默认 **Group Name** `GenStudio`；使用多个 Key 时输入 `Work`、`Personal` 等用途名称。随后在单独的提示框中输入 GenStudio API Key。
-5. 返回 Chat，从模型选择器中选择 GenStudio 模型。
+4. 只使用一个 API Key 时，保留默认的 **Group Name** `GenStudio`。使用多个 API Key 时，按用途为分组命名，例如 `Work` 或 `Personal`。在下一个提示框中输入 GenStudio API Key。
+5. 返回 Chat，从模型选择器中选择一个 GenStudio 模型，发送一条消息。例如，请模型解释当前文件中的一个函数。
 
-使用[内置了推理回传设置的模型](#为思考模型避免-http-400)时，保留默认设置即可。扩展会自动选择协议和推理参数。重启 VS Code 稳定版后，您可以继续原来的对话，无需额外设置系统环境变量。
+使用[内置推理回传设置的模型](#为思考模型避免-http-400)时，保留默认的协议和推理设置即可。如果没有看到模型，请在 Chat 中运行 `@genstudio /doctor`，检查分组和模型列表。
 
 如果还要连接另一个网关，请[添加部署](#添加部署或账号)，为它单独设置 API Key。扩展会先显示缓存中的模型，再在后台更新列表。要手动重试，请运行 **GenStudio: 刷新模型列表**。
 
@@ -78,15 +80,14 @@ API 字段，不会发送给 GenStudio，也不会影响请求或 API Key 是否
 
 ## 使用前提
 
-- VS Code `^1.130.0`
+- VS Code 1.130 或更高的 1.x 版本
 - 有效的 GenStudio API Key，可从 [GenStudio 控制台](https://cloud.infini-ai.com) 获取
-- 本地开发需要 Node.js 和 npm
 
 扩展使用 VS Code 内置的 Chat 与语言模型提供方 API。不需要独立安装 Copilot Chat 扩展。
 
 ## 开发
 
-本仓库只使用 npm 作为包管理器。
+如需从源码构建扩展，请使用 Node.js 24 和 npm。
 
 ```bash
 npm ci
@@ -94,6 +95,7 @@ npm run lint
 npx prettier --check .
 npm run compile
 npm test
+npm run test:replay
 npm run catalog:check
 npm run build
 ```
@@ -230,7 +232,9 @@ ID。未知模型保持不可用。
 | `kimi-k3`、`kimi-k3.1-pro`、`deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` 中的推理正文 |
 | `glm-5.3`、`glm-5.4` | Anthropic Messages | 按原顺序排列的 `thinking` 内容块，以及模型返回的签名 |
 
-使用默认 GenStudio 地址时，上表中的两款 GLM 模型通常使用 Anthropic Messages。要更改已有的协议设置，请运行 **GenStudio: 切换模型协议**。切换协议后，请新建会话。原来通过 Chat Completions 保存的推理正文无法用来还原 Messages 所需的签名。
+例如，通过 Messages 使用上表中的 GLM 模型时，Agent 可能同时读取两个文件。扩展会把两份结果放在同一条消息中发回模型，并保留各自的调用 ID，方便模型区分每份内容来自哪个文件。
+
+要更改已有的协议设置，请运行 **GenStudio: 切换模型协议**。切换协议后，请新建会话。原来通过 Chat Completions 保存的推理正文无法用来还原 Messages 所需的签名。
 
 恢复工具调用的推理内容时，扩展会核对调用 ID、工具名称、参数和此前的对话。恢复普通回复的推理内容时，扩展会核对回复文字和此前的对话。无法确认对应关系时，扩展会跳过这条记录。允许缺少历史推理的模型可以继续对话。部分模型要求在提交工具结果时带回此前的推理内容，缺少时可能会报以下错误。
 
@@ -261,7 +265,7 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 - 通过 Chat Completions 接入支持回传的 MiMo、DeepSeek、GLM、Kimi 和 Qwen 模型时，扩展会回传 `assistant.reasoning_content`。部分模型还需要单独设置保留推理历史的参数，例如 GLM 的 `thinking.clear_thinking: false`、Kimi K2.6 的 `thinking.keep: "all"` 和 Qwen 的 `preserve_thinking: true`。使用 `kimi-k3` 和 `kimi-k3.1-pro` 时，扩展会省略 `thinking.keep`。
 - 使用 MiniMax 的分离推理模式时，扩展会发送 `reasoning_split: true`，并回传 `assistant.reasoning_details`。
 - 通过 Anthropic Messages 接入时，扩展会回传原有的推理内容块和对应的签名。上表中的两款 GLM 模型还支持回传普通回复的推理内容。其他支持回传的 Messages 模型按工具调用 ID 恢复推理内容。
-- 通过 Responses 接入时，扩展设置 `store: false`，每次请求都带上会话历史，省略 `previous_response_id`。对于已审核的模型和协议组合，扩展会从 `response.completed` 保存普通回复和工具调用的原始输出项，包括并行工具调用。匹配成功时，扩展会原样发回这些输出项，保留其中的 ID、摘要和 `encrypted_content`。对于没有匹配记录的那一轮，扩展只发送可见的历史消息和工具数据。请求中带有 `encrypted_content` 只能证明扩展已回传该字段，服务端是否用它恢复推理仍需单独确认。
+- 通过 Responses 接入时，扩展设置 `store: false`，每次请求都带上会话历史，省略 `previous_response_id`。启用推理回传后，扩展会从 `response.completed` 保存普通回复和工具调用的原始输出项，包括并行工具调用。匹配成功时，扩展会原样发回这些输出项，保留其中的 ID、摘要和 `encrypted_content`。对于没有匹配记录的那一轮，扩展只发送可见的历史消息和工具数据。请求中带有 `encrypted_content` 只能证明扩展已回传该字段，服务端是否用它恢复推理仍需单独确认。
 
 ## 管理本地推理历史
 
@@ -336,22 +340,11 @@ Marketplace 清单不声明任何 `enabledApiProposals`，也不包含 proposed 
 
 ### 从旧版本升级
 
-VS Code 可能会在磁盘上保留旧扩展版本目录，但它会按扩展标识扫描已安装扩展，并加载最新的有效版本。旧的 proposed API 文件或旧源码文件不会影响此版本，因为 VSIX 只打包 `out/` 中的编译后运行时代码。
+更新后，请运行 **Developer: Reload Window** 重新加载窗口。扩展名称已改为 **GenStudio Provider for Copilot**。原来的 `InfiniAI` 分组无需改名，也无需重新输入 API Key。在 Chat 中请使用 `@genstudio`。原有快捷键仍然有效，添加快捷键时请使用 [GenStudio 命令 ID](#命令参考)。
 
-升级后仍会保留的 VS Code 状态可能影响行为：
-
-- 默认分组的 API Key 仍由 VS Code 管理。要管理单独添加的部署，请运行 **GenStudio: 管理部署和账号**。
-- `genstudio.gatewayUrl` 留空时，原有用户设置中的地址仍然有效。要迁移旧设置，请先查看[配置](#配置)。
-- 已打开窗口可能继续运行旧的扩展主机，直到重新加载窗口。
-
-升级后建议运行：
-
-```text
-@genstudio /doctor
-@genstudio /models refresh
-```
-
-如果诊断结果中的端点或路由与预期不符，请检查默认分组的用户设置中的 `genstudio.*` 和 `infiniai.*`。要恢复默认值，请删除新旧名称下的对应配置并重新加载窗口。
+- **旧对话仍可查看**。首次在工作区中启用 0.7.0 时，扩展会清除该工作区中旧版的明文推理缓存，保留 VS Code 聊天记录。如果继续旧对话时，模型提示缺少此前工具调用的推理内容，请新建对话。新的推理记录默认[在本机加密保存](#管理本地推理历史)。
+- **沿用原有设置**。扩展仍会读取 `infiniai.*` 设置。同一作用域内，您明确指定的 `genstudio.*` 值优先。`genstudio.gatewayUrl` 留空时，用户设置中的旧地址仍然有效。扩展会忽略工作区中的网关地址和路由设置。请先[核对配置](#配置)，再将可信的值移到用户设置中。
+- **检查连接**。在 Chat 中运行 `@genstudio /doctor` 核对地址和协议。如果找不到模型，请运行 `@genstudio /models refresh`。要恢复默认值，请删除新旧名称下的对应设置，再重新加载窗口。
 
 ### 没有模型出现
 
@@ -386,8 +379,8 @@ VS Code 可能会在磁盘上保留旧扩展版本目录，但它会按扩展标
 
 - [GitHub Issues](https://github.com/drewzhao/infini-ai-copilot/issues)
 
-架构与发布约束请见 [CONTRIBUTE.md](CONTRIBUTE.md)。
+架构与发布约束请见 [CONTRIBUTE.md](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CONTRIBUTE.md)。
 
 ## 许可证
 
-[MIT License](LICENSE)
+[MIT License](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/LICENSE)

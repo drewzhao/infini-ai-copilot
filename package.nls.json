@@ -1,6 +1,6 @@
 {
 	"extension.displayName": "GenStudio Provider for Copilot",
-	"extension.description": "GenStudio language model provider and diagnostics participant for VS Code",
+	"extension.description": "Use GenStudio models in VS Code Chat and Agents. Resume conversations with reasoning history on supported models.",
 	"command.refreshModels.title": "Refresh Models",
 	"command.hideModel.title": "Exclude GenStudio Model from Provider List",
 	"command.showModel.title": "Include GenStudio Model in Provider List",

@@ -4,7 +4,7 @@ This extension targets VS Code `^1.130.0` and uses stable VS Code APIs only. Do 
 
 ## Development Setup
 
-Use npm only:
+Use Node.js 24 and npm to build and test the extension.
 
 ```bash
 npm ci
@@ -12,6 +12,7 @@ npm run lint
 npx prettier --check .
 npm run compile
 npm test
+npm run test:replay
 npm run build
 ```
 
@@ -36,17 +37,18 @@ Primary runtime surfaces:
 - `src/agentEligibility.ts`: pure exact-ID Agent eligibility override handling used by the Models view.
 - `src/grayLanguageModelMetadata.ts`: centralized Stable-runtime metadata bridge for picker controls and Agents/BYOK.
 - `src/participant.ts`: stable `@genstudio` diagnostics participant with `/doctor`, `/models`, and `/test`.
-- `src/route.ts`: metadata-driven route resolution for OpenAI, Anthropic, and Vertex transports.
+- `src/route.ts` resolves the protocol and endpoint for each model. `src/providerProfile.ts` derives service URLs and `src/deployments.ts` manages additional accounts and their route preferences.
 - `src/sse.ts`: shared cancellation-aware SSE reader.
-- `src/openai`, `src/anthropic`, `src/vertex`: provider-specific request conversion and stream adaptation.
+- `src/openai`, `src/responses`, `src/anthropic` and `src/vertex` convert messages and process streamed responses.
 
-The extension has five user-facing surfaces:
+The extension provides six ways to work with GenStudio in VS Code.
 
 1. The GenStudio language model provider registered under the existing vendor ID `infiniai` to preserve VS Code provider groups and their stored credentials.
 2. A diagnostic chat participant registered as `@genstudio`.
 3. A GenStudio Models tree for discovery status, provider visibility, Agent eligibility, and route controls.
 4. A local usage dashboard with token-weighted prompt cache metrics, CSV export and confirmed reset.
 5. **GenStudio: Manage Thinking Replay Cache** for storage details, storage mode and scoped cleanup.
+6. **GenStudio: Manage Deployments and Accounts** for adding gateways, replacing keys and removing deployments.
 
 The participant is not a general assistant. Keep it focused on diagnostics, model inventory, and minimal route health checks.
 
@@ -83,19 +85,21 @@ correctness. Run `npm run validate:stable-gray` after any related change.
 
 ## Routing Rules
 
-Model routing precedence is:
+1. Check explicit rules first. Default groups use the first matching `genstudio.modelRoutes` rule in User Settings.
+   Additional deployments use only their own exact model overrides.
+2. Otherwise, try the applicable built-in preference, then model API metadata, then endpoint and model family hints.
+   The fallback is Chat Completions.
+3. For automatic selection, check the candidate against the protocols advertised by the deployment.
+   Prefer a listed protocol with tool support when the candidate is missing. Keep explicit user choices intact.
 
-1. User `genstudio.modelRoutes` pattern match.
-2. Provider-owned route preferences for compatibility-sensitive model families.
-3. Explicit model metadata from GenStudio discovery.
-4. Provider-owned catalog metadata.
-5. Conservative OpenAI-compatible fallback.
+The gateway root supplies these operation paths.
 
-Supported transports:
-
-- `openai`: `/chat/completions`
-- `anthropic`: `/v1/messages`
-- `vertex`: `:streamGenerateContent`
+| Transport | Path |
+| --- | --- |
+| `openai` | `/v1/chat/completions` |
+| `responses` | `/v1/responses` |
+| `anthropic` | `/v1/messages` |
+| `vertex` | `/v1/models/{model}:streamGenerateContent` |
 
 If a model family requires an unimplemented endpoint shape, fail with a clear provider error. Do not silently coerce it into another protocol.
 
@@ -143,7 +147,7 @@ npm test -- --grep "retry|executeWithRetry"
 npm test -- --grep "model discovery|cache|invalidation"
 npm test -- --grep "cancellation|AbortController"
 npm test -- --grep "SSE|tool call|flush"
-npm test -- --grep "routing|OpenAI|Anthropic|Vertex"
+npm test -- --grep "routing|OpenAI|Responses|Anthropic|Vertex"
 npm test -- --grep "chat participant|doctor|models|test"
 ```
 
@@ -170,15 +174,15 @@ These commands use fixtures or print a plan. The cache benchmark compares tool o
 
 Before publishing:
 
-1. Confirm `package.json` and `package-lock.json` versions match the release.
+1. Match the version in `package.json` and `package-lock.json` to the dated `CHANGELOG.md` entry. Review both README files and the localized Marketplace descriptions.
 2. Run the full npm verification sequence.
-3. Run `npm run validate:stable-gray` against the target VS Code Stable installation and source checkout.
+3. Run `npm run validate:stable-gray` against the target VS Code Stable installation and source checkout. Record [replay acceptance](#reasoning-replay-acceptance) separately for each required Stable version.
 4. Build the VSIX with `npm run build`.
-5. Inspect package contents:
+5. Inspect the files in the packaged VSIX and record its checksum. Check that README links resolve on the `infini-ai-copilot` branch before publishing.
 
 ```bash
 release_version=$(node -p 'require("./package.json").version')
-npx @vscode/vsce ls --packagePath "genstudio-copilot-${release_version}.vsix"
+unzip -Z1 "genstudio-copilot-${release_version}.vsix"
 shasum -a 256 "genstudio-copilot-${release_version}.vsix"
 ```
 
