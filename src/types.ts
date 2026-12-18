@@ -105,6 +105,10 @@ export interface HFExtraModelInfo {
  * GenStudio model information (standard OpenAI format)
  */
 export interface GenStudioModelInfo {
+	supportedTransports?: ModelTransport[];
+	protocolCapabilities?: Partial<
+		Record<ModelTransport, { toolCalling?: boolean; imageInput?: boolean; reasoning?: boolean }>
+	>;
 	id: string;
 	object: string;
 	created: number;

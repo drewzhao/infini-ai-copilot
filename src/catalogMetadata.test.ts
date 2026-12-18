@@ -104,15 +104,15 @@ describe("built-in GenStudio catalog metadata", () => {
 
 	it("uses a practical output reserve for VS Code prompt budgets", () => {
 		const cases: Array<[string, number]> = [
-			["glm-5.2", 983616],
-			["glm-5.1", 188416],
-			["glm-5", 188416],
-			["kimi-k2.6", 245760],
-			["deepseek-v4-pro", 1007616],
-			["deepseek-v4-flash", 1007616],
-			["kimi-k2.5", 245760],
-			["mimo-v2-pro", 245760],
-			["mimo-v2.5-pro", 245760],
+			["glm-5.2", 1015808],
+			["glm-5.1", 172032],
+			["glm-5", 172032],
+			["kimi-k2.6", 229376],
+			["deepseek-v4-pro", 991232],
+			["deepseek-v4-flash", 991232],
+			["kimi-k2.5", 229376],
+			["mimo-v2-pro", 258048],
+			["mimo-v2.5-pro", 258048],
 			["qwen3-14b", 122880],
 			["deepseek-v3", 114688],
 		];
@@ -126,12 +126,31 @@ describe("built-in GenStudio catalog metadata", () => {
 		const metadata = getBuiltInGenStudioModelMetadata("glm-5.2");
 
 		assert.equal(metadata?.family, "glm-5");
-		assert.equal(metadata?.maxContextTokens, 1000000);
-		assert.equal(metadata?.maxInputTokens, 983616);
+		assert.equal(metadata?.maxContextTokens, 1048576);
+		assert.equal(metadata?.maxInputTokens, 1015808);
 		assert.equal(metadata?.maxOutputTokens, 131072);
 		assert.equal(metadata?.apiMode, "openai");
 		assert.equal(metadata?.endpointKind, "chat.completions");
-		assert.match(metadata?.tooltip ?? "", /Context: 1,000,000 tokens/);
+		assert.match(metadata?.tooltip ?? "", /Context: 1,048,576 tokens/);
+	});
+
+	it("uses reviewed limits only as fallbacks, never as capability declarations", () => {
+		const kimi = getBuiltInGenStudioModelMetadata("kimi-k3");
+		assert.equal(kimi?.maxContextTokens, 1048576);
+		assert.equal(kimi?.maxOutputTokens, undefined); // context copied into output is ambiguous
+		assert.equal(kimi?.capabilities, undefined);
+		assert.equal(kimi?.apiMode, undefined);
+		const current = enrichModelWithBuiltInMetadata(
+			liveModel("glm-5.4", {
+				context_length: 128000,
+				max_output_length: 20000,
+			})
+		);
+		assert.equal(current.context_length, 128000);
+		assert.equal(current.maxOutputTokens, 20000);
+		assert.equal(current.maxInputTokens, 108000);
+		for (const id of ["__proto__", "constructor", "toString"])
+			assert.equal(getBuiltInGenStudioModelMetadata(id), undefined);
 	});
 
 	it("keeps a useful family for unknown models", () => {

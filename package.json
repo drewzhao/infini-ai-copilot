@@ -688,9 +688,10 @@
 	"l10n": "./l10n",
 	"scripts": {
 		"vscode:prepublish": "npm run compile",
-		"compile": "tsc -p ./",
+		"compile": "node scripts/catalog-sync.mjs --check && tsc -p ./",
 		"lint": "eslint \"src/**/*.ts\"",
-		"catalog:normalize": "node scripts/normalize-genstudio-catalog.mjs",
+		"catalog:sync": "node scripts/catalog-sync.mjs",
+		"catalog:check": "node scripts/catalog-sync.mjs --check",
 		"format": "prettier --write .",
 		"watch": "tsc -watch -p ./",
 		"test": "npm run compile && mocha \"out/**/*.test.js\"",

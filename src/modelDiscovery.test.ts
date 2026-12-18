@@ -1,6 +1,7 @@
 import assert from "assert/strict";
 
 import {
+	chooseSupportedTransport,
 	classifyGenStudioModelType,
 	formatGenStudioModelType,
 	normalizeGenStudioModelsResponse,
@@ -124,6 +125,7 @@ describe("GenStudio model discovery", () => {
 			modelRow("embedding", "向量模型"),
 			modelRow("reranker", "重排序模型"),
 			modelRow("future", "未来模型"),
+			modelRow("decision", "决策模型"),
 		] as unknown as GenStudioModelInfo[];
 
 		const selected = selectGenStudioChatModels(models);
@@ -132,7 +134,7 @@ describe("GenStudio model discovery", () => {
 			selected.models.map((model) => model.id),
 			["llm", "multimodal"]
 		);
-		assert.equal(selected.nonChatModelCount, 4);
+		assert.equal(selected.nonChatModelCount, 5);
 		assert.equal(selected.unknownModelTypeCount, 1);
 		assert.equal(selected.liveOutputLimitCount, 2);
 	});
@@ -144,6 +146,84 @@ describe("GenStudio model discovery", () => {
 		assert.equal(classifyGenStudioModelType(undefined), "unknown");
 		assert.equal(formatGenStudioModelType("多模态模型"), "Multimodal model");
 		assert.equal(formatGenStudioModelType("未来模型"), "未来模型");
+	});
+
+	it("normalizes protocol declarations and refuses destinations or forged evidence", () => {
+		const snapshot = normalizeGenStudioModelsResponse({
+			object: "list",
+			data: [
+				modelRow("m", "大语言模型", {
+					supported_protocols: ["messages", "responses", "messages", "alien", "constructor"],
+					protocol_capabilities: {
+						messages: {
+							tool_calling: false,
+							image_input: true,
+							reasoning: false,
+							baseUrl: "https://untrusted.invalid",
+						},
+						responses: { tool_calling: true, image_input: "true" },
+						"chat-completions": { tool_calling: "false" },
+						"generate-content": { reasoning: true },
+						alien: { tool_calling: true },
+					},
+					baseUrl: "https://untrusted.invalid",
+					headers: { Authorization: "untrusted" },
+					supportedTransports: ["openai"],
+					protocolCapabilities: { responses: { imageInput: true } },
+					toolCallingMetadataSource: "extension",
+				}),
+			],
+		});
+		assert(snapshot.ok);
+		const row = snapshot.value.models[0];
+		assert.deepEqual(row.supportedTransports, ["anthropic", "responses"]);
+		assert.deepEqual(row.protocolCapabilities, {
+			anthropic: { toolCalling: false, imageInput: true, reasoning: false },
+			responses: { toolCalling: true },
+			vertex: { reasoning: true },
+		});
+		assert.equal(chooseSupportedTransport(row, "openai"), "responses");
+		assert.equal(chooseSupportedTransport(row, "responses"), "responses");
+		assert.equal(row.baseUrl, undefined);
+		assert.equal("headers" in row, false);
+		assert.equal(row.toolCallingMetadataSource, undefined);
+	});
+
+	it("selects a deterministic protocol independent of service order, preferring tool evidence", () => {
+		const m: GenStudioModelInfo = { id: "sample", object: "model", owned_by: "", created: 0 };
+		for (const available of [
+			["anthropic", "responses", "openai"],
+			["responses", "openai", "anthropic"],
+		] as const) {
+			const row = { ...m, supportedTransports: [...available] };
+			assert.equal(chooseSupportedTransport(row, "vertex"), "openai");
+			assert.equal(
+				chooseSupportedTransport({ ...row, protocolCapabilities: { openai: { toolCalling: false } } }, "vertex"),
+				"anthropic"
+			);
+			assert.equal(
+				chooseSupportedTransport({ ...row, protocolCapabilities: { responses: { toolCalling: true } } }, "vertex"),
+				"responses"
+			);
+			assert.equal(
+				chooseSupportedTransport({ ...row, protocolCapabilities: { responses: { toolCalling: true } } }, "anthropic"),
+				"anthropic"
+			);
+		}
+	});
+
+	it("does not interpret absent, malformed or unknown declarations as negative capability evidence", () => {
+		for (const value of [undefined, "responses", [], ["future"], true, null]) {
+			const result = normalizeGenStudioModelsResponse({
+				object: "list",
+				data: [modelRow("model", "大语言模型", { supported_protocols: value, protocol_capabilities: value })],
+			});
+			assert(result.ok);
+			const row = result.value.models[0];
+			assert.equal(row.supportedTransports, undefined);
+			assert.equal(row.protocolCapabilities, undefined);
+			assert.equal(chooseSupportedTransport(row, "responses"), "responses");
+		}
 	});
 
 	it("does not expose placeholder creation values as model versions", () => {

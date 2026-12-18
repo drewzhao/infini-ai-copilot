@@ -4,6 +4,7 @@
 src/**
 node_modules/**
 reports/**
+config/**
 BACKLOG.md
 CONTRIBUTE.md
 .gitignore
