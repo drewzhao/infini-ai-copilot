@@ -37,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The default local reasoning cache is encrypted. Previous plaintext caches
   in the active storage directory are removed on upgrade.
 
+### Fixed
+
+- Resuming a Copilot session now preserves reasoning when VS Code moves an
+  unchanged deferred tool list containing MCP servers past earlier replies,
+  even when Copilot adds its built-in code search help on restart.
+
 ## [0.6.14] - 2026-09-22
 
 ### Changed

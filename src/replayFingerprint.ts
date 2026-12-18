@@ -116,12 +116,35 @@ function toolInventoryKind(text: string | undefined): "plain" | "mcp" | undefine
 	return kind;
 }
 
+// Copilot can register search after the first request. Normalize only the
+// known help block in its tools section, never an arbitrary system directive.
+const searchHelp = [
+	"</view>",
+	"<search_code_subagent>",
+	'Use this tool to find relevant code across the workspace via a search subagent. Provide a natural language query describing what you\'re looking for. Set thoroughness to "deep" for broader, more exhaustive searches.',
+	"</search_code_subagent>",
+	"<skill>",
+].join("\n");
+
+function withoutSearchHelp(text: string): string {
+	const block = "\n" + searchHelp + "\n";
+	const start = text.indexOf(block);
+	if (start < 0 || text.lastIndexOf(block) !== start) return text;
+	// Some hosts leave <tools> open. Require the preceding view section
+	// inside that group and the immediately following skill section.
+	const tools = text.lastIndexOf("\n<tools>\n", start);
+	if (tools < 0 || text.lastIndexOf("\n</tools>", start) > tools || text.lastIndexOf("\n<view>\n", start) < tools) {
+		return text;
+	}
+	return text.replace(block, "\n</view>\n<skill>\n");
+}
+
 /**
  * Hash each prefix once. Copilot can move a standalone inventory past
  * previous replies. The secondary key binds the inventory to the ordered
  * history. Never rewrite the outgoing messages or the exact lookup key.
  */
-export function replayPrefixes<T extends { role: string }>(
+export function replayPrefixes<T extends { role: string; content?: unknown }>(
 	messages: readonly T[],
 	project: (message: T) => unknown,
 	inventoryText: (message: T) => string | undefined,
@@ -157,7 +180,13 @@ export function replayPrefixes<T extends { role: string }>(
 		// Chat Completions and Messages use a separate, single-key tool
 		// index. Preserve its existing prefix even if later lists change.
 		if (inventories.get(message) !== "plain") tools.update(value);
-		if (!inventories.has(message)) moved?.update(value);
+		if (!moved || inventories.has(message)) continue;
+		if (hasMcp && index === 0 && message.role === "system" && typeof message.content === "string") {
+			const content = withoutSearchHelp(normalizeFingerprintText(message.content));
+			moved.update(JSON.stringify(project({ ...message, content })));
+		} else {
+			moved.update(value);
+		}
 	}
 	return prefix();
 }

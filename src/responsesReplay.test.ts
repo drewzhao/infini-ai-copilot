@@ -142,6 +142,35 @@ describe("Responses replay", () => {
 		}
 	});
 
+	it("tolerates only the built-in search help changing alongside the MCP reminder", async () => {
+		const store = new ThinkingReplayStore();
+		const system = {
+			role: "system" as const,
+			content: "Rules\n<tools>\n<view>\nRead files\n</view>\n<skill>\nSkills\n</skill>",
+		};
+		const help = [
+			"<search_code_subagent>",
+			'Use this tool to find relevant code across the workspace via a search subagent. Provide a natural language query describing what you\'re looking for. Set thoroughness to "deep" for broader, more exhaustive searches.',
+			"</search_code_subagent>",
+		].join("\n");
+		const expanded = system.content.replace("<skill>", help + "\n<skill>");
+		await begin(store, [system, user, inventory]).commit(answer);
+		const moved = [user, responsesAssistant(answer), user, inventory];
+		const messages = [{ ...system, content: expanded }, ...moved];
+		assert.deepEqual(inspect(messages, begin(store, messages)).input, [messages[0], user, ...answer, user, inventory]);
+		for (const edited of [
+			expanded.replace("Rules", "Other"),
+			expanded.replace("deep", "custom"),
+			expanded.replace("<skill>", "extra\n<skill>"),
+			expanded.replace(help, help + "\n" + help),
+		]) {
+			const history = [{ ...system, content: edited }, ...moved];
+			assert.deepEqual(inspect(history, begin(store, history)).input, responsesInput(history));
+		}
+		const changedUser = [{ ...system, content: expanded }, { ...user, content: expanded }, ...moved.slice(1)];
+		assert.equal(inspect(changedUser, begin(store, changedUser)).snapshot.coverage, "missing");
+	});
+
 	it("replays a parallel turn once, preserving original arguments and both result IDs", async () => {
 		const store = new ThinkingReplayStore();
 		await begin(store, [user]).commit(action);
