@@ -8,3 +8,7 @@ dist/**
 **/*.mjs
 **/*vscode.d.ts
 .build/**
+
+# npm run catalog:check verifies the exact output of scripts/catalog-sync.mjs.
+src/generated/catalogPolicy.generated.ts
+src/generated/genstudioCatalogMetadata.generated.ts

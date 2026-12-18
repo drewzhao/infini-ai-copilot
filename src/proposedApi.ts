@@ -29,7 +29,8 @@ function lookup(): ThinkingPartCtor | undefined {
 	} catch {
 		mod = vscode as unknown as Record<string, unknown>;
 	}
-	const ctor = mod.LanguageModelThinkingPart ?? (vscode as unknown as Record<string, unknown>).LanguageModelThinkingPart;
+	const ctor =
+		mod.LanguageModelThinkingPart ?? (vscode as unknown as Record<string, unknown>).LanguageModelThinkingPart;
 	return typeof ctor === "function" ? (ctor as ThinkingPartCtor) : undefined;
 }
 

@@ -93,7 +93,11 @@ async function openProvider({ baseUrl, workspace, key, apiKey = "local-replay-on
 		}
 	);
 	await thinkingReplayStore.initialize(storage);
-	const provider = new GenStudioChatModelProvider("genstudio-replay-test", { show() {}, hide() {} }, { appendLine() {} });
+	const provider = new GenStudioChatModelProvider(
+		"genstudio-replay-test",
+		{ show() {}, hide() {} },
+		{ appendLine() {} }
+	);
 	const dispose = () => {
 		provider.dispose();
 		hook.deregister();

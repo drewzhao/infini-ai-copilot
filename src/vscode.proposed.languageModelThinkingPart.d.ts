@@ -12,7 +12,6 @@
 // store, not by this proposed API type shim.
 
 declare module "vscode" {
-
 	export class LanguageModelThinkingPart {
 		value: string | string[];
 		id?: string;

@@ -29,7 +29,7 @@ function matchesPattern(modelId: string, pattern: string): boolean {
 }
 
 function matchesAnyPattern(modelId: string, patterns: readonly string[]): boolean {
-	return patterns.some(pattern => matchesPattern(modelId, pattern));
+	return patterns.some((pattern) => matchesPattern(modelId, pattern));
 }
 
 export function isModelHiddenByVisibilityConfig(
