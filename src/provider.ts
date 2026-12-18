@@ -1332,7 +1332,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 						transport: reasoningProfile.transport,
 						carrier: replayCarrier,
 						replayScopeKey,
-						...openAIReplayPrefix(openaiMessages),
+						...(replayPreflight.capturePrefix ?? openAIReplayPrefix(openaiMessages)),
 						captureAssistantMessages,
 						allowsMissingReplayPayload:
 							reasoningProfile.allowsMissingReplayPayload || captureDisabledThinkingObservation,
@@ -1548,7 +1548,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					profileId: reasoningProfile.id,
 					transport: reasoningProfile.transport,
 					replayScopeKey,
-					...anthropicReplayPrefix(anthropicMessages),
+					...(replayPreflight.capturePrefix ?? anthropicReplayPrefix(anthropicMessages)),
 					captureAssistantMessages,
 					carrier: replayCarrier,
 				})

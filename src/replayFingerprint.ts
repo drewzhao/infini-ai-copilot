@@ -78,7 +78,7 @@ export interface ReplayPrefix {
 
 // Copilot can move this stand-alone tool inventory across assistant turns on
 // session restore. Its contents (including tool names) must still match.
-function toolInventoryKind(text: string | undefined): "plain" | "mcp" | undefined {
+export function toolInventoryKind(text: string | undefined): "plain" | "mcp" | undefined {
 	if (!text) return;
 	const lines = normalizeFingerprintText(text).split("\n");
 	if (

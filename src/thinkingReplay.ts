@@ -1,3 +1,4 @@
+import { restoreSearchPrefixes } from "./toolSearchReplay";
 import {
 	needsToolHistory,
 	normalizeToolArguments,
@@ -17,6 +18,7 @@ import { buildOpenAIAssistantReplayKey, isStoredReplayCarrier } from "./thinking
 
 export interface ThinkingReplayPreflight<TMessage = OpenAIChatMessage> {
 	readonly messages: TMessage[];
+	readonly capturePrefix?: ReplayPrefix;
 	readonly allRequiredReasoningReplayed: boolean;
 	readonly hasAssistantToolCalls: boolean;
 	readonly hasAssistantMessagesRequiringReplay: boolean;
@@ -141,6 +143,19 @@ function lookupToolGroup(
 	return keys.map(() => entry);
 }
 
+function verifySearch(input: Parameters<typeof lookupToolGroup>[0], carrier: StoredReplayCarrier) {
+	return (prefix: ReplayPrefix, search: { id: string; args: unknown; textKey: string }) => {
+		const key = toolReplayKeys(input.replayScopeKey, prefix, search.id, "tool_search_tool", search.args);
+		if (!key.relocated) return false;
+		const [entry] = lookupToolGroup(input, carrier, [key], search.textKey);
+		return (
+			!!entry &&
+			!entry.conflictingReplayPayload &&
+			entry.relocatedToolGroupKey === relocatedToolGroupKey([key.relocated], search.textKey)
+		);
+	};
+}
+
 function replayPayloadKey(entry: ThinkingReplayEntry, carrier: StoredReplayCarrier): string | undefined {
 	if (carrier === "reasoning_details") {
 		return entry.reasoningDetails ? JSON.stringify(entry.reasoningDetails) : undefined;
@@ -194,6 +209,12 @@ export function applyThinkingReplay(input: {
 	const prefixes = new Map<number, ReplayPrefix>();
 	if (replayAllAssistantMessages || needsToolHistory(input.replayScopeKey))
 		openAIReplayPrefix(input.messages, prefixes);
+	const capturePrefix = restoreSearchPrefixes(
+		input.messages,
+		prefixes,
+		openAIReplayPrefix,
+		verifySearch(input, carrier)
+	);
 
 	const messages = input.messages.map((message, messageIndex) => {
 		if (message.role !== "assistant") {
@@ -327,6 +348,7 @@ export function applyThinkingReplay(input: {
 	});
 
 	return {
+		...(capturePrefix ? { capturePrefix } : {}),
 		messages,
 		allRequiredReasoningReplayed:
 			missingCallIds.length === 0 &&
@@ -403,6 +425,12 @@ export function applyAnthropicThinkingReplay(input: {
 	if (replayOrdinary || needsToolHistory(input.replayScopeKey)) {
 		anthropicReplayPrefix(input.messages, prefixes);
 	}
+	const capturePrefix = restoreSearchPrefixes(
+		input.messages,
+		prefixes,
+		anthropicReplayPrefix,
+		verifySearch(input, "anthropic_thinking_block")
+	);
 	const lookupScope = {
 		modelId: input.modelId,
 		replayScopeKey: input.replayScopeKey,
@@ -500,6 +528,7 @@ export function applyAnthropicThinkingReplay(input: {
 	});
 
 	return {
+		...(capturePrefix ? { capturePrefix } : {}),
 		messages,
 		// Only tool calls require replay. Missing optional ordinary records must not block older conversations.
 		allRequiredReasoningReplayed: missingCallIds.length === 0 && conflictingCallIds.length === 0,
