@@ -7,27 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-19
+
+**Upgrading from 0.7.0?** Reload each open VS Code window. Your provider groups, API keys and chats
+stay in place. New Copilot reasoning records can follow a conversation across windows. Existing
+encrypted records stay in their original workspace. If a model requires unavailable reasoning
+from an earlier tool call, start a new chat.
+
+### Added
+
+- Use native Gemini streaming on GenStudio Cloud. The extension applies model-specific thinking
+  levels and output limits, pairs parallel tool results with their calls and restores
+  `thoughtSignature` on the original parts. Tools can return PNG, JPEG and WebP images to models
+  that accept image input.
+- Request longer Gemini 4 replies with `genstudio.gemini.longDecodeMaxTokens` on endpoints that
+  support continuation. This option is off by default and can generate multiple billable requests.
+- Run **GenStudio: Show Diagnostics** to check model discovery and reasoning replay locally.
+  Run **GenStudio: Test Model Connection** to send a short, potentially billable request after
+  confirmation. Open either command from the Command Palette or the **Models** view.
+
 ### Changed
 
-- Apply model-specific Gemini thinking defaults and output limits. Gemini 4 supports opt-in long replies
-  on endpoints with continuation support. Check Gemini messages and tool declarations before sending.
-- Forward PNG, JPEG and WebP tool results to native Gemini models with image input.
+- Supported GPT models on GenStudio Cloud now default to Responses with Agent tools and encrypted
+  reasoning replay. Switching protocols updates tool availability in the picker and **Models** view.
+  Your explicit protocol and tool settings still take priority.
+- Requests for the same conversation keep an opaque `session-id` across restarts. Supported GPT
+  models on GenStudio Cloud also send a separate `prompt_cache_key` over Responses.
+- **GenStudio: Manage Thinking Replay Cache** lets you choose between Copilot sessions across the
+  current VS Code profile and records in the current workspace before clearing history.
 
-- Use native Gemini streaming on GenStudio Cloud. Match parallel tool results by call ID and restore
-  `thoughtSignature` on the original parts after restart. Check that a connection test returns a complete reply.
-- Show model-specific Gemini thinking levels, image support and reported cache reads. Diagnostics show when
-  the service rejected optional empty text signatures. Tool signatures are preserved.
-- Keep an opaque session identifier across restarts for Chat Completions, Messages, Responses and Gemini.
-  Supported GPT models on GenStudio Cloud also use a separate per-conversation Responses prompt cache key.
-- Default supported GPT models on GenStudio Cloud to Responses with Agent tools and encrypted reasoning replay.
-  Confirm before switching them to Chat Completions. Existing protocol and tool overrides still apply.
-- Select the default protocol and Agent tools together on GenStudio Cloud. The model picker,
-  Models view and outgoing requests now reflect tool availability after a protocol change.
-- Use **GenStudio: Show Diagnostics** to inspect model discovery and reasoning replay offline.
-  Open **GenStudio: Test Model Connection** to check a model after confirming the request.
-  Both commands are available in the Command Palette and the GenStudio Models view.
-- Removed the deprecated chat participant. Use the Models view to inspect and refresh
-  the model list. Existing provider groups, API keys and model routes continue to work.
+### Fixed
+
+- Restored matching reasoning when another VS Code window handles a request in the same identified
+  Copilot conversation. This works with local encrypted storage across Chat Completions, Anthropic
+  Messages, Responses and Gemini.
+- Messages diagnostics now exclude replies that originally had no reasoning even after parallel
+  tool results are grouped into a single message.
+
+### Removed
+
+- Removed the deprecated Chat Participant. Use **Models** to inspect and refresh the model list
+  and the new commands above to troubleshoot a connection.
 
 ## [0.7.0] - 2026-12-18
 

@@ -1,12 +1,12 @@
 # GenStudio Provider for Copilot
 
-[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.0 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md) · 2026-12-18
+[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.1 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md) · 2026-12-19
 
 在 VS Code 中添加 GenStudio API Key 后，您可以在 Chat 中向模型提问，也可以让 Agent 读取和修改项目文件。
 
 重启 VS Code 后，您可以打开原来的对话继续工作。使用[支持推理回传的模型](#为思考模型避免-http-400)时，扩展会把与此前回复和工具调用相匹配的推理内容发回模型，无需设置系统环境变量。
 
-**从 InfiniAI 升级**后，原有分组、API Key 和快捷键仍然有效。继续旧对话前，请先查看[升级说明](#从旧版本升级)。
+**升级到 0.7.1** 后，原有分组和 API Key 仍然有效。有关继续旧对话和使用新命令的说明，请参见[从旧版本升级](#从旧版本升级)。
 
 ## 文档导航
 
@@ -363,11 +363,12 @@ Marketplace 清单不声明任何 `enabledApiProposals`，也不包含 proposed 
 
 ### 从旧版本升级
 
-更新后，请运行 **Developer: Reload Window** 重新加载窗口。扩展名称已改为 **GenStudio Provider for Copilot**。原来的 `InfiniAI` 分组无需改名，也无需重新输入 API Key。请在命令面板中查看诊断信息或测试模型连接。原有快捷键仍然有效，添加快捷键时请使用 [GenStudio 命令 ID](#命令参考)。
+更新后，请在每个已打开的 VS Code 窗口中运行 **Developer: Reload Window**。原有对话、分组和 API Key 都会保留。原来的 `InfiniAI` 分组无需改名。
 
-- **旧对话仍可查看**。首次在工作区中启用 0.7.0 时，扩展会清除该工作区中旧版的明文推理缓存，保留 VS Code 聊天记录。如果继续旧对话时，模型提示缺少此前工具调用的推理内容，请新建对话。新的推理记录默认[在本机加密保存](#管理本地推理历史)。
-- **沿用原有设置**。扩展仍会读取 `infiniai.*` 设置。同一作用域内，您明确指定的 `genstudio.*` 值优先。`genstudio.gatewayUrl` 留空时，用户设置中的旧地址仍然有效。扩展会忽略工作区中的网关地址和路由设置。请先[核对配置](#配置)，再将可信的值移到用户设置中。
-- **检查连接**。在**模型**视图中核对协议，再[测试模型连接](#检查配置和测试模型连接)。要恢复默认值，请删除新旧名称下的对应设置，再重新加载窗口。
+- **继续旧对话**。保留默认的[本机加密保存](#管理本地推理历史)设置后，即使 VS Code 改由同一配置文件下的另一个窗口处理请求，扩展也能为可识别的 Copilot 会话找回升级后保存的推理记录。0.7.0 保存的加密记录仍留在原工作区，不会自动迁入新缓存。如果模型提示缺少此前工具调用的推理内容，请新建对话。
+- **检查连接**。0.7.1 已移除聊天参与者（Chat Participant）。请在命令面板中运行 **GenStudio: 查看诊断信息** 或 **GenStudio: 测试模型连接**。您也可以在**模型**视图中[刷新模型列表并测试连接](#检查配置和测试模型连接)。
+- **从 0.7.0 之前的版本升级**。打开工作区时，扩展会清除该工作区中旧版的明文推理缓存。原有快捷键仍然有效，添加快捷键时请使用 [GenStudio 命令 ID](#命令参考)。
+- **沿用原有设置**。扩展仍会读取 `infiniai.*` 设置。同一作用域内，您明确指定的 `genstudio.*` 值优先。`genstudio.gatewayUrl` 留空时，用户设置中的旧地址仍然有效。扩展会忽略工作区中的网关地址和路由设置。请先[核对配置](#配置)，再将可信的值移到用户设置中。要恢复默认值，请删除新旧名称下的对应设置，再重新加载窗口。
 
 ### 没有模型出现
 

@@ -1,12 +1,12 @@
 # GenStudio Provider for Copilot
 
-[简体中文](README.zh.md) · [What’s new in 0.7.0](CHANGELOG.md) · 2026-12-18
+[简体中文](README.zh.md) · [What’s new in 0.7.1](CHANGELOG.md) · 2026-12-19
 
 Use your GenStudio API key to chat with a model in VS Code or ask an Agent to work with your project files.
 For [supported models](#thinking-mode), the extension can restore reasoning from replies and tool calls when
 you reopen the same chat after restarting VS Code. No system environment variables are required.
 
-**Upgrading from InfiniAI?** Keep your groups, saved API keys and shortcuts. See [what changes on upgrade](#upgrade-from-an-older-version) before resuming an older chat.
+**Upgrading to 0.7.1?** Keep your provider groups and saved API keys. See [what changes for existing chats and commands](#upgrade-from-an-older-version).
 
 ## Documentation
 
@@ -525,18 +525,23 @@ A guarded runtime detector for `LanguageModelThinkingPart` remains for developme
 
 ### Upgrade From An Older Version
 
-After updating, run **Developer: Reload Window**. The extension now appears as **GenStudio Provider for Copilot**.
-An existing group named `InfiniAI` can keep its name and saved API key. Use the [Command Palette](#command-reference) for diagnostics and connection tests.
-Existing shortcuts still work. For new shortcuts, use the [GenStudio command IDs](#command-reference).
+Run **Developer: Reload Window** in each open VS Code window after updating. Your existing chats, provider
+groups and saved API keys stay in place. A group named `InfiniAI` can keep its name.
 
-- **Existing chats.** Version 0.7.0 removes the old plaintext reasoning cache when the extension opens each
-  workspace. Your chat history stays in VS Code. If an older chat needs reasoning from a tool call that was
-  only in the old cache, start a new chat. New reasoning is [encrypted locally by default](#manage-local-reasoning-history).
+- **Continuing a chat.** With [local encrypted storage](#manage-local-reasoning-history), new reasoning
+  records for identified Copilot sessions are available across windows in the same VS Code profile.
+  Version 0.7.1 leaves the encrypted records from 0.7.0 in their original workspace. It does not copy
+  them into the new cache. If a model requires missing reasoning from an earlier tool call, start a new chat.
+- **Checking a connection.** The Chat Participant was removed in 0.7.1. Use **GenStudio: Show Diagnostics**
+  or **GenStudio: Test Model Connection** in the Command Palette. You can also
+  [refresh the model list and test a connection](#refresh-model-discovery-and-test-connectivity) in **Models**.
+- **Upgrading from a version before 0.7.0.** The extension removes the old plaintext reasoning cache
+  when you open each workspace. Existing keyboard shortcuts still work. For new shortcuts, use the
+  [GenStudio command IDs](#command-reference).
 - **Settings.** Existing `infiniai.*` preferences still apply. At the same scope, an explicit `genstudio.*` value
   takes priority. Existing URLs in User Settings still work when `genstudio.gatewayUrl` is empty. The extension
   ignores gateway and routing overrides in workspace settings. Review the [gateway settings](#configuration)
   before moving trusted values to User Settings.
-- **Connection.** [Check the setup and test a connection](#refresh-model-discovery-and-test-connectivity).
   To reset an override, remove it under both setting names and reload the window.
 
 ### API Key Or Provider Group Needs Attention

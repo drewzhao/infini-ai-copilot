@@ -102,7 +102,9 @@ The gateway root supplies these operation paths.
 | `openai` | `/v1/chat/completions` |
 | `responses` | `/v1/responses` |
 | `anthropic` | `/v1/messages` |
-| `vertex` | `/v1/models/{model}:streamGenerateContent` |
+| `vertex` | `/v1beta/models/{model}:streamGenerateContent?alt=sse` on GenStudio Cloud |
+
+Private Gemini deployments use the configured API base followed by `/models/{model}:streamGenerateContent?alt=sse`.
 
 If a model family requires an unimplemented endpoint shape, fail with a clear provider error. Do not silently coerce it into another protocol.
 
