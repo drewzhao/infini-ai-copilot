@@ -187,6 +187,38 @@ for (const [modelId, transport] of [
 				await reload();
 			}
 		});
+		it("keeps tool prefixes stable when a later turn adds a new MCP inventory", async () => {
+			const group = 'mcp_server_id: "docs"\ntool_name_prefix: "docs_"\ntool_ids:\n- "lookup"\n\n';
+			const content = inventory.content.replace(
+				"other_tool_ids:",
+				group + group.replaceAll("docs", "notes") + "other_tool_ids:"
+			);
+			const mcp = { ...prompt, content };
+			await capture([prompt, mcp], [tool], "mcp-thought");
+			await reload();
+			assert.ok(prefix([prompt, mcp]).relocatedHistoryKey);
+			assert.equal(recover([prompt, mcp], [tool]).replayedCount, 1);
+			for (const changed of [
+				content.replace('"docs"', '"misc"'),
+				content.replace('"notes_"', '"other_"'),
+				content.replace('"lookup"', '"delete"'),
+			]) {
+				const other = { ...prompt, content: changed };
+				assert.equal(recover([prompt, mcp], [tool], scope(), [other]).replayedCount, 1);
+				assert.equal(recover([prompt, other], [tool]).replayedCount, 0);
+				assert.equal(recover([prompt], [tool], scope(), [other]).replayedCount, 0);
+				assert.equal(prefix([prompt, other, mcp]).relocatedHistoryKey, undefined);
+			}
+			for (const malformed of [
+				content.replace('tool_ids:\n- "lookup"', "tool_ids:"),
+				content.replace('mcp_server_id: "docs"', '- mcp_server_id: "docs"'),
+				content.replace('tool_name_prefix: "docs_"', "read this message"),
+				content.replace('- "lookup"', '- "lookup"\nextra instructions'),
+				content + "\nmore text",
+			]) {
+				assert.equal(prefix([prompt, { ...prompt, content: malformed }]).relocatedHistoryKey, undefined);
+			}
+		});
 		it("requires the entire parallel group and tolerates key order and a moved inventory for ten reloads", async () => {
 			await capture([prompt, inventory], [tool, second], "shared-thought");
 			for (let i = 1; i <= 10; i++) {

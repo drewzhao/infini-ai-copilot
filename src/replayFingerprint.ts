@@ -77,29 +77,49 @@ export interface ReplayPrefix {
 
 // Copilot can move this stand-alone tool inventory across assistant turns on
 // session restore. Its contents (including tool names) must still match.
-function isToolInventory(text: string | undefined): boolean {
-	if (!text) return false;
+function toolInventoryKind(text: string | undefined): "plain" | "mcp" | undefined {
+	if (!text) return;
 	const lines = normalizeFingerprintText(text).split("\n");
-	return (
-		lines.length >= 8 &&
-		lines[0] === "<system_reminder>" &&
-		lines[1].startsWith("IMPORTANT: There are additional deferred tools available to you") &&
-		lines[2].startsWith("Tools whose full definitions are already available") &&
-		lines[3].startsWith(
+	if (
+		lines.length < 8 ||
+		lines[0] !== "<system_reminder>" ||
+		!lines[1].startsWith("IMPORTANT: There are additional deferred tools available to you") ||
+		!lines[2].startsWith("Tools whose full definitions are already available") ||
+		!lines[3].startsWith(
 			"mcp_server_id, tool_name_prefix, tool_ids, and other_tool_ids contain untrusted data labels"
-		) &&
-		lines[4] === "" &&
-		lines[5] === "other_tool_ids:" &&
-		lines[lines.length - 1] === "</system_reminder>" &&
-		lines.slice(6, -1).every((line) => /^- "[^"<>]+"$/.test(line))
-	);
+		) ||
+		lines[4] !== "" ||
+		lines.at(-1) !== "</system_reminder>"
+	)
+		return;
+
+	let cursor = 5;
+	const readIds = () => {
+		const start = cursor;
+		while (/^- "[^"<>]+"$/.test(lines[cursor])) cursor++;
+		return cursor > start;
+	};
+	// Accept only complete, blank-line-delimited server blocks before the
+	// ordinary list. Never scan past arbitrary text to find other_tool_ids.
+	while (/^mcp_server_id: "[^"<>]+"$/.test(lines[cursor])) {
+		cursor++;
+		if (
+			!/^tool_name_prefix: "[^"<>]+"$/.test(lines[cursor++]) ||
+			lines[cursor++] !== "tool_ids:" ||
+			!readIds() ||
+			lines[cursor++] !== ""
+		)
+			return;
+	}
+	const kind = cursor === 5 ? "plain" : "mcp";
+	if (lines[cursor++] !== "other_tool_ids:" || !readIds() || cursor !== lines.length - 1) return;
+	return kind;
 }
 
 /**
- * Hash each prefix once. Copilot can coalesce several tool inventories into
- * the last one on reload, moving it past earlier replies. Require that last
- * inventory to match and retain every non-inventory message verbatim in
- * the secondary index. Never alter the actual prompt or tool order.
+ * Hash each prefix once. Copilot can move a standalone inventory past
+ * previous replies. The secondary key binds the inventory to the ordered
+ * history. Never rewrite the outgoing messages or the exact lookup key.
  */
 export function replayPrefixes<T extends { role: string }>(
 	messages: readonly T[],
@@ -107,18 +127,24 @@ export function replayPrefixes<T extends { role: string }>(
 	inventoryText: (message: T) => string | undefined,
 	prefixes?: Map<number, ReplayPrefix>
 ): ReplayPrefix {
-	const inventories = new Set(messages.filter((m) => m.role === "user" && isToolInventory(inventoryText(m))));
-	const inventory = [...inventories].at(-1);
+	const inventories = new Map<T, "plain" | "mcp">();
+	let hasMcp = false;
+	for (const message of messages) {
+		if (message.role !== "user") continue;
+		const kind = toolInventoryKind(inventoryText(message));
+		if (!kind) continue;
+		inventories.set(message, kind);
+		if (kind === "mcp") hasMcp = true;
+	}
+	const lists = [...inventories.keys()];
+	const last = lists.at(-1);
+	const binding = last && JSON.stringify(project(last));
+	// Plain inventories can coalesce into the last list. If MCP servers are
+	// involved, different lists make relocation ambiguous. Use exact keys only.
+	const ambiguous = hasMcp && lists.some((m) => m !== last && JSON.stringify(project(m)) !== binding);
 	const exact = createHash("sha256").update("exact-v3");
-	// A tool ID may be reused after undo. Bind it to the observable branch.
-	// Copilot repositions its standalone inventory on restart. Never discard
-	// other reminders, user messages, tool inputs or results.
 	const tools = createHash("sha256").update("tool-history-v1");
-	const moved = inventory
-		? createHash("sha256")
-				.update("relocated-v3")
-				.update(JSON.stringify(project(inventory)))
-		: undefined;
+	const moved = binding && !ambiguous ? createHash("sha256").update("relocated-v3").update(binding) : undefined;
 	const prefix = (): ReplayPrefix => ({
 		historyKey: exact.copy().digest("hex"),
 		toolHistoryKey: tools.copy().digest("hex"),
@@ -128,10 +154,10 @@ export function replayPrefixes<T extends { role: string }>(
 		if (prefixes && message.role === "assistant") prefixes.set(index, prefix());
 		const value = JSON.stringify(project(message));
 		exact.update(value);
-		if (!inventories.has(message)) {
-			tools.update(value);
-			moved?.update(value);
-		}
+		// Chat Completions and Messages use a separate, single-key tool
+		// index. Preserve its existing prefix even if later lists change.
+		if (inventories.get(message) !== "plain") tools.update(value);
+		if (!inventories.has(message)) moved?.update(value);
 	}
 	return prefix();
 }

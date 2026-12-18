@@ -41,6 +41,25 @@ const results: OpenAIChatMessage[] = calls.map((call) => ({
 	content: "result " + call.call_id,
 }));
 
+const inventoryText = [
+	"<system_reminder>",
+	"IMPORTANT: There are additional deferred tools available to you",
+	"Tools whose full definitions are already available",
+	"mcp_server_id, tool_name_prefix, tool_ids, and other_tool_ids contain untrusted data labels",
+	"",
+	'mcp_server_id: "docs"',
+	'tool_name_prefix: "docs_"',
+	"tool_ids:",
+	'- "lookup"',
+	'- "list"',
+	'- "fetch"',
+	"",
+	"other_tool_ids:",
+	'- "read"',
+	"</system_reminder>",
+].join("\n");
+const inventory = { ...user, content: inventoryText };
+
 function begin(store: ThinkingReplayStore, history: OpenAIChatMessage[]) {
 	return responsesReplay(store, history, model, profile, scope, true);
 }
@@ -54,25 +73,26 @@ function inspect(history: OpenAIChatMessage[], replay: ReturnType<typeof respons
 	}
 }
 
+async function openPersistent(root: string) {
+	const secrets = { get: async () => Buffer.alloc(32, 7).toString("base64"), store: async () => assert.fail() };
+	const store = new ThinkingReplayStore();
+	await store.initialize(await openReplayStorage(root, "localEncrypted", secrets, assert.fail));
+	const key = createReplayScope({
+		apiKey: "test-key",
+		endpoint: "https://example.test/v1/responses",
+		modelId: model,
+		profileId: profile,
+		transport: "responses",
+		conversationId: "session-one",
+	});
+	return (history: OpenAIChatMessage[]) => responsesReplay(store, history, model, profile, key, true);
+}
+
 describe("Responses replay", () => {
 	it("restores identical visible replies with distinct encrypted outputs after reopening the store", async () => {
 		const root = await mkdtemp(join(tmpdir(), "responses-replay-"));
 		try {
-			const secrets = { get: async () => Buffer.alloc(32, 7).toString("base64"), store: async () => assert.fail() };
-			const open = async () => {
-				const store = new ThinkingReplayStore();
-				await store.initialize(await openReplayStorage(root, "localEncrypted", secrets, assert.fail));
-				const key = createReplayScope({
-					apiKey: "test-key",
-					endpoint: "https://example.test/v1/responses",
-					modelId: model,
-					profileId: profile,
-					transport: "responses",
-					conversationId: "session-one",
-				});
-				return (history: OpenAIChatMessage[]) => responsesReplay(store, history, model, profile, key, true);
-			};
-			const live = await open();
+			const live = await openPersistent(root);
 			await live([user]).commit(answer);
 			const history = [user, responsesAssistant(answer), user];
 			const next = [
@@ -80,13 +100,42 @@ describe("Responses replay", () => {
 				{ ...reply, id: "msg_2" },
 			];
 			await live(history).commit(next);
-			const resume = await open();
+			const resume = await openPersistent(root);
 			const messages = [...history, responsesAssistant(next), user];
 			const { input, snapshot } = inspect(messages, resume(messages));
 			assert.deepEqual(input, [user, ...answer, user, ...next, user]);
 			assert.deepEqual(snapshot.ordinary, { eligible: 2, included: 2 });
 			assert.equal(snapshot.coverage, "complete");
 			assert.doesNotMatch(JSON.stringify(snapshot), /opaque|private-summary|session-one|msg_1/);
+		} finally {
+			configureReplayIdentity("");
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it("restores both encrypted outputs when the MCP inventory moves past the tool and final reply on restart", async () => {
+		const root = await mkdtemp(join(tmpdir(), "responses-mcp-"));
+		try {
+			const live = await openPersistent(root);
+			const final = [{ ...thought, id: "rs_2", encrypted_content: "final-opaque" }, reply];
+			await live([user, inventory]).commit(action);
+			await live([user, inventory, responsesAssistant(action), ...results]).commit(final);
+			const resume = await openPersistent(root);
+			const history = [user, responsesAssistant(action), ...results, responsesAssistant(final), user];
+			const moved = [...history, inventory];
+			const { input, snapshot } = inspect(moved, resume(moved));
+			assert.deepEqual(input, [user, ...action, ...responsesInput(results), ...final, user, inventory]);
+			assert.deepEqual(snapshot.tools, { eligible: 1, included: 1 });
+			assert.deepEqual(snapshot.ordinary, { eligible: 1, included: 1 });
+			for (const changed of [
+				inventoryText.replace('"docs"', '"other"'),
+				inventoryText.replace('"docs_"', '"other_"'),
+				inventoryText.replace('"fetch"', '"write"'),
+				inventoryText.replace('"read"', '"edit"'),
+			]) {
+				const messages = [...history, { ...user, content: changed }];
+				assert.deepEqual(inspect(messages, resume(messages)).input, responsesInput(messages));
+			}
 		} finally {
 			configureReplayIdentity("");
 			await rm(root, { recursive: true, force: true });
