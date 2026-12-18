@@ -102,6 +102,9 @@ function loadProvider(settings: Record<string, unknown> = {}) {
 			Auto: 1,
 			Required: 2,
 		},
+		LanguageModelTextPart: class {
+			constructor(readonly value: string) {}
+		},
 		l10n: {
 			t: (message: string, ...args: unknown[]) =>
 				args.length === 0 ? message : message.replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)])),
@@ -120,6 +123,8 @@ function loadProvider(settings: Record<string, unknown> = {}) {
 		"./openai/openaiApi",
 		"./anthropic/anthropicApi",
 		"./responses/responsesApi",
+		"./vertex/input",
+		"./vertex/vertexApi",
 	]) {
 		delete require.cache[require.resolve(id)];
 	}
@@ -202,7 +207,9 @@ async function policyFixture(id: string, apiMode?: string, settings: Record<stri
 			// Always send with the originally selected object, including after a settings change.
 			await provider.provideLanguageModelChatResponse(
 				model,
-				[],
+				apiMode === "vertex"
+					? [{ role: 1, name: undefined, content: [new vscodeMock.LanguageModelTextPart("Hello")] }]
+					: [],
 				{
 					modelConfiguration: { maxOutputTokens },
 					toolMode: vscodeMock.LanguageModelChatToolMode[toolMode ?? "Auto"],

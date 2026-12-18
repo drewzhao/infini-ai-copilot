@@ -2,7 +2,16 @@ import type { NativeOutputCodec } from "../nativeReplay";
 import type { OpenAIChatMessage, OpenAIToolCall } from "../openai/openaiTypes";
 import { canonicalAssistantMessage } from "../replayFingerprint";
 import { vertexImagePart } from "./vertexOptions";
-import type { VertexContent, VertexModelPart, VertexOutput, VertexPart, VertexTextPart } from "./vertexTypes";
+import type {
+	VertexContent,
+	VertexFunctionResponsePart,
+	VertexInlineDataPart,
+	VertexModelPart,
+	VertexOutput,
+	VertexPart,
+	VertexRequestBody,
+	VertexTextPart,
+} from "./vertexTypes";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return !!value && typeof value === "object" && !Array.isArray(value);
@@ -10,6 +19,36 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function nonempty(value: unknown): value is string {
 	return typeof value === "string" && value.trim().length > 0;
+}
+
+function validName(name: unknown): name is string {
+	return typeof name === "string" && /^[a-zA-Z0-9_.:-]{1,128}$/.test(name);
+}
+
+export function validateGeminiRequest(body: VertexRequestBody): void {
+	if (!body.contents.length) throw new Error("Empty Gemini request. Enter a prompt.");
+	if (body.contents.at(-1)?.role !== "user")
+		throw new Error("Gemini requests must end with a user message or tool results.");
+	for (const message of body.contents) {
+		if (!message.parts.some((part) => !("text" in part) || part.text.trim() || part.thoughtSignature))
+			throw new Error("Empty Gemini message. Enter a prompt or attach an image.");
+		for (const part of message.parts) {
+			if (
+				("functionCall" in part && !validName(part.functionCall.name)) ||
+				("functionResponse" in part && !validName(part.functionResponse.name))
+			)
+				throw new Error("Invalid Gemini tool name in conversation history.");
+		}
+	}
+	const names = new Set<string>();
+	for (const tool of body.tools ?? []) {
+		for (const { name } of tool.functionDeclarations) {
+			if (!validName(name))
+				throw new Error("Invalid Gemini tool name. Use 1–128 letters, digits, underscores, dots, colons or hyphens.");
+			if (names.has(name)) throw new Error("Duplicate Gemini tool name. Give each tool a unique name.");
+			names.add(name);
+		}
+	}
 }
 
 // Limit history to the model parts this adapter understands. Never attach a
@@ -22,7 +61,7 @@ export function isModelPart(part: unknown): part is VertexModelPart {
 		return (
 			Object.keys(part).every((k) => k === "functionCall" || k === "thoughtSignature") &&
 			isRecord(call) &&
-			nonempty(call.name) &&
+			validName(call.name) &&
 			(call.id === undefined || nonempty(call.id)) &&
 			(call.args === undefined || isRecord(call.args)) &&
 			!call.partialArgs &&
@@ -119,12 +158,13 @@ export function vertexHistory(messages: readonly OpenAIChatMessage[]): OpenAICha
 	return history;
 }
 
-function userParts(message: OpenAIChatMessage): VertexPart[] {
+function userParts(message: OpenAIChatMessage): Array<VertexInlineDataPart | VertexTextPart> {
 	if (typeof message.content === "string") return [{ text: message.content }];
-	const parts: VertexPart[] = [];
+	const parts: Array<VertexInlineDataPart | VertexTextPart> = [];
 	for (const item of message.content ?? []) {
-		if (item.type === "text") parts.push({ text: item.text ?? "" });
-		else {
+		if (item.type === "text") {
+			if (item.text) parts.push({ text: item.text });
+		} else {
 			const match = /^data:([^,]+);base64,([A-Za-z0-9+/=]+)$/.exec(item.image_url?.url ?? "");
 			const part = match && vertexImagePart(match[1], Buffer.from(match[2], "base64"));
 			if (!part) throw new Error("Unsupported Gemini image. Use PNG, JPEG or WebP.");
@@ -134,10 +174,42 @@ function userParts(message: OpenAIChatMessage): VertexPart[] {
 	return parts;
 }
 
+// Only the structured response refers to these attachments. Never promote
+// tool data to a user prompt or let text supplied by a tool inject a URI.
+function resultPart(
+	message: OpenAIChatMessage,
+	name: string,
+	id: string | undefined,
+	resultIndex: number
+): VertexFunctionResponsePart {
+	const parts: NonNullable<VertexFunctionResponsePart["functionResponse"]["parts"]> = [];
+	const content: Array<string | { $ref: string }> = [];
+	for (const part of userParts(message)) {
+		if ("text" in part) content.push(part.text);
+		else {
+			const { inlineData } = part;
+			if (!["image/png", "image/jpeg", "image/webp"].includes(inlineData.mimeType))
+				throw new Error("Unsupported Gemini tool image. Use PNG, JPEG or WebP.");
+			const displayName = `result-${resultIndex}-${parts.length}.${inlineData.mimeType.slice(6)}`;
+			parts.push({ inlineData: { ...inlineData, displayName } });
+			content.push({ $ref: displayName });
+		}
+	}
+	return {
+		functionResponse: {
+			name,
+			...(id ? { id } : {}),
+			response: { name, content: parts.length ? content : content.join("") },
+			...(parts.length ? { parts } : {}),
+		},
+	};
+}
+
 export function vertexContents(messages: readonly OpenAIChatMessage[], lookup?: Lookup, requireSignatures = false) {
 	const contents: VertexContent[] = [],
 		system: VertexTextPart[] = [];
 	const lastUser = messages.findLastIndex((m) => m.role === "user");
+	let resultIndex = 0;
 	for (let index = 0; index < messages.length; index++) {
 		const message = messages[index];
 		if (message.role === "system") {
@@ -175,9 +247,7 @@ export function vertexContents(messages: readonly OpenAIChatMessage[], lookup?: 
 			)
 				throw new Error("Mismatched Gemini tool history. Start a new chat.");
 			const { name, id } = original;
-			responses.push({
-				functionResponse: { name, ...(id ? { id } : {}), response: { name, content: result.content ?? "" } },
-			});
+			responses.push(resultPart(result, name, id, resultIndex++));
 		}
 		contents.push({ role: "user", parts: responses });
 	}

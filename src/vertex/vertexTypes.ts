@@ -35,8 +35,9 @@ export interface VertexFunctionResponsePart {
 		name: string;
 		response: {
 			name: string;
-			content: unknown;
+			content: string | Array<string | { $ref: string }>;
 		};
+		parts?: Array<{ inlineData: VertexInlineDataPart["inlineData"] & { displayName: string } }>;
 	};
 }
 

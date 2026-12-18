@@ -2,11 +2,11 @@ import { randomUUID } from "crypto";
 import * as vscode from "vscode";
 import { CommonApi } from "../commonApi";
 import { applyVertexModelConfiguration, resolveGenStudioModelConfiguration } from "../modelConfiguration";
-import { OpenaiApi } from "../openai/openaiApi";
+import { projectGeminiHistory } from "./input";
 import { readSseEvents } from "../sse";
 import type { GenStudioModelInfo } from "../types";
 import { convertToolsToOpenAI, StreamParseError } from "../utils";
-import { isModelPart, vertexCodec, vertexContents, vertexHistory } from "./codec";
+import { isModelPart, validateGeminiRequest, vertexCodec, vertexContents } from "./codec";
 import { vertexUsage } from "./vertexOptions";
 import type { VertexOutput, VertexRequestBody, VertexStreamChunk } from "./vertexTypes";
 
@@ -14,10 +14,8 @@ export class VertexApi extends CommonApi {
 	private systemInstruction?: VertexRequestBody["systemInstruction"];
 	readonly output: VertexOutput[] = [];
 
-	// Reuse the host's visible history projection for local fingerprints only.
-	// The network body is always native Gemini GenerateContent.
-	visibleHistory(messages: readonly vscode.LanguageModelChatRequestMessage[]) {
-		return vertexHistory(new OpenaiApi().convertMessages(messages, { includeReasoningInRequest: false }));
+	visibleHistory(messages: readonly vscode.LanguageModelChatRequestMessage[], allowImages = true) {
+		return projectGeminiHistory(messages, allowImages);
 	}
 
 	convertMessages(messages: readonly vscode.LanguageModelChatRequestMessage[]) {
@@ -46,6 +44,7 @@ export class VertexApi extends CommonApi {
 			body.tools = [{ functionDeclarations }];
 			body.toolConfig = { functionCallingConfig: { mode: tool_choice === "required" ? "ANY" : "AUTO" } };
 		}
+		validateGeminiRequest(body);
 		applyVertexModelConfiguration(body, resolveGenStudioModelConfiguration(options, { maxOutputTokens }), modelId);
 		return body;
 	}

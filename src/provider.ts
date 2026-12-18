@@ -1697,7 +1697,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const { route, profile } = policy;
 		const { endpoint, headers, replayScopeKey, conversationId } = this.requestContext(policy, apiKey, options);
 		const api = new VertexApi();
-		const visible = api.visibleHistory(messages);
+		const visible = api.visibleHistory(messages, policy.imageInput);
 		const enabled = policy.reasoningSupported !== false && profile.replayCarrier === "vertex_parts";
 		await thinkingReplayStore.prune();
 		const replay = nativeReplay(
