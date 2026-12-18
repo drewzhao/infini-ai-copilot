@@ -76,6 +76,8 @@ export interface ThinkingReplayLookupInput {
 }
 
 export interface AssistantThinkingReplayLookupInput {
+	/** Candidate history must never teach the store a new relocation. */
+	readonly readOnly?: boolean;
 	readonly replayScopeKey?: string;
 	readonly modelId: string;
 	readonly assistantMessageKey: string;
@@ -856,6 +858,7 @@ export class ThinkingReplayStore {
 			// assistant turn. Learn the new position only while the original
 			// history is still present. A loose match must never teach another.
 			if (
+				!input.readOnly &&
 				input.replayScopeKey &&
 				exact.relocatedAssistantKey &&
 				input.relocatedAssistantKey &&

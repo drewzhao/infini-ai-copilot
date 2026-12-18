@@ -39,27 +39,29 @@ const search = {
 	result: "Loaded 1 matching tool(s) for the next step:\n- rename_chat: test",
 };
 type Call = { id: string; name: string; input: Record<string, unknown>; result?: string; resultId?: string };
-type History = (string | Call[])[];
+type History = (string | Call[] | { reply: string })[];
 
 function chat(history: History): OpenAIChatMessage[] {
 	return history.flatMap<OpenAIChatMessage>((turn) =>
 		typeof turn === "string"
 			? [{ role: "user", content: turn }]
-			: [
-					{
-						role: "assistant",
-						tool_calls: turn.map(({ id, name, input }) => ({
-							type: "function",
-							id,
-							function: { name, arguments: JSON.stringify(input) },
+			: "reply" in turn
+				? [{ role: "assistant", content: turn.reply }]
+				: [
+						{
+							role: "assistant",
+							tool_calls: turn.map(({ id, name, input }) => ({
+								type: "function",
+								id,
+								function: { name, arguments: JSON.stringify(input) },
+							})),
+						},
+						...turn.map(({ id, result, resultId }) => ({
+							role: "tool" as const,
+							tool_call_id: resultId ?? id,
+							content: result ?? "result " + id,
 						})),
-					},
-					...turn.map(({ id, result, resultId }) => ({
-						role: "tool" as const,
-						tool_call_id: resultId ?? id,
-						content: result ?? "result " + id,
-					})),
-				]
+					]
 	);
 }
 
@@ -67,17 +69,19 @@ function messages(history: History): AnthropicMessage[] {
 	return history.flatMap<AnthropicMessage>((turn) =>
 		typeof turn === "string"
 			? [{ role: "user", content: turn }]
-			: [
-					{ role: "assistant", content: turn.map(({ id, name, input }) => ({ type: "tool_use", id, name, input })) },
-					{
-						role: "user",
-						content: turn.map(({ id, result, resultId }) => ({
-							type: "tool_result",
-							tool_use_id: resultId ?? id,
-							content: result ?? "result " + id,
-						})),
-					},
-				]
+			: "reply" in turn
+				? [{ role: "assistant", content: turn.reply }]
+				: [
+						{ role: "assistant", content: turn.map(({ id, name, input }) => ({ type: "tool_use", id, name, input })) },
+						{
+							role: "user",
+							content: turn.map(({ id, result, resultId }) => ({
+								type: "tool_result",
+								tool_use_id: resultId ?? id,
+								content: result ?? "result " + id,
+							})),
+						},
+					]
 	);
 }
 
@@ -112,7 +116,7 @@ for (const [transport, modelId] of [
 			await rm(root, { recursive: true, force: true });
 		});
 
-		async function capture(history: History, calls: Call[], thinking?: string, legacy = false) {
+		async function capture(history: History, calls: Call[], thinking?: string, { legacy = false, text = "" } = {}) {
 			const prefix =
 				resume(history).capturePrefix ??
 				(transport === "openai" ? openAIReplayPrefix(chat(history)) : anthropicReplayPrefix(messages(history)));
@@ -123,6 +127,7 @@ for (const [transport, modelId] of [
 				replayScopeKey: scope(),
 				carrier: transport === "openai" ? "reasoning_content" : "anthropic_thinking_block",
 				allowsMissingReplayPayload: true,
+				captureAssistantMessages: true,
 				...prefix,
 				...(legacy ? { relocatedToolHistoryKey: undefined } : {}),
 			});
@@ -130,6 +135,7 @@ for (const [transport, modelId] of [
 				if (transport === "openai") store.appendReasoning(turnId, thinking);
 				else store.appendAnthropicBlock(turnId, { type: "thinking", index: 0, thinking, signature: "sig-" + thinking });
 			}
+			if (text) store.appendAssistantContent(turnId, text);
 			for (const call of calls) store.recordToolCall(turnId, call.id, call.name, call.input);
 			await store.commit(turnId);
 		}
@@ -195,6 +201,113 @@ for (const [transport, modelId] of [
 			}
 		});
 
+		it("keeps ordinary and tool reasoning across a parallel read + search and subsequent restarts", async () => {
+			const activated = ["change_title", "list_chats", "pin_chat", "rename_chat", "search_chats"];
+			const priorList = inventory.replace(
+				'- "read"',
+				[...activated, "read"]
+					.sort()
+					.map((id) => '- "' + id + '"')
+					.join("\n")
+			);
+			const group = [
+				second,
+				{
+					...search,
+					input: { query: "chat", limit: 5 },
+					result: ["Loaded 5 matching tool(s) for the next step:", ...activated.map((id) => "- " + id + ": test")].join(
+						"\n"
+					),
+				},
+			];
+			const start: History = [prompt, priorList];
+			await capture(start, [], "initial-plan", { text: "OK" });
+			const initial: History = [prompt, { reply: "OK" }];
+			await capture([...initial, priorList], [first], "first-plan");
+			const moved: History = [...initial, [first], priorList];
+			await capture(moved, group, "parallel-plan");
+			const both: History = [...moved, group, inventory];
+			const latest: History = [...initial, [first], group, inventory];
+			for (const h of [both, latest]) {
+				const replay = resume(h);
+				assert.equal(replay.replayedCount, 3);
+				assert.match(JSON.stringify(replay.messages), /initial-plan.*first-plan.*parallel-plan/);
+				assert.equal(replay.allRequiredReasoningReplayed, true);
+			}
+			const rename = [{ id: "rename", name: "rename_chat", input: { title: "Test" } }];
+			await capture(both, rename, "rename-plan");
+			await capture([...both, rename], [], "final-plan", { text: "Done" });
+			const after: History = [...initial, [first], group, rename, { reply: "Done" }, "Recall", inventory];
+			for (let n = 0; n < 3; n++) {
+				await restart();
+				const replay = resume(after);
+				assert.equal(replay.replayedCount, 5);
+				const serialized = JSON.stringify(replay.messages);
+				assert.match(serialized, /initial-plan.*first-plan.*parallel-plan.*rename-plan.*final-plan/);
+				if (transport === "anthropic") assert.match(serialized, /sig-initial-plan.*sig-parallel-plan.*sig-final-plan/);
+				assert.equal(resume(after, "other").replayedCount, 0);
+			}
+		});
+
+		it("matches parallel results by ID, requiring a complete, verified search group", async () => {
+			await capture([prompt, beforeSearch], [first], "earlier");
+			const moved: History = [prompt, [first], beforeSearch];
+			const group = [search, second];
+			await capture(moved, group, "paired");
+			await restart();
+			const history: History = [prompt, [first], group, inventory];
+			const request = { store, modelId, profile, replayScopeKey: scope() };
+			if (transport === "openai") {
+				const input = chat(history);
+				const index = input.findIndex((m) => m.tool_call_id === search.id);
+				const reversed = input.toSpliced(index, 2, input[index + 1], input[index]);
+				assert.equal(applyThinkingReplay({ ...request, messages: reversed }).replayedCount, 2);
+				for (const invalid of [
+					input.toSpliced(index + 1, 1),
+					input.toSpliced(index + 1, 0, input[index]),
+					input.toSpliced(index + 1, 0, { role: "user", content: "interrupted" }),
+				]) {
+					assert.equal(applyThinkingReplay({ ...request, messages: invalid }).replayedCount, 0);
+				}
+			} else {
+				const input = messages(history);
+				const index = input.findIndex(
+					(m) =>
+						Array.isArray(m.content) && m.content.some((b) => b.type === "tool_result" && b.tool_use_id === search.id)
+				);
+				const blocks = input[index].content;
+				assert.ok(Array.isArray(blocks) && blocks[0].type === "tool_result");
+				const split = blocks.toReversed().map((b) => ({ role: "user" as const, content: [b] }));
+				assert.equal(
+					applyAnthropicThinkingReplay({ ...request, messages: input.toSpliced(index, 1, ...split) }).replayedCount,
+					2
+				);
+				for (const content of [[blocks[0]], [{ ...blocks[0], is_error: true }, blocks[1]], [...blocks, blocks[1]]]) {
+					assert.equal(
+						applyAnthropicThinkingReplay({ ...request, messages: input.toSpliced(index, 1, { role: "user", content }) })
+							.replayedCount,
+						0
+					);
+				}
+			}
+			for (const changed of [
+				[search],
+				[second, search],
+				[search, { ...second, input: first.input }],
+				[search, { ...second, name: "edit" }],
+				[search, { ...second, id: search.id }],
+				[search, { ...second, resultId: search.id }],
+				[search, { ...second, resultId: "unknown" }],
+				[
+					{ ...search, result: undefined },
+					{ ...second, result: search.result },
+				],
+				[search, { ...search, id: "extra" }],
+			]) {
+				assert.equal(resume([prompt, [first], changed, inventory]).replayedCount, 0);
+			}
+		});
+
 		it("rejects unrecorded searches, mismatched results and unrelated inventory edits", async () => {
 			await capture([prompt, beforeSearch], [first], "private-read");
 			await restart();
@@ -243,7 +356,7 @@ for (const [transport, modelId] of [
 		});
 
 		it("keeps older records exact-only after an upgrade", async () => {
-			await capture([prompt, inventory], parallel, "old", true);
+			await capture([prompt, inventory], parallel, "old", { legacy: true });
 			await restart();
 			assert.equal(resume([prompt, inventory, parallel]).replayedCount, 1);
 			assert.equal(resume([prompt, parallel, inventory]).replayedCount, 0);

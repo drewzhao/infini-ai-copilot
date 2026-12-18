@@ -59,6 +59,20 @@ const inventoryText = [
 	"</system_reminder>",
 ].join("\n");
 const inventory = { ...user, content: inventoryText };
+const beforeSearch = { ...user, content: inventoryText.replace('- "read"', '- "read"\n- "rename_chat"') };
+const searchCall = {
+	type: "function_call",
+	id: "fc_search",
+	call_id: "call_search",
+	name: "tool_search_tool",
+	arguments: '{"query":"rename_chat"}',
+};
+const searchOutput = [{ ...thought, id: "rs_search", encrypted_content: "search-opaque" }, calls[0], searchCall];
+const searchResult: OpenAIChatMessage = {
+	role: "tool",
+	tool_call_id: searchCall.call_id,
+	content: "Loaded 1 matching tool(s) for the next step:\n- rename_chat: test",
+};
 
 function begin(store: ThinkingReplayStore, history: OpenAIChatMessage[]) {
 	return responsesReplay(store, history, model, profile, scope, true);
@@ -140,6 +154,71 @@ describe("Responses replay", () => {
 			configureReplayIdentity("");
 			await rm(root, { recursive: true, force: true });
 		}
+	});
+
+	it("restores encrypted history across a parallel search and a restart with only the new inventory", async () => {
+		const root = await mkdtemp(join(tmpdir(), "responses-parallel-search-"));
+		try {
+			const live = await openPersistent(root);
+			await live([user, beforeSearch]).commit(answer);
+			const prior = [user, responsesAssistant(answer), user];
+			await live([...prior, beforeSearch]).commit(searchOutput);
+			const group = [responsesAssistant(searchOutput), results[0], searchResult];
+			const both = [...prior, beforeSearch, ...group, inventory];
+			const next = live(both);
+			const expected = [...searchOutput, ...responsesInput(group.slice(1))];
+			assert.deepEqual(responsesInput(both, next.lookup), [
+				user,
+				...answer,
+				user,
+				beforeSearch,
+				...expected,
+				inventory,
+			]);
+			assert.deepEqual(next.snapshot().tools, { eligible: 1, included: 1 });
+			const final = [{ ...thought, id: "rs_final", encrypted_content: "final-opaque" }, reply];
+			await next.commit(final);
+			const resume = await openPersistent(root);
+			const moved = [...prior, ...group, responsesAssistant(final), user, inventory];
+			const { input, snapshot } = inspect(moved, resume(moved));
+			assert.deepEqual(input, [user, ...answer, user, ...expected, ...final, user, inventory]);
+			assert.deepEqual(snapshot.tools, { eligible: 1, included: 1 });
+			assert.deepEqual(snapshot.ordinary, { eligible: 2, included: 2 });
+			assert.equal(snapshot.coverage, "complete");
+		} finally {
+			configureReplayIdentity("");
+			await rm(root, { recursive: true, force: true });
+		}
+	});
+
+	it("does not trust a parallel search without the complete recorded turn and matched results", async () => {
+		const store = new ThinkingReplayStore();
+		await begin(store, [user, beforeSearch]).commit(answer);
+		const prior = [user, responsesAssistant(answer), user];
+		const assistant = responsesAssistant(searchOutput);
+		const group = [assistant, results[0], searchResult];
+		function reject(parts: OpenAIChatMessage[], list = inventory) {
+			const history = [...prior, ...parts, list];
+			const { input, snapshot } = inspect(history, begin(store, history));
+			assert.deepEqual(input, responsesInput(history));
+			assert.equal(snapshot.coverage, "missing");
+		}
+		reject(group);
+		await begin(store, [...prior, beforeSearch]).commit(searchOutput);
+		reject([responsesAssistant([searchCall]), searchResult]);
+		reject([responsesAssistant([searchCall, calls[0]]), results[0], searchResult]);
+		reject([
+			responsesAssistant([{ ...calls[0], arguments: '{"path":"changed"}' }, searchCall]),
+			results[0],
+			searchResult,
+		]);
+		reject([{ ...assistant, content: "changed" }, results[0], searchResult]);
+		reject([assistant, searchResult]);
+		reject([assistant, results[1], searchResult]);
+		reject([assistant, results[0], { ...searchResult, tool_call_id: calls[0].call_id }]);
+		reject(group, { ...user, content: inventoryText.replace('"docs"', '"other"') });
+		const valid = [...prior, ...group, inventory];
+		assert.equal(inspect(valid, begin(store, valid)).snapshot.coverage, "complete");
 	});
 
 	it("tolerates only the built-in search help changing alongside the MCP reminder", async () => {

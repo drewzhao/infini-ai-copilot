@@ -1,7 +1,18 @@
 import type { OpenAIChatMessage } from "./openai/openaiTypes";
-import { buildOpenAIAssistantReplayKey, openAIReplayPrefix, type ReplayPrefix } from "./replayFingerprint";
-import { isResponsesOutput, responsesAssistant, type ResponsesOutputItem } from "./responses/codec";
+import {
+	buildOpenAIAssistantReplayKey,
+	needsToolHistory,
+	openAIReplayPrefix,
+	type ReplayPrefix,
+} from "./replayFingerprint";
+import {
+	canonicalResponsesMessage,
+	isResponsesOutput,
+	responsesAssistant,
+	type ResponsesOutputItem,
+} from "./responses/codec";
 import type { ReplaySnapshot } from "./replayDiagnostics";
+import { restoreSearchPrefixes } from "./toolSearchReplay";
 import type { ThinkingReplayStore } from "./thinkingReplayStore";
 
 // Index the whole assistant turn, including parallel calls, by its canonical visible
@@ -21,24 +32,45 @@ export function responsesReplay(
 		tools = { eligible: 0, included: 0 };
 	let conflict = false,
 		empty = 0;
+	function matchOutput(assistant: OpenAIChatMessage, prefix: ReplayPrefix, verifyingSearch = false) {
+		const digest = buildOpenAIAssistantReplayKey("", assistant);
+		const key = (history: string) => buildOpenAIAssistantReplayKey(history, { role: "assistant", content: digest });
+		const relocatedAssistantKey = prefix.relocatedHistoryKey && key(prefix.relocatedHistoryKey);
+		const saved = store.lookupAssistant({
+			...identity,
+			assistantMessageKey: key(prefix.historyKey),
+			relocatedAssistantKey,
+			readOnly: verifyingSearch,
+		});
+		if (saved?.conflictingReplayPayload) {
+			if (!verifyingSearch) conflict = true;
+			return;
+		}
+		if (verifyingSearch && (!relocatedAssistantKey || saved?.relocatedAssistantKey !== relocatedAssistantKey)) return;
+		const output = saved?.reasoningDetails;
+		if (isResponsesOutput(output) && buildOpenAIAssistantReplayKey("", responsesAssistant(output)) === digest)
+			return output;
+	}
+
+	// Responses records one complete assistant projection per turn. Verify that
+	// exact group without counting a lookup or learning a candidate inventory.
+	const capture =
+		enabled && needsToolHistory(replayScopeKey) && !replayScopeKey?.startsWith("unidentified:")
+			? restoreSearchPrefixes(
+					messages,
+					prefixes,
+					openAIReplayPrefix,
+					(prefix, _group, index) => !!matchOutput(canonicalResponsesMessage(messages[index]), prefix, true)
+				)
+			: undefined;
+
 	function lookup(assistant: OpenAIChatMessage, index: number): readonly ResponsesOutputItem[] | undefined {
 		const prefix = prefixes.get(index);
 		const bucket = assistant.tool_calls?.length ? tools : ordinary;
 		bucket.eligible++;
 		if (!enabled || !replayScopeKey || !prefix) return;
-		const digest = buildOpenAIAssistantReplayKey("", assistant);
-		const key = (history: string) => buildOpenAIAssistantReplayKey(history, { role: "assistant", content: digest });
-		const saved = store.lookupAssistant({
-			...identity,
-			assistantMessageKey: key(prefix.historyKey),
-			relocatedAssistantKey: prefix.relocatedHistoryKey && key(prefix.relocatedHistoryKey),
-		});
-		if (saved?.conflictingReplayPayload) {
-			conflict = true;
-			return;
-		}
-		const output = saved?.reasoningDetails;
-		if (!isResponsesOutput(output) || buildOpenAIAssistantReplayKey("", responsesAssistant(output)) !== digest) return;
+		const output = matchOutput(assistant, prefix);
+		if (!output) return;
 		if (
 			output.some(
 				(o) => o.type === "reasoning" && typeof o.encrypted_content === "string" && o.encrypted_content.length
@@ -55,7 +87,7 @@ export function responsesReplay(
 		enabled && replayScopeKey
 			? store.beginTurn({
 					...identity,
-					...current,
+					...(capture ?? current),
 					transport: "responses",
 					captureAssistantMessages: true,
 				})

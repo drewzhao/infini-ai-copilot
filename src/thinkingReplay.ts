@@ -1,4 +1,4 @@
-import { restoreSearchPrefixes } from "./toolSearchReplay";
+import { restoreSearchPrefixes, type SearchGroup } from "./toolSearchReplay";
 import {
 	needsToolHistory,
 	normalizeToolArguments,
@@ -144,14 +144,16 @@ function lookupToolGroup(
 }
 
 function verifySearch(input: Parameters<typeof lookupToolGroup>[0], carrier: StoredReplayCarrier) {
-	return (prefix: ReplayPrefix, search: { id: string; args: unknown; textKey: string }) => {
-		const key = toolReplayKeys(input.replayScopeKey, prefix, search.id, "tool_search_tool", search.args);
-		if (!key.relocated) return false;
-		const [entry] = lookupToolGroup(input, carrier, [key], search.textKey);
-		return (
-			!!entry &&
-			!entry.conflictingReplayPayload &&
-			entry.relocatedToolGroupKey === relocatedToolGroupKey([key.relocated], search.textKey)
+	return (prefix: ReplayPrefix, { calls, textKey }: SearchGroup) => {
+		const keys = calls.map((call) => toolReplayKeys(input.replayScopeKey, prefix, call.id, call.name, call.input));
+		const expected = relocatedToolGroupKey(
+			keys.map((key) => key.relocated),
+			textKey
+		);
+		if (!expected) return false;
+		const entries = lookupToolGroup(input, carrier, keys, textKey);
+		return entries.every(
+			(entry) => entry && !entry.conflictingReplayPayload && entry.relocatedToolGroupKey === expected
 		);
 	};
 }

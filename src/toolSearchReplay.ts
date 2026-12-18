@@ -8,7 +8,9 @@ import {
 } from "./replayFingerprint";
 
 type Message = OpenAIChatMessage | AnthropicMessage;
-type Search = { id: string; args: unknown; textKey: string; result: string };
+type Call = { id: string; name: string; input: unknown };
+export type SearchGroup = { calls: readonly Call[]; textKey: string };
+type Search = SearchGroup & { result: string; lastResult: number };
 const searchName = "tool_search_tool";
 
 function singleText(value: Message["content"]) {
@@ -16,36 +18,54 @@ function singleText(value: Message["content"]) {
 	if (value?.length === 1 && value[0].type === "text") return value[0].text;
 }
 
-function searchPair(call: Message, reply: Message): Search | undefined {
+// Calls must match the recorded order. Results can finish in a different
+// order, but must cover exactly those calls with no intervening messages.
+function searchTurn(messages: readonly Message[], at: number): Search | undefined {
+	const call = messages[at];
 	if (call.role !== "assistant") return;
-	if ("tool_calls" in call && call.tool_calls?.length === 1 && reply.role === "tool") {
-		const tool = call.tool_calls[0];
-		const result = singleText(reply.content);
-		if (!result || tool.function.name !== searchName || !tool.id || reply.tool_call_id !== tool.id) return;
-		const text = typeof call.content === "string" ? call.content : call.content?.map((p) => p.text ?? "").join("");
-		return {
-			id: tool.id,
-			args: normalizeToolArguments(tool.function.arguments),
-			textKey: toolAssistantTextKey(text ?? ""),
-			result,
-		};
+	const chat = "tool_calls" in call && call.tool_calls;
+	const uses = Array.isArray(call.content) ? call.content.filter((b) => b.type === "tool_use") : [];
+	if (chat ? !chat.some((t) => t.function.name === searchName) : !uses.some((t) => t.name === searchName)) return;
+	const calls = chat
+		? chat.map((t) => ({
+				id: t.id,
+				name: t.function.name,
+				input: normalizeToolArguments(t.function.arguments),
+			}))
+		: uses;
+	const searches = calls.filter((t) => t.name === searchName);
+	const pending = new Set(calls.map((t) => t.id));
+	if (searches.length !== 1 || pending.size !== calls.length || calls.some((t) => !t.id)) return;
+
+	const searchId = searches[0].id;
+	let result: string | undefined;
+	let lastResult = at;
+	for (let i = at + 1; i < messages.length; i++) {
+		const reply = messages[i];
+		if (chat) {
+			if (reply.role !== "tool") break;
+			if (!reply.tool_call_id || !pending.delete(reply.tool_call_id)) return;
+			if (reply.tool_call_id === searchId) result = singleText(reply.content);
+		} else {
+			if (
+				reply.role !== "user" ||
+				!Array.isArray(reply.content) ||
+				!reply.content.some((b) => b.type === "tool_result")
+			)
+				break;
+			for (const block of reply.content) {
+				if (block.type !== "tool_result" || !pending.delete(block.tool_use_id)) return;
+				if (block.tool_use_id === searchId && !block.is_error) result = singleText(block.content);
+			}
+		}
+		lastResult = i;
 	}
-	if (
-		!Array.isArray(call.content) ||
-		reply.role !== "user" ||
-		!Array.isArray(reply.content) ||
-		reply.content.length !== 1
-	)
-		return;
-	const uses = call.content.filter((b) => b.type === "tool_use");
-	const block = reply.content[0];
-	if (uses.length !== 1 || block.type !== "tool_result" || block.is_error) return;
-	const tool = uses[0];
-	if (tool.name !== searchName || !tool.id || tool.id !== block.tool_use_id) return;
-	const result = singleText(block.content);
-	if (!result) return;
-	const text = call.content.map((b) => (b.type === "text" ? b.text : "")).join("");
-	return { id: tool.id, args: tool.input, textKey: toolAssistantTextKey(text), result };
+	if (pending.size || !result?.startsWith("Loaded ")) return;
+	const text =
+		typeof call.content === "string"
+			? call.content
+			: call.content?.map((b) => (b.type === "text" ? b.text : "")).join("");
+	return { calls, textKey: toolAssistantTextKey(text ?? ""), result, lastResult };
 }
 
 // Copilot moves activated built-ins from other_tool_ids to the active tool set.
@@ -81,14 +101,13 @@ export function restoreSearchPrefixes<T extends Message>(
 	messages: readonly T[],
 	prefixes: Map<number, ReplayPrefix>,
 	build: (messages: readonly T[], prefixes?: Map<number, ReplayPrefix>) => ReplayPrefix,
-	verified: (prefix: ReplayPrefix, search: Search) => boolean
+	verified: (prefix: ReplayPrefix, group: SearchGroup, index: number) => boolean
 ): ReplayPrefix | undefined {
 	let search: Search | undefined;
 	let at = -1;
 	for (const i of prefixes.keys()) {
-		if (!messages[i + 1]) continue;
-		const pair = searchPair(messages[i], messages[i + 1]);
-		if (!pair || !pair.result.startsWith("Loaded ")) continue;
+		const pair = searchTurn(messages, i);
+		if (!pair) continue;
 		// More than one activation would require a verified chain of inventory changes.
 		if (search) return;
 		search = pair;
@@ -107,7 +126,7 @@ export function restoreSearchPrefixes<T extends Message>(
 		return text && toolInventoryKind(text) ? [{ i, m, text }] : [];
 	});
 	const last = lists.at(-1);
-	if (!last || lists.length > 2 || last.i <= at + 1 || toolInventoryKind(last.text) !== "mcp") return;
+	if (!last || lists.length > 2 || last.i <= search.lastResult || toolInventoryKind(last.text) !== "mcp") return;
 	const old = previousInventory(last.text, search.result);
 	if (!old) return;
 	const first = lists.length === 2 ? lists[0] : undefined;
@@ -121,7 +140,7 @@ export function restoreSearchPrefixes<T extends Message>(
 	}
 	const before = build(history, prior);
 	const proof = withMoved(prefixes.get(at)!, before);
-	if (!proof.relocatedToolHistoryKey || !verified(proof, search)) return;
+	if (!proof.relocatedToolHistoryKey || !verified(proof, search, at)) return;
 	for (const [idx, candidate] of prior) prefixes.set(idx, withMoved(prefixes.get(idx)!, candidate));
 	prefixes.set(at, proof);
 	if (!first) return;
@@ -134,7 +153,7 @@ export function restoreSearchPrefixes<T extends Message>(
 		following
 	);
 	for (const [idx, candidate] of following) {
-		if (idx + 1 > at + 1) prefixes.set(idx + 1, withMoved(prefixes.get(idx + 1)!, candidate));
+		if (idx + 1 > search.lastResult) prefixes.set(idx + 1, withMoved(prefixes.get(idx + 1)!, candidate));
 	}
 	return withMoved(build(messages), end);
 }
