@@ -2,6 +2,8 @@
 
 Use GenStudio models in VS Code Chat and run `@genstudio /doctor` to check your setup. The provider uses stable VS Code APIs and works without the standalone `github.copilot-chat` extension or Copilot private APIs. The Marketplace manifest declares no proposed API dependency. Replaying `reasoning_content` works even when the optional `LanguageModelThinkingPart` runtime probe is unavailable.
 
+**0.7.0 is unreleased.** These instructions describe the development build. The Marketplace version may have different commands.
+
 **Upgrading from InfiniAI?** Keep your provider groups and saved API keys, even if a group still shows `InfiniAI`. The extension reads existing `infiniai.*` settings automatically. At the same scope, an explicit `genstudio.*` setting takes precedence. Use `@genstudio` in Chat. Existing keybindings still work. For new shortcuts, use the [GenStudio command IDs](#command-reference).
 
 ## Documentation
@@ -9,6 +11,7 @@ Use GenStudio models in VS Code Chat and run `@genstudio /doctor` to check your 
 - [Quick start](#quick-start)
 - [Provider groups and Group Name](#provider-groups-and-group-name)
 - [API key management](#api-key-management)
+- [Add a deployment or account](#add-a-deployment-or-account)
 - [Configuration](#configuration)
 - [Model controls and Agents](#model-picker-controls)
 - [Routing and protocol switching](#routing-and-protocol-switching)
@@ -21,19 +24,18 @@ Use GenStudio models in VS Code Chat and run `@genstudio /doctor` to check your 
 
 ## Quick start
 
-1. Install the extension from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=drewzhao.infiniai-copilot).
+1. For 0.7.0, use the development build or install its VSIX with **Extensions: Install from VSIX...**. For a released version, use the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=drewzhao.infiniai-copilot).
 2. Open the Command Palette (`Cmd+Shift+P` on macOS or `Ctrl+Shift+P` on Windows/Linux) and run **GenStudio: Add Provider Group**. Read the Group Name guide, then select **Open Language Models**.
 3. In the Language Models window, select **Add Models**, then **GenStudio**.
 4. Accept the default **Group Name** `GenStudio` when using one API key, or enter a descriptive name such as `Work` or `Personal` when using multiple keys. Then enter your GenStudio API key.
 5. Return to Chat and select a GenStudio model from the model picker.
 
-For the [verified GenStudio models](#thinking-mode), keep the defaults. The extension selects the protocol and
+For the [models with built-in replay settings](#thinking-mode), keep the defaults. The extension selects the protocol and
 reasoning settings automatically. You can resume a matching conversation after restarting VS Code Stable without
 setting any system environment variables.
 
-VS Code provider groups are the only source of GenStudio credentials. The provider returns cached models immediately
-and performs model discovery in the background, so an upstream timeout or failure does not hold VS Code's provider
-sequence open. Run **GenStudio: Refresh Models** for an explicit, cancellable retry.
+For a second gateway, [add a deployment](#add-a-deployment-or-account) so it uses its own key.
+The extension shows cached models while refreshing the list in the background. To retry, run **GenStudio: Refresh Models**.
 
 ### Provider groups and "Group Name"
 
@@ -63,15 +65,13 @@ Choose a group name as follows:
 4. Rename the group later through **Rename Group** if its purpose changes. Renaming changes the local label, not the API
    key or upstream GenStudio account.
 
-For this extension, the API key is group-specific. Settings such as `genstudio.baseUrl`, `genstudio.modelDiscoveryUrl`,
-and `genstudio.modelRoutes` remain ordinary VS Code settings and are not independently scoped to each group.
-
-The standard VS Code model picker preserves group-to-credential bindings. The Agents window cannot reliably distinguish
-two GenStudio groups that expose the same model ID, so use only one group for that model in Agent experiences.
+Each VS Code group has its own API key. All groups added through **Language Models** share the default
+gateway and protocol settings. In VS Code 1.130, the Agents window can confuse groups with the same model ID.
+Use one group per model on that version.
 
 ### API key management
 
-Manage provider groups and credentials in VS Code's Language Models window.
+For groups on the default gateway, manage keys in VS Code's **Language Models** window.
 
 | Goal                                    | Procedure                                                                                                                                                                                                                     |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -82,8 +82,19 @@ Manage provider groups and credentials in VS Code's Language Models window.
 | Remove an API key and group             | Select **Delete** from the provider-group action menu and confirm. VS Code removes the group and its stored secret.                                                                                                           |
 | Fully reset a key                       | Delete the provider group, then use **Add Models** > **GenStudio** to create it again.                                                                                                                                        |
 
-There is no separate GenStudio command to set, remove, sign out, or reset an API key. **GenStudio: Open GenStudio
-Settings** opens ordinary `genstudio.*` settings and cannot display or modify provider-group secrets.
+### Add a deployment or account
+
+Use a separate profile to keep a private gateway alongside GenStudio Cloud or to give a second account its own
+protocol choices. For example, you can use the same model on both gateways and change its protocol on just one.
+
+1. Run **GenStudio: Manage Deployments and Accounts** and choose **Add a deployment or account**.
+2. Enter a unique name and the trusted HTTPS gateway root, such as `https://gateway.example.com/maas`.
+   Leave off operation paths such as `/v1/messages`.
+3. Confirm the displayed gateway before entering its API key. Select the model labeled with that deployment in Chat.
+
+The extension saves the profile and its key in VS Code SecretStorage. It uses one key for model discovery and
+all protocols within that profile. It never uses another profile's key as a fallback. Reopen the command and
+select the deployment, then choose **Replace API Key** or **Remove deployment**. To change its address, add a new profile.
 
 ### Where to find GenStudio
 
@@ -114,11 +125,11 @@ npm run lint
 npx prettier --check .
 npm run compile
 npm test
-npm run catalog:normalize
+npm run catalog:check
 npm run build
 ```
 
-`npm run catalog:normalize` runs `scripts/normalize-genstudio-catalog.mjs` on the static snapshot in `reports/list-models.json`. It regenerates `src/generated/genstudioCatalogMetadata.generated.ts` and `reports/genstudio-model-metadata.generated.json`. The extension uses the built-in metadata at runtime without fetching the snapshot.
+Run `npm run catalog:sync` after changing the public profiles in `config/model-profiles.json` or the bundled metadata in `reports/genstudio-model-metadata.generated.json`. Run `npm run catalog:check` to check the generated TypeScript without writing files. Both commands run offline using only this checkout.
 
 To run the extension locally:
 
@@ -137,19 +148,26 @@ Useful log fields include request id, model id, provider transport, endpoint hos
 
 ## Configuration
 
-Common settings:
+For GenStudio Cloud, keep the default gateway (`https://cloud.infini-ai.com/maas`). To change the gateway for **all**
+VS Code provider groups, set `genstudio.gatewayUrl` in **User Settings**. Check that each group's key belongs
+to that gateway. To keep several gateways active, [add a deployment](#add-a-deployment-or-account) instead.
 
-- `genstudio.baseUrl`: OpenAI-compatible API base URL. Defaults to `https://cloud.infini-ai.com/maas/v1`.
-- `genstudio.anthropic.baseUrl`: Anthropic-compatible API base URL. Defaults to `https://cloud.infini-ai.com/maas`.
-- `genstudio.modelDiscoveryUrl`: Optional absolute URL for model discovery. Empty uses `https://cloud.infini-ai.com/maas/v1/models`.
+- `genstudio.gatewayUrl` accepts the gateway root with or without a trailing `/v1`. It supplies the model list
+  and every protocol URL. It supersedes the legacy URLs below and any `baseUrl` in `genstudio.modelRoutes`,
+  while preserving the selected protocols.
+- With this field empty, `genstudio.baseUrl` sets the Chat Completions, Responses and Vertex base.
+  `genstudio.anthropic.baseUrl` sets the Messages base. `genstudio.modelDiscoveryUrl` overrides model discovery,
+  which otherwise uses `/models` under the Chat Completions base.
+- Gateway URLs and routes in workspace settings are ignored. To retain an older project configuration, review
+  those values before moving trusted addresses and rules to **User Settings**.
 - `genstudio.modelDiscoveryTimeoutMs`: Full model-discovery timeout, including response-body download and parsing. Defaults to 15 seconds.
 - `genstudio.modelCacheTtlMs`: Model discovery cache TTL in milliseconds. Set `0` to refresh every request.
-- `genstudio.modelRoutes`: Optional model routing overrides. Each item supports `pattern`, `transport` (`"openai"`, `"anthropic"`, or `"vertex"`), and optional `baseUrl`. The **GenStudio: Switch Model Protocol** command is the safer editor for exact OpenAI/Anthropic per-model overrides.
+- `genstudio.modelRoutes` sets protocol preferences for the default groups. The first matching `pattern`
+  selects the `transport`. See [Routing and protocol switching](#routing-and-protocol-switching).
 - `genstudio.imageInputModels`: Force-enable image input for matching model IDs. Supports `*` wildcards.
 - `genstudio.disableImageInputModels`: Force-disable image input for matching model IDs. Supports `*` wildcards.
 - `genstudio.toolCallingModels`: Force-enable tool calling and VS Code Agent eligibility for matching model IDs. The
-  extension includes exact evidence-based fallbacks for models verified by API probes but not marked as tool-capable
-  by the live catalog. It also advertises every `claude-*` model as Agent-capable by default. Prefer **GenStudio:
+  extension uses built-in defaults for specific models and protocols when the service omits tool support. It also advertises every `claude-*` model as Agent-capable by default. Prefer **GenStudio:
   Configure Agent Eligibility** for exact IDs; use this setting directly for advanced wildcard patterns. An explicit
   live/catalog value remains authoritative unless this user setting overrides it. The Claude family default controls
   picker eligibility; it does not certify that every upstream GenStudio Claude route is currently reachable.
@@ -180,9 +198,14 @@ hidden in Manage Models can still appear as included in the GenStudio Models tre
 
 The extension exposes stable-safe model configuration through VS Code:
 
-- **Max output tokens** appears in **Manage Models** and caps the response length. The model default sends no cap.
-  Persisted values above a model's current advertised maximum are ignored rather than sent upstream.
-- **Prompt budget** is advertised separately from the provider's absolute max completion window. Long-context models keep a practical 16K output reserve for interactive chat, so Copilot Chat does not compact early just because a provider allows very large completions. The advertised and default-request output ceiling is additionally capped at a practical 32768 tokens even when a provider publishes an output limit equal to the whole context window; explicit per-model configuration can still select the provider's full output ceiling.
+- **Max output tokens** in **Manage Models** lets you set a response limit up to the provider's ceiling.
+  A saved value above the current limit is ignored.
+- **Input and output budgets** share one context window. The output budget shown to VS Code is at most
+  one quarter of the window, capped at 32,768 tokens and the model's output limit. When no output limit
+  is known, the extension uses 4,096 before applying those caps. The rest is available for input.
+  For example, a 128,000-token window with a 64,000-token output limit gives VS Code 96,000 input and
+  32,000 output tokens. These figures describe the picker budget. The request limit depends on the protocol
+  and your **Max output tokens** setting.
 - **Reasoning effort** appears in **Manage Models** and, for the selected model, in VS Code's inline **Thinking
   Effort** control. With Chat Completions, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214` offer `Low`, `Medium`,
   `High`, and `Max`. Leave **Automatic** selected to let the service choose the effort. The extension omits
@@ -211,7 +234,7 @@ the next request, not retroactively applied to a request already in flight.
 
 Vertex routes map max output tokens into `generationConfig.maxOutputTokens`.
 
-These controls use VS Code Stable's runtime-accepted model configuration surface and do not require the extension manifest to declare proposed APIs.
+These controls work in VS Code Stable without enabling proposed APIs.
 
 ### Agents window
 
@@ -228,8 +251,8 @@ menu. Each exact model ID has three choices:
 - **Enable for Agent** adds an exact user override after warning that metadata cannot create upstream tool support.
 - **Disable for Agent** prevents the model from appearing in Agent model pickers.
 
-The Models tree tooltip identifies the effective source as API metadata, extension metadata, user enabled, user
-disabled, or unknown. Overrides apply to the model ID across all GenStudio provider groups. The guided command does
+Hover over a model to see why Agent tools are available or unavailable. Agent eligibility overrides apply to
+the model ID across all groups and deployments. The guided command does
 not rewrite wildcard patterns because doing so could affect other models; edit wildcard settings directly when such a
 pattern controls the selected ID. Configuration changes rebuild cached metadata and notify VS Code without refetching
 the model catalog.
@@ -241,47 +264,38 @@ available and forward the model's supported reasoning effort levels. It does not
 
 ## Routing And Protocol Switching
 
-Routing precedence:
+The extension reads the models available to your key from `/v1/models`. Hover over a model in **GenStudio** > **Models**
+to see its protocol, tool and image support, and where its token limits came from. On GenStudio Cloud,
+the extension uses built-in model profiles to fill gaps in live metadata. A successful tool
+call alone does not establish that the extension can restore reasoning after a restart.
 
-1. User `genstudio.modelRoutes` pattern match.
-2. Provider-owned route preferences such as the Chat Completions defaults for Kimi K2.x, `kimi-k3`, `kimi-k3.1-pro`, and DeepSeek V4.
-3. Explicit GenStudio model metadata.
-4. Provider-owned catalog metadata.
-5. Conservative OpenAI-compatible fallback.
+| Protocol | `transport` | Path under the gateway root |
+| --- | --- | --- |
+| OpenAI Chat Completions | `openai` | `/v1/chat/completions` |
+| Anthropic Messages | `anthropic` | `/v1/messages` |
+| OpenAI Responses | `responses` | `/v1/responses` |
+| Vertex GenerateContent | `vertex` | `/v1/models/{model}:streamGenerateContent` |
 
-Transport behavior:
+An explicit protocol choice takes priority. Otherwise the extension uses the model's preferred route, metadata
+or model family, falling back to Chat Completions. If the deployment lists protocols in `supported_protocols`
+and omits the preferred route, automatic selection favors a listed protocol with confirmed tool support.
+An omitted protocol is unconfirmed and can still be selected manually. For the selected protocol, explicit
+`protocol_capabilities` flags take priority over generic model metadata, including when a flag is `false`.
 
-- OpenAI-compatible routes call `/chat/completions`.
-- Anthropic routes call `/v1/messages` with `x-api-key` and `anthropic-version`.
-- Vertex routes call `:streamGenerateContent` using the Vertex adapter.
-
-Unsupported endpoint families fail with a clear provider error instead of silently falling back.
-
-For Claude-compatible GenStudio models, use **GenStudio: Switch Model Protocol** from the Command Palette or from a model row in the GenStudio Models view. The command:
-
-- Offers only **OpenAI Chat Completions** and **Anthropic Messages**.
-- Writes an exact `{ pattern: modelId, transport }` override to global `genstudio.modelRoutes`.
-- Places exact overrides before broader matching wildcards and removes duplicate exact entries.
-- Drops stale `baseUrl` from UI-created exact overrides so a protocol change cannot keep an incompatible endpoint.
-- Offers **Reset exact override** when an exact override exists. Reset removes only that exact entry; any matching wildcard or catalog/default route is then shown in the confirmation.
-
-Hover over a model in **Models** to check its protocol, route source (`user`, `metadata`, `catalog`, or `heuristic`), endpoint, visibility and capabilities. The tooltip also shows whether the model and protocol are verified for replay, what reasoning is restored by default and where the token limits came from.
-
-Use `@genstudio /models` to compare route sources and `@genstudio /doctor` to check the total number of overrides and how many target individual models.
+If your deployment supports Responses for a model that defaults to Chat Completions, select **OpenAI Responses** for that model and start a new chat. To set or reset one model's preference, see [Change a model's protocol](#change-a-models-protocol).
 
 ## Thinking mode
 
 The model can return reasoning alongside an answer or a tool call. The extension saves this information separately
 from the visible chat. When you continue the conversation, it matches each reply to the saved reasoning and sends it
-back in the format the model expects. The following combinations were verified on VS Code 1.151.0 Stable
-with the default GenStudio endpoints.
+back in the format the model expects. The following replay settings apply to the default GenStudio endpoints.
 
 | Model | Protocol | What the extension can replay |
 | --- | --- | --- |
 | `kimi-k3`, `kimi-k3.1-pro`, `deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` for ordinary replies and tool calls |
 | `glm-5.3`, `glm-5.4` | Anthropic Messages | Ordered `thinking` blocks and their signatures, when present, for ordinary replies and tool calls |
 
-With the default GenStudio endpoints, the two GLM models above use Anthropic Messages unless you or the catalog specify a different route. To change an existing override, use **GenStudio: Switch Model Protocol**.
+With the default GenStudio endpoints, the two GLM models above normally use Anthropic Messages. To change an existing override, use **GenStudio: Switch Model Protocol**.
 Start a new conversation when changing protocols. An existing Chat Completions history cannot supply the
 signed blocks for Messages.
 
@@ -307,7 +321,7 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
   Adding `deepseek-v4*` yourself also disables thinking for `deepseek-v4.1-flash-1214`.
 - The default replay list in [Configuration](#configuration) covers the models in the table. Adding a new pattern
   only enables replay if the extension already supports that model and protocol.
-- Keep `genstudio.thinkingReplayStore` set to `"localEncrypted"` to restore matching reasoning after a reload. Use the same workspace, API key, endpoint, model, protocol, and conversation. Requests without a usable conversation identifier cannot restore reasoning from disk. Run `@genstudio /doctor` to check the active mode.
+- Keep `genstudio.thinkingReplayStore` set to `"localEncrypted"` to restore matching reasoning after a reload. Use the same workspace, deployment, API key, endpoint, model, protocol, and conversation. Requests without a usable conversation identifier cannot restore reasoning from disk. Run `@genstudio /doctor` to check the active mode.
 - To change how reasoning is saved or remove it for a particular model, see [Manage local reasoning history](#manage-local-reasoning-history).
 
 ### Replay fields by protocol
@@ -319,6 +333,11 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
 - MiniMax split profiles use `reasoning_split: true` and replay `assistant.reasoning_details`.
 - Anthropic Messages uses the original thinking blocks and any matching signatures. The extension restores
   ordinary replies on the two GLM models in the table. Other supported Messages profiles use tool call IDs.
+- **Responses** sends the conversation history with `store: false` and no `previous_response_id`. On reviewed
+  routes, the extension saves matching output items from `response.completed` for ordinary replies and tool
+  calls, including parallel calls. It resends the original items with their IDs, summaries and
+  `encrypted_content` when present. For unmatched turns, the extension sends only visible messages and tool data.
+  Seeing `encrypted_content` in the request confirms client replay. It cannot tell you whether the server used it.
 
 ## Common procedures
 
@@ -358,11 +377,15 @@ than silently changing a rule that may affect other models.
 
 ### Change a model's protocol
 
-Run **GenStudio: Switch Model Protocol** from the Command Palette or a Claude-compatible model row. Choose **OpenAI Chat
-Completions** or **Anthropic Messages**. The command saves an exact global route override for that model. If one already
-exists, choose **Reset exact override** to remove only that entry and return to any matching wildcard, catalog route, or
-provider default. See [Routing And Protocol Switching](#routing-and-protocol-switching) for precedence and endpoint
-behavior.
+1. Run **GenStudio: Switch Model Protocol**. Choose the model under the intended deployment or group.
+2. Choose **OpenAI Chat Completions**, **Anthropic Messages** or **OpenAI Responses**. Use **Reset exact override**
+   to restore automatic selection or the next matching rule. Vertex is available through automatic selection
+   or a `vertex` rule in the default groups' `genstudio.modelRoutes`.
+3. Start a new chat and run `@genstudio /models` to check the selected protocol.
+
+For an additional deployment, the command saves only that model's choice in its profile. For default groups,
+it saves an exact model ID in the user setting `genstudio.modelRoutes`, ahead of matching wildcard rules.
+Changing protocols removes a previous URL override for that exact rule.
 
 ### Manage local reasoning history
 
@@ -396,7 +419,8 @@ Open the Command Palette and type `GenStudio:` to find every extension command:
 | **GenStudio: Exclude GenStudio Model from Provider List** | `genstudio.hideModel`                 | Prompts for an included model, or acts on the selected Models-tree row, and excludes that ID before models are returned to VS Code.       |
 | **GenStudio: Include GenStudio Model in Provider List**   | `genstudio.showModel`                 | Prompts for an excluded model, or acts on the selected Models-tree row, and force-includes that ID even when a hidden pattern matches it. |
 | **GenStudio: Reset GenStudio Provider Model Filters**     | `genstudio.showAllModels`             | Clears `hiddenModels`, `hiddenModelPatterns`, and `visibleModels`, making every discovered model provider-visible.                        |
-| **GenStudio: Switch Model Protocol**                      | `genstudio.switchModelProtocol`       | Prompts for a Claude-compatible model and creates, changes, or resets its exact OpenAI/Anthropic route override.                          |
+| **GenStudio: Switch Model Protocol** | `genstudio.switchModelProtocol` | Select or reset an exact model's protocol in the chosen deployment or default groups. |
+| **GenStudio: Manage Deployments and Accounts** | `genstudio.manageDeployments` | Add a deployment, replace its API key or remove it. |
 | **GenStudio: Configure Agent Eligibility**                | `genstudio.configureAgentEligibility` | Sets an exact model ID to Automatic, Enable for Agent, or Disable for Agent while preserving wildcard settings.                           |
 | **GenStudio: Open GenStudio Settings**                    | `genstudio.openSettings`              | Opens VS Code Settings filtered to `genstudio.*`. It does not manage API keys.                                                            |
 | **GenStudio: Add Provider Group**                         | `genstudio.addProviderGroup`          | Explains Group Name and safe naming choices, then opens VS Code's Language Models window after confirmation.                              |
@@ -422,7 +446,7 @@ Use `@genstudio` for diagnostics. For general chat, select a model in the picker
 
 The Marketplace manifest declares no `enabledApiProposals` and contains no proposed-API launch flags.
 
-The provider uses stable VS Code contribution points plus a small, audited stable-gray surface that is accepted by current VS Code Stable builds:
+The extension uses stable VS Code APIs. It also checks the following optional metadata accepted by current Stable builds.
 
 - `isBYOK` exports Agent-eligible GenStudio models to the Agents-window bridge.
 - `isUserSelectable` keeps eligible GenStudio models visible in the picker.
@@ -432,7 +456,7 @@ The provider uses stable VS Code contribution points plus a small, audited stabl
 These fields are centralized in `src/grayLanguageModelMetadata.ts` and covered by `npm run validate:stable-gray`.
 The guard also checks model identity and reasoning effort support in the Agents window bridge when a local VS Code source checkout is available. Revalidate this surface on every VS Code Stable update.
 
-This extension intentionally avoids hard proposal-gated surfaces:
+The extension does not depend on the following private or proposed features.
 
 - Copilot private commands or extension IDs
 - `chatParticipantAdditions`
@@ -453,9 +477,10 @@ VS Code may leave older extension version folders on disk, but it scans installe
 
 Persistent VS Code state can still affect upgraded installs:
 
-- GenStudio credentials are read only from VS Code provider groups. Add GenStudio through **Manage Models** if no group
-  exists after upgrading from a release that used extension-managed credentials.
-- Current base URLs, `genstudio.modelDiscoveryUrl`, and `genstudio.modelRoutes` remain effective. User-supplied route and discovery overrides are not rewritten.
+- VS Code continues to manage keys for the default groups. Use **GenStudio: Manage Deployments and Accounts**
+  for additional profiles.
+- Existing user-level URLs still apply when `genstudio.gatewayUrl` is empty. See [Configuration](#configuration)
+  before migrating a legacy configuration.
 - Already-open windows may keep the old extension host running until reload.
 
 After upgrading, run:
@@ -465,9 +490,12 @@ After upgrading, run:
 @genstudio /models refresh
 ```
 
-If the diagnostics show an unexpected endpoint or route, check both `genstudio.*` and `infiniai.*` in your user and workspace settings. To restore the default, remove the override under both names and reload the window.
+If the diagnostics show an unexpected endpoint or route, check both `genstudio.*` and `infiniai.*` in **User Settings** for the default groups. To restore the default, remove the override under both names and reload the window.
 
 ### API Key Or Provider Group Needs Attention
+
+For an additional deployment, use **GenStudio: Manage Deployments and Accounts** to replace its key.
+For a default group, follow these steps.
 
 1. Run **GenStudio: Open VS Code Manage Models**.
 2. Open the GenStudio provider-group action menu and select **Update API Key** to replace the secret.
@@ -476,28 +504,28 @@ If the diagnostics show an unexpected endpoint or route, check both `genstudio.*
    **GenStudio**.
 
 Do not look for the key in **GenStudio: Open GenStudio Settings** or `settings.json`; VS Code owns provider-group
-credentials. See [API key management](#api-key-management) for every supported operation.
+credentials. See [API key management](#api-key-management) for default group actions.
 
 ### No Models Appear
 
 Check these in order:
 
-1. Run **GenStudio: Add Provider Group** if no GenStudio group exists. For an existing group, run **GenStudio: Open VS
+1. Check the profile under **GenStudio: Manage Deployments and Accounts**, or run **GenStudio: Add Provider Group** for a new default group. For an existing group, run **GenStudio: Open VS
    Code Manage Models** and use **Update API Key** if its credential may be stale.
 2. Run **GenStudio: Refresh Models**. The operation is cancellable and a failure includes direct **Manage Models** and
    **Open Logs** remedies.
 3. Run `@genstudio /doctor` and verify the provider-group count, discovery endpoint, cache state, and last error.
-4. Clear `genstudio.modelDiscoveryUrl` unless you intentionally use a custom discovery endpoint.
+4. Check the gateway for that deployment. For default groups, check `genstudio.gatewayUrl` before any legacy discovery URL.
 5. Run **GenStudio: Reset GenStudio Provider Model Filters**, then check model visibility in VS Code's Language Models
    window. These are [independent visibility layers](#include-exclude-or-restore-models).
 6. Run **GenStudio: Open GenStudio Logs** for the sanitized discovery error. Reload the window only if the provider group
    itself does not re-resolve.
 
-### Requests Fail For Anthropic Or Vertex Routes
+### Requests fail after switching protocols
 
-Route overrides are exact product behavior. If a route is forced to `anthropic`, the extension sends `/v1/messages`; if it is forced to `vertex`, the extension sends `:streamGenerateContent`. Make sure the configured `baseUrl` matches the selected transport.
-
-For a quick isolation test, remove the matching item from `genstudio.modelRoutes` and let the extension fall back to model metadata or the OpenAI-compatible route.
+Check the deployment and protocol in **Models**. Confirm that the gateway accepts the [corresponding path](#routing-and-protocol-switching).
+Use **GenStudio: Switch Model Protocol** > **Reset exact override** to remove a manual choice.
+For default groups, also check matching wildcards in `genstudio.modelRoutes`.
 
 ### Logs Need To Be Shared
 

@@ -5,7 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [Unreleased] - 0.7.0
+
+### Added
+
+- **GenStudio: Manage Deployments and Accounts** keeps each additional gateway,
+  API key and exact model protocol choice together in VS Code SecretStorage.
+  Each deployment uses its own key for discovery and inference.
+- Native OpenAI Responses support alongside Chat Completions, Anthropic
+  Messages and Vertex GenerateContent. Stateless requests replay matching
+  output items for replies and tool calls, including summaries and encrypted
+  reasoning when provided. Client replay cannot establish how the server uses
+  those fields. No proposed VS Code APIs or environment changes are required.
+- The Models view explains protocol choices, capability sources and token
+  limits. Live protocol declarations can supplement the model catalog.
 
 ### Changed
 
@@ -14,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Use `@genstudio /doctor` to check your setup. Use `genstudio.*` for new
   settings. The extension still reads `infiniai.*` settings and gives explicit
   GenStudio settings priority at the same scope.
+- For default groups, `genstudio.gatewayUrl` replaces legacy URL overrides
+  while retaining protocol preferences. Gateway and routing overrides in
+  workspace settings are ignored. Review trusted settings before moving them
+  to User Settings.
+- The input and output budgets shown to VS Code now add up to one context
+  window. The output reserve is capped at 25% of that window, 32,768 tokens
+  and the provider's output limit.
+- The default local reasoning cache is encrypted. Previous plaintext caches
+  in the active storage directory are removed on upgrade.
 
 ## [0.6.14] - 2026-09-22
 
@@ -376,7 +398,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Stable-safe model picker controls for max output tokens, reasoning effort, and thinking mode. Unset/Empty values send no optional reasoning or thinking parameters; selected reasoning effort is sent on OpenAI-compatible routes only.
 - `InfiniAI: Switch Model Protocol` command and InfiniAI Models tree context action for Claude-compatible models. The UI writes exact per-model `infiniai.modelRoutes` overrides for OpenAI Chat Completions or Anthropic Messages, and can reset the exact override.
-- Generated built-in InfiniAI catalog metadata for richer model families, context windows, route defaults, chat/non-chat filtering, and capability hints. Regenerate it from the static `reports/list-models.json` snapshot with `npm run catalog:normalize`.
+- Generated built-in InfiniAI catalog metadata for richer model families, context windows, route defaults, chat/non-chat filtering, and capability hints.
 
 ### Changed
 

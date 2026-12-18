@@ -30,7 +30,8 @@ Primary runtime surfaces:
 - `src/extension.ts`: activation, command registration, provider registration, participant registration, logging, and invalidation wiring.
 - `src/provider.ts`: VS Code `LanguageModelChatProvider`, model registry cache, request dispatch, diagnostics helpers, cancellation propagation, and retry integration.
 - `src/modelPolicy.ts` and `src/modelCapabilities.ts` resolve discovered capabilities, token budgets, protocol defaults and user overrides. Keep the picker, request path and diagnostics consistent.
-- `src/verifiedReplay.ts` records the exact GenStudio model and protocol pairs verified across restarts.
+- `config/model-profiles.json` holds public runtime defaults for exact model IDs. Include only approved limits, tool protocols, preferences and replay settings. Use fictional IDs for examples of unlisted deployments. Keep service snapshots, credentials, test results and captured payloads out of changes.
+- Run `npm run catalog:sync` and commit the generated TypeScript with profile changes. The offline `npm run catalog:check` verifies both generated catalogs and runs before compilation.
 - `src/replayIdentity.ts`, `src/replayFingerprint.ts`, `src/replayEncryption.ts` and `src/thinkingReplayStore.ts` bind reasoning to the matching conversation and protect persisted records.
 - `src/agentEligibility.ts`: pure exact-ID Agent eligibility override handling used by the Models view.
 - `src/grayLanguageModelMetadata.ts`: centralized Stable-runtime metadata bridge for picker controls and Agents/BYOK.
@@ -161,7 +162,7 @@ These commands use fixtures or print a plan. The cache benchmark compares tool o
 
 - `npm run test:replay:stable` launches isolated VS Code windows. Exercise the supported minimum, last qualified Stable and current Stable. Treat Insiders as an early warning. Record any missing host or registry checks.
 - With explicit authorization, add `-- --live` to the GenStudio or cache command for billable calls. Use `--observe --model ID` with `--live` for manual Copilot Agent acceptance. Read saved reports with `npm run test:replay:report -- FILE`.
-- Before adding a verified pair, check both ordinary and tool turns on the actual wire after restarting. Confirm that new conversations remain isolated. The baseline covers Chat Completions for `kimi-k3`, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214`, plus Messages for `glm-5.3` and `glm-5.4`.
+- Before enabling a replay profile, check both ordinary and tool turns on the actual wire after restarting. Confirm that new conversations remain isolated. The baseline covers Chat Completions for `kimi-k3`, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214`, plus Messages for `glm-5.3` and `glm-5.4`.
 - Treat the host conversation identifier as optional. Skip ambiguous matches. Check edits, branches, compaction, canceled streams, concurrent windows and in-flight writes during cleanup. A wrong-context replay blocks release.
 - Keep `/doctor` summaries free of request bodies, reasoning, signatures, credentials and raw session identifiers. The latest request may belong to another chat or a background task.
 

@@ -2,6 +2,8 @@
 
 安装扩展后，您可以在 VS Code Chat 中使用 GenStudio 模型，运行 `@genstudio /doctor` 检查配置。扩展使用稳定的 VS Code API，无需单独安装 `github.copilot-chat` 扩展，也不依赖 Copilot 私有 API。Marketplace 清单未声明 proposed API 依赖。即使运行时未检测到 `LanguageModelThinkingPart`，扩展也能正常回传 `reasoning_content`。
 
+**0.7.0 尚未发布。** 本文介绍开发版的用法，Marketplace 上的版本可能没有下文中的部分命令。
+
 **从 InfiniAI 升级**后，原有分组和已保存的 API Key 仍可使用，无需重命名显示为 `InfiniAI` 的分组。扩展会自动读取原有的 `infiniai.*` 设置。同一作用域内新旧设置同时存在时，优先使用您指定的 `genstudio.*` 值。在 Chat 中请使用 `@genstudio`。原有快捷键仍然有效，添加快捷键时请使用 [GenStudio 命令 ID](#命令参考)。
 
 ## 文档导航
@@ -9,6 +11,7 @@
 - [快速开始](#快速开始)
 - [提供方分组与 Group Name](#提供方分组与-group-name)
 - [API Key 管理](#api-key-管理)
+- [添加部署或账号](#添加部署或账号)
 - [配置](#配置)
 - [模型控制项与 Agents](#模型选择器控制项)
 - [路由与协议切换](#路由与协议切换)
@@ -20,16 +23,15 @@
 
 ## 快速开始
 
-1. 从 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=drewzhao.infiniai-copilot) 安装扩展。
+1. 要使用 0.7.0，请运行开发版，或通过 **Extensions: Install from VSIX...** 安装该版本的 VSIX 文件。已发布的版本可从 [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=drewzhao.infiniai-copilot) 安装。
 2. 打开命令面板，在 macOS 上按 `Cmd+Shift+P`，在 Windows/Linux 上按 `Ctrl+Shift+P`，运行 **GenStudio: 添加提供方分组**。阅读 Group Name 说明后选择 **打开语言模型**。
 3. 在 Language Models 窗口中选择 **Add Models** > **GenStudio**。
 4. 只使用一个 API Key 时保留默认 **Group Name** `GenStudio`；使用多个 Key 时输入 `Work`、`Personal` 等用途名称。随后在单独的提示框中输入 GenStudio API Key。
 5. 返回 Chat，从模型选择器中选择 GenStudio 模型。
 
-使用[已验证的 GenStudio 模型](#为思考模型避免-http-400)时，保留默认设置即可。扩展会自动选择协议和推理参数。重启 VS Code 稳定版后，您可以继续原来的对话，无需额外设置系统环境变量。
+使用[内置了推理回传设置的模型](#为思考模型避免-http-400)时，保留默认设置即可。扩展会自动选择协议和推理参数。重启 VS Code 稳定版后，您可以继续原来的对话，无需额外设置系统环境变量。
 
-GenStudio 凭据只来自 VS Code 提供方分组。提供方会立即返回缓存模型，并在后台执行模型发现，因此上游
-超时或失败不会阻塞 VS Code 的共享提供方队列。需要显式重试时，运行可取消的 **GenStudio: 刷新模型列表**。
+如果还要连接另一个网关，请[添加部署](#添加部署或账号)，为它单独设置 API Key。扩展会先显示缓存中的模型，再在后台更新列表。要手动重试，请运行 **GenStudio: 刷新模型列表**。
 
 ### 提供方分组与 Group Name
 
@@ -41,11 +43,11 @@ API 字段，不会发送给 GenStudio，也不会影响请求或 API Key 是否
 - 不要把 API Key 或其他秘密写入 Group Name；这个标签会显示在 VS Code UI 和非秘密配置中。
 - 可通过提供方分组菜单中的 **Rename Group** 修改标签。重命名不会修改 API Key 或上游账户。
 
-VS Code 自己绘制 Group Name 提示框，扩展无法为该弹窗添加说明文字。因此建议先运行 **GenStudio: 添加提供方分组**；该命令会在打开 Language Models 前解释输入内容和安全注意事项。标准模型选择器会保留
-分组与凭据绑定，但 Agents 窗口无法可靠区分两个分组中相同的模型 ID，因此 Agent 场景中同一模型只应
-使用一个 GenStudio 分组。
+通过 **Language Models** 添加的分组各自保存 API Key，共用默认网关和协议设置。VS Code 1.130 的 Agents 窗口可能无法区分不同分组中的同名模型。使用该版本时，请只在一个分组中添加同一模型。
 
 ### API Key 管理
+
+使用默认网关时，请在 VS Code 的 **Language Models** 窗口管理分组和 API Key。
 
 | 目标 | 操作 |
 | --- | --- |
@@ -56,8 +58,15 @@ VS Code 自己绘制 Group Name 提示框，扩展无法为该弹窗添加说明
 | 删除 API Key 和分组 | 在分组菜单中选择 **Delete** 并确认。 |
 | 完全重置 | 删除分组，再通过 **Add Models** > **GenStudio** 重新创建。 |
 
-扩展没有单独的设置、删除、退出或重置 API Key 命令。**GenStudio: 打开 GenStudio 设置** 只打开
-普通 `genstudio.*` 设置，不能读取或修改提供方分组中的秘密。
+### 添加部署或账号
+
+要同时使用 GenStudio 公有云和公司内部的网关，或为另一个账号单独选择协议，可以为它添加一份独立配置。例如，两个网关都有同一款模型时，您可以只更改公司网关中这款模型使用的协议。
+
+1. 运行 **GenStudio: 管理部署和账号**，选择 **添加部署或账号**。
+2. 输入便于辨认的名称，再填写可信的 HTTPS 网关根地址，例如 `https://gateway.example.com/maas`。请省略 `/v1/messages` 等具体接口路径。
+3. 核对提示框中的网关地址，输入该部署的 API Key。返回 Chat，选择名称旁标有该部署名称的模型。
+
+扩展将这份配置和 API Key 保存在 VS Code 的安全存储（SecretStorage）中。同一部署内，获取模型列表和通过各协议调用模型共用一个 API Key。扩展不会自动改用其他部署的密钥。要更换密钥或删除部署，请再次运行该命令，选中相应的部署，再选择**更换 API Key** 或**移除部署**。要更换网关地址，请新建一份配置。
 
 ### GenStudio 入口
 
@@ -85,11 +94,11 @@ npm run lint
 npx prettier --check .
 npm run compile
 npm test
-npm run catalog:normalize
+npm run catalog:check
 npm run build
 ```
 
-`npm run catalog:normalize` 调用 `scripts/normalize-genstudio-catalog.mjs` 解析静态快照 `reports/list-models.json`，重新生成 `src/generated/genstudioCatalogMetadata.generated.ts` 和 `reports/genstudio-model-metadata.generated.json`。扩展运行时使用内置模型元数据，无需拉取快照。
+更新公开的模型配置 `config/model-profiles.json` 或内置元数据 `reports/genstudio-model-metadata.generated.json` 后，运行 `npm run catalog:sync` 重新生成 TypeScript 文件。只需检查文件是否一致时，运行 `npm run catalog:check`。这两个命令都只读取当前仓库中的输入文件，可以离线运行。
 
 本地运行扩展：
 
@@ -108,18 +117,17 @@ npm run build
 
 ## 配置
 
-常用设置：
+使用 GenStudio 公有云时，保留默认网关地址 `https://cloud.infini-ai.com/maas` 即可。要为通过 **Language Models** 添加的**所有分组**更换网关，请在 VS Code **用户设置**中填写 `genstudio.gatewayUrl`。更换前请确认每个分组的密钥都适用于这个网关。要同时使用多个网关，请[添加部署](#添加部署或账号)。
 
-- `genstudio.baseUrl`: OpenAI 兼容 API 基础 URL。默认值为 `https://cloud.infini-ai.com/maas/v1`。
-- `genstudio.anthropic.baseUrl`: Anthropic 兼容 API 基础 URL。默认值为 `https://cloud.infini-ai.com/maas`。
-- `genstudio.modelDiscoveryUrl`: 可选的模型发现绝对 URL。为空时使用 `https://cloud.infini-ai.com/maas/v1/models`。
+- `genstudio.gatewayUrl` 填写网关根地址，末尾的 `/v1` 可以省略。扩展会据此生成模型列表和所有协议的接口地址，忽略下列旧版地址设置和 `genstudio.modelRoutes` 中的 `baseUrl`，保留原先选定的协议。
+- 该项留空时，Chat Completions、Responses 和 Vertex 使用 `genstudio.baseUrl`，Messages 使用 `genstudio.anthropic.baseUrl`。扩展默认在 Chat Completions 基础地址后追加 `/models` 获取模型列表，也可通过 `genstudio.modelDiscoveryUrl` 单独指定模型列表地址。
+- 工作区设置中的网关地址和路由规则不生效。原先在项目中配置过这些内容的用户，请先确认地址可信，再将需要保留的设置移至**用户设置**。
 - `genstudio.modelDiscoveryTimeoutMs`: 完整模型发现超时，包括响应体下载与解析。默认 15 秒。
 - `genstudio.modelCacheTtlMs`: 模型发现缓存 TTL，单位毫秒。设为 `0` 表示每次请求都刷新。
-- `genstudio.modelRoutes`: 可选模型路由覆盖。每项支持 `pattern`、`transport`（`"openai"`、`"anthropic"` 或 `"vertex"`）以及可选 `baseUrl`。**GenStudio: 切换模型协议** 命令是编辑精确 OpenAI/Anthropic 单模型覆盖的更安全入口。
+- `genstudio.modelRoutes` 为默认分组指定模型使用的协议。扩展使用第一条匹配模型 ID 的 `pattern` 规则中的 `transport` 值。详见[路由与协议切换](#路由与协议切换)。
 - `genstudio.imageInputModels`: 为匹配的模型 ID 强制启用图片输入能力。支持 `*` 通配符。
 - `genstudio.disableImageInputModels`: 为匹配的模型 ID 强制禁用图片输入能力。支持 `*` 通配符。
-- `genstudio.toolCallingModels`: 为匹配的模型 ID 强制启用工具调用和 VS Code Agent 可用性。扩展已为通过
-  工具调用与工具结果回放探测的精确模型 ID 提供基于证据的默认值，并在 API 未声明能力时默认把所有
+- `genstudio.toolCallingModels`: 为匹配的模型 ID 强制启用工具调用和 VS Code Agent 可用性。当 API 未声明工具调用能力时，扩展按模型 ID 和协议查询内置配置，并默认将所有
   `claude-*` 模型标记为 Agent 可用。精确覆盖建议使用 **GenStudio: 配置 Agent 可用性**；高级
   通配符可直接编辑此设置。Claude 系列默认值只控制选择器资格，不保证每条 GenStudio 上游路由当前可用。
 - `genstudio.disableToolCallingModels`: 为匹配的模型 ID 强制禁用工具调用和 Agent 可用性，优先级高于
@@ -135,14 +143,10 @@ npm run build
 
 ## 模型选择器控制项
 
-扩展会在 VS Code 模型选择器中提供稳定安全的模型控制项：
+在 **Manage Models** 中可以查看和调整模型设置。
 
-- **Max output tokens** 在 **Manage Models** 中限制回复长度。选择模型默认值时不会发送上限；超过模型当前
-  最大值的旧设置会被忽略。
-- **Prompt budget** 与提供方标称的绝对最大补全窗口分开公告。长上下文模型会为交互式聊天保留 16K 的
-  实际输出预留，避免仅因提供方允许超大补全而导致 Copilot Chat 过早压缩。公告的以及默认请求的输出上限
-  还会进一步封顶在实际值 32768 token，即使提供方发布的输出上限等于整个上下文窗口；显式的逐模型配置
-  仍可选择提供方的完整输出上限。
+- **Max output tokens** 用于限制回复长度，最高可设为模型支持的输出上限。已保存的值超过当前上限时，扩展会忽略该值。
+- **输入和输出预算**共用一个上下文窗口。扩展最多为输出预留四分之一的上下文，且不超过 32,768 个 Token 或模型的输出上限。未获取到输出上限时，按 4,096 计算。其余 Token 留给输入。例如，上下文长度为 128,000、输出上限为 64,000 时，VS Code 显示的输入和输出预算分别为 96,000 和 32,000。请求中实际发送的输出限制取决于协议和 **Max output tokens** 设置。
 - **Reasoning effort** 用于设置推理强度。通过 Chat Completions 使用 `kimi-k3.1-pro` 或 `deepseek-v4.1-flash-1214` 时，可选择 `Low`、`Medium`、`High` 或 `Max`。保留 **Automatic** 时，扩展会省略 `reasoning_effort`，由服务端决定推理强度。
   使用同一协议时，`kimi-k3`、GLM-5.3 和 GLM-5.3-flash 提供 `Low`、`High` 和 `Max`，默认值为 `Max`。
   `deepseek-v4.1-flash`、`deepseek-v4-flash-0731` 和 `deepseek-v4-pro-0813` 提供 `Low`、`High` 和 `Max`，开启思考后默认使用 `High`。
@@ -157,7 +161,7 @@ VS Code 在模型发现返回配置 schema 后渲染这些控制项。修改后�
 
 Vertex 路由会把最大输出 token 映射到 `generationConfig.maxOutputTokens`。
 
-这些控制项使用 VS Code Stable 当前运行时接受的模型配置表面，不需要在扩展清单中声明 proposed API。
+这些选项可在 VS Code 稳定版中使用，无需启用提案阶段的 API。
 
 ### Agents 窗口
 
@@ -172,52 +176,44 @@ ID。未知模型保持不可用。
   工具能力。
 - **Disable for Agent** 阻止该模型 ID 出现在 Agent 选择器中。
 
-模型树 tooltip 会显示有效来源：API metadata、extension metadata、user enabled、user disabled 或
-unknown。覆盖对所有 GenStudio 分组中的同一模型 ID 生效。命令不会静默改写通配符；如果通配符阻止所选
+将鼠标指针移到模型上，可以查看 Agent 工具是否可用及原因。手动更改 Agent 可用性会影响所有分组和部署中相同 ID 的模型。命令不会静默改写通配符；如果通配符阻止所选
 结果，它会引导用户打开设置。能力更改只在本地重建缓存元数据，不会重新请求模型目录。
 
 打开 Agents 窗口前，可以在 **Manage Models** 中设置思考模式、推理强度和输出上限。VS Code 1.130 的 Agents 窗口不显示这些选项，还会用 `vendor/model` 标识模型。使用该版本时，请避免在多个 GenStudio 分组中添加同一模型。VS Code 1.151 可以在模型标识中保留已有的分组名，也能传递模型支持的推理强度选项。其他模型设置仍请在 **Manage Models** 中配置。
 
 ## 路由与协议切换
 
-路由优先级：
+扩展通过 `/v1/models` 获取当前密钥可用的模型列表。在 **GenStudio** 的**模型**视图中，将鼠标指针移到模型上，可以查看所用协议、工具调用和图片输入能力，以及上下文长度和输出上限的来源。使用公有云时，扩展会根据内置的模型配置补充接口未提供的信息。工具调用成功，只能说明该模型能调用工具。重启后能否回传历史推理，需要单独验证。
 
-1. 用户配置的 `genstudio.modelRoutes` 模式匹配。
-2. 扩展为模型指定的默认协议。例如，Kimi K2 系列、`kimi-k3`、`kimi-k3.1-pro` 和 DeepSeek V4 系列默认使用 Chat Completions。
-3. GenStudio 模型元数据中的显式信息。
-4. 提供方维护的模型目录元数据。
-5. 保守回退到 OpenAI 兼容路由。
+| API 协议 | `transport` 值 | 网关根地址后的路径 |
+| --- | --- | --- |
+| OpenAI Chat Completions | `openai` | `/v1/chat/completions` |
+| Anthropic Messages | `anthropic` | `/v1/messages` |
+| OpenAI Responses | `responses` | `/v1/responses` |
+| Vertex GenerateContent | `vertex` | `/v1/models/{model}:streamGenerateContent` |
 
-传输行为：
+扩展优先使用您指定的协议。未指定时，扩展根据该模型的优先协议、模型信息或模型系列选择，无法确定时使用 Chat Completions。如果部署通过 `supported_protocols` 声明了部分协议，且首选协议不在其中，扩展会优先选择列表中已确认支持工具调用的协议。未列出的协议仍可手动选择。所选协议的 `protocol_capabilities` 声明优先于模型通用的能力标记，包括明确返回 `false` 的情况。
 
-- OpenAI 兼容路由调用 `/chat/completions`。
-- Anthropic 路由调用 `/v1/messages`，并使用 `x-api-key` 和 `anthropic-version`。
-- Vertex 路由通过 Vertex 适配器调用 `:streamGenerateContent`。
+### 为单个模型切换协议
 
-未实现的 endpoint family 会明确失败，不会静默回退。
+例如，某个模型默认使用 Chat Completions，而您的部署也支持 Responses。您可以按以下步骤为该模型选择 **OpenAI Responses**。
 
-对于 Claude 兼容的 GenStudio 模型，可以从命令面板或 GenStudio 模型树行中运行 **GenStudio: 切换模型协议**。该命令会：
+1. 运行 **GenStudio: 切换模型协议**，根据部署名或分组名选中对应的模型。
+2. 选择 **OpenAI Chat Completions**、**Anthropic Messages** 或 **OpenAI Responses**。要撤销这次选择，请选择 **重置精确覆盖**，让其他匹配的规则或默认设置生效。Vertex 可由扩展自动选择，也可在默认分组的 `genstudio.modelRoutes` 中指定 `vertex`。
+3. 新建对话，运行 `@genstudio /models` 核对所用协议。
 
-- 只暴露 **OpenAI Chat Completions** 和 **Anthropic Messages** 两种选择。
-- 向全局 `genstudio.modelRoutes` 写入精确 `{ pattern: modelId, transport }` 覆盖。
-- 把精确覆盖放在更宽泛的通配符规则之前，并移除重复的精确规则。
-- 对 UI 创建的精确覆盖移除旧 `baseUrl`，避免协议切换后仍使用不匹配的端点。
-- 当已有精确覆盖时提供 **Reset exact override**。重置只删除该精确项；之后会在确认信息中展示匹配的通配符或目录/默认路由。
-
-在**模型**视图中，将鼠标指针移到模型上，可查看当前协议、路由来源（`user`、`metadata`、`catalog` 或 `heuristic`）、端点类型、可见性和模型能力。提示中还会显示该模型与协议组合是否已验证、默认会回传哪些推理内容，以及上下文长度和输出上限的来源。
-
-运行 `@genstudio /models` 可对比各模型的路由来源，运行 `@genstudio /doctor` 可查看已设置的路由规则总数，以及其中针对单个模型的规则数。
+如果是通过**管理部署和账号**添加的模型，切换协议只影响当前部署下的这款模型。对于默认分组，命令会将模型 ID 写入用户设置 `genstudio.modelRoutes`，排在匹配的通配符规则之前。更换协议时，扩展会移除这条规则中原先指定的 `baseUrl`。
 
 ## 为思考模型避免 HTTP 400
 
-模型在回答问题或请求调用工具时，可能会同时返回推理内容。扩展会单独保存这些内容。继续对话时，扩展会找出每条回复对应的推理内容，按模型要求的格式一并发回。以下组合已在 VS Code 1.151.0 稳定版和 GenStudio 默认服务地址下验证。
+模型在回答问题或请求调用工具时，可能会同时返回推理内容。扩展会单独保存这些内容。继续对话时，扩展会找出每条回复对应的推理内容，按模型要求的格式一并发回。使用 GenStudio 默认服务地址时，以下模型和协议组合有内置的回传设置。
 
 | 模型 | API 协议 | 普通回复和工具调用可回传的内容 |
 | --- | --- | --- |
 | `kimi-k3`、`kimi-k3.1-pro`、`deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` 中的推理正文 |
 | `glm-5.3`、`glm-5.4` | Anthropic Messages | 按原顺序排列的 `thinking` 内容块，以及模型返回的签名 |
 
-使用默认 GenStudio 地址时，上表中的两款 GLM 模型默认使用 Anthropic Messages。您或模型目录指定的协议优先。要更改已有的协议设置，请运行 **GenStudio: 切换模型协议**。切换协议后，请新建会话。原来通过 Chat Completions 保存的推理正文无法用来还原 Messages 所需的签名。
+使用默认 GenStudio 地址时，上表中的两款 GLM 模型通常使用 Anthropic Messages。要更改已有的协议设置，请运行 **GenStudio: 切换模型协议**。切换协议后，请新建会话。原来通过 Chat Completions 保存的推理正文无法用来还原 Messages 所需的签名。
 
 恢复工具调用的推理内容时，扩展会核对调用 ID、工具名称、参数和此前的对话。恢复普通回复的推理内容时，扩展会核对回复文字和此前的对话。无法确认对应关系时，扩展会跳过这条记录。允许缺少历史推理的模型可以继续对话。部分模型要求在提交工具结果时带回此前的推理内容，缺少时可能会报以下错误。
 
@@ -239,7 +235,7 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 
 上表中的模型已列入[默认回传列表](#配置)。手动将其他模型添加到 `genstudio.enableThinkingRoundTripForModels` 前，请确认扩展已支持该模型在所选协议下的推理回传。
 
-要在重载后恢复推理历史，请保留 `genstudio.thinkingReplayStore` 的默认值 `"localEncrypted"`，并在同一工作区使用相同的 API Key、服务地址、模型和协议继续原会话。无法识别会话的请求不能从磁盘恢复推理历史。
+要在重载后恢复推理历史，请保留 `genstudio.thinkingReplayStore` 的默认值 `"localEncrypted"`，并在同一工作区使用相同的部署、API Key、服务地址、模型和协议继续原会话。无法识别会话的请求不能从磁盘恢复推理历史。
 
 运行 `@genstudio /doctor` 可查看推理历史的保存方式，以及最近一次请求中普通回复和工具调用的推理回传情况。请先核对模型，最近一次请求也可能来自后台任务。诊断摘要不显示消息正文，也无法判断模型是否使用了回传的推理内容。
 
@@ -248,6 +244,7 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 - 通过 Chat Completions 接入支持回传的 MiMo、DeepSeek、GLM、Kimi 和 Qwen 模型时，扩展会回传 `assistant.reasoning_content`。部分模型还需要单独设置保留推理历史的参数，例如 GLM 的 `thinking.clear_thinking: false`、Kimi K2.6 的 `thinking.keep: "all"` 和 Qwen 的 `preserve_thinking: true`。使用 `kimi-k3` 和 `kimi-k3.1-pro` 时，扩展会省略 `thinking.keep`。
 - 使用 MiniMax 的分离推理模式时，扩展会发送 `reasoning_split: true`，并回传 `assistant.reasoning_details`。
 - 通过 Anthropic Messages 接入时，扩展会回传原有的推理内容块和对应的签名。上表中的两款 GLM 模型还支持回传普通回复的推理内容。其他支持回传的 Messages 模型按工具调用 ID 恢复推理内容。
+- 通过 Responses 接入时，扩展设置 `store: false`，每次请求都带上会话历史，省略 `previous_response_id`。对于已审核的模型和协议组合，扩展会从 `response.completed` 保存普通回复和工具调用的原始输出项，包括并行工具调用。匹配成功时，扩展会原样发回这些输出项，保留其中的 ID、摘要和 `encrypted_content`。对于没有匹配记录的那一轮，扩展只发送可见的历史消息和工具数据。请求中带有 `encrypted_content` 只能证明扩展已回传该字段，服务端是否用它恢复推理仍需单独确认。
 
 ## 管理本地推理历史
 
@@ -275,7 +272,8 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 | **GenStudio: 从 GenStudio 提供方列表中排除模型** | `genstudio.hideModel` | 在扩展返回模型给 VS Code 前排除所选模型 ID。 |
 | **GenStudio: 在 GenStudio 提供方列表中包含模型** | `genstudio.showModel` | 包含所选模型 ID，并覆盖匹配的隐藏模式。 |
 | **GenStudio: 重置 GenStudio 提供方模型筛选** | `genstudio.showAllModels` | 清除显式包含、排除和隐藏模式，使所有已发现模型在提供方层可见。 |
-| **GenStudio: 切换模型协议** | `genstudio.switchModelProtocol` | 创建、修改或重置精确模型的 OpenAI/Anthropic 路由覆盖。 |
+| **GenStudio: 切换模型协议** | `genstudio.switchModelProtocol` | 为选定部署或默认分组中的单个模型指定协议或恢复默认选择。 |
+| **GenStudio: 管理部署和账号** | `genstudio.manageDeployments` | 添加部署、更换该部署的 API Key 或删除部署。 |
 | **GenStudio: 配置 Agent 可用性** | `genstudio.configureAgentEligibility` | 把精确模型 ID 设置为 Automatic、Enable for Agent 或 Disable for Agent。 |
 | **GenStudio: 打开 GenStudio 设置** | `genstudio.openSettings` | 打开 `genstudio.*` 设置；不管理 API Key。 |
 | **GenStudio: 添加提供方分组** | `genstudio.addProviderGroup` | 解释 Group Name 与安全命名，然后打开 Language Models。 |
@@ -295,7 +293,7 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 
 Marketplace 清单不声明任何 `enabledApiProposals`，也不包含 proposed API 启动标志。
 
-提供方使用稳定的 VS Code contribution point，同时使用一小组经过审计、当前 VS Code Stable 运行时接受的稳定灰色表面：
+扩展使用 VS Code 稳定版的扩展接口。以下字段已在稳定版中核对，后续版本仍可能调整。
 
 - `isUserSelectable` 让符合条件的 GenStudio 模型默认出现在模型选择器中。
 - `configurationSchema` 提供最大输出 token、reasoning effort 和 thinking mode 等模型选择器控制项。
@@ -304,7 +302,7 @@ Marketplace 清单不声明任何 `enabledApiProposals`，也不包含 proposed 
 
 这些字段集中在 `src/grayLanguageModelMetadata.ts`，并由 `npm run validate:stable-gray` 验证。
 
-本扩展刻意避免硬性 proposed API 表面：
+扩展不依赖以下命令、标识或提案阶段的 API。
 
 - Copilot 私有命令或扩展 ID
 - `chatParticipantAdditions`
@@ -315,17 +313,7 @@ Marketplace 清单不声明任何 `enabledApiProposals`，也不包含 proposed 
 - `isDefault`
 - `editTools`
 
-源码保留了面向开发/自定义宿主的 `LanguageModelThinkingPart` 运行时探测，但 replay 正确性和 HTTP 400 缓解不依赖 proposed API。
-
-## 调试
-
-如果 GenStudio 模型没有出现：
-
-1. 运行 `@genstudio /doctor`。
-2. 查看 `GenStudio` 输出通道。
-3. 打开 **VS Code 管理模型**，确认 GenStudio 提供方分组存在；必要时使用 **Update API Key**。
-4. 检查 `genstudio.modelDiscoveryUrl` 和路由覆盖配置。
-5. 运行 **GenStudio: 刷新模型列表**。只有提供方分组本身未重新解析时才需要重载窗口。
+扩展会检测开发环境或自定义宿主是否提供 `LanguageModelThinkingPart`。即使宿主没有提供此字段，也可以回传历史推理。
 
 ## 故障排查
 
@@ -335,9 +323,8 @@ VS Code 可能会在磁盘上保留旧扩展版本目录，但它会按扩展标
 
 升级后仍会保留的 VS Code 状态可能影响行为：
 
-- GenStudio 凭据只从 VS Code 提供方分组读取。从使用扩展自管凭据的旧版本升级后，如果没有提供方
-  分组，请通过 **管理模型** 添加 GenStudio。
-- 当前基础 URL、`genstudio.modelDiscoveryUrl` 和 `genstudio.modelRoutes` 仍会生效。扩展不会改写用户提供的路由或模型发现覆盖。
+- 默认分组的 API Key 仍由 VS Code 管理。要管理单独添加的部署，请运行 **GenStudio: 管理部署和账号**。
+- `genstudio.gatewayUrl` 留空时，原有用户设置中的地址仍然有效。要迁移旧设置，请先查看[配置](#配置)。
 - 已打开窗口可能继续运行旧的扩展主机，直到重新加载窗口。
 
 升级后建议运行：
@@ -347,18 +334,16 @@ VS Code 可能会在磁盘上保留旧扩展版本目录，但它会按扩展标
 @genstudio /models refresh
 ```
 
-如果诊断结果中的端点或路由与预期不符，请检查用户设置和工作区设置中的 `genstudio.*` 和 `infiniai.*`。要恢复默认值，请删除新旧名称下的对应配置并重新加载窗口。
+如果诊断结果中的端点或路由与预期不符，请检查默认分组的用户设置中的 `genstudio.*` 和 `infiniai.*`。要恢复默认值，请删除新旧名称下的对应配置并重新加载窗口。
 
 ### 没有模型出现
 
 按以下顺序检查：
 
-1. 打开 **VS Code 管理模型**，按需添加 GenStudio，并确认提供方分组的 API Key。
-2. 运行 `@genstudio /doctor`，检查提供方分组状态、模型发现端点、思考回放缓存（模式、条目数、大小）和最近错误。
-3. 清空 `genstudio.modelDiscoveryUrl`，除非您明确需要自定义模型发现端点。
-4. 临时清空 `genstudio.modelRoutes`，排除错误路由覆盖的影响。
-5. 运行 **GenStudio: 刷新模型列表**。该操作可取消；失败提示会直接提供 **管理模型** 和 **打开日志**
-   补救入口。
+1. 对于单独添加的部署，运行 **GenStudio: 管理部署和账号**，核对网关地址，必要时更换密钥。
+2. 对于默认分组，打开 **VS Code 管理模型**，确认提供方分组和 API Key。检查 `genstudio.gatewayUrl`，该项留空时再检查旧版地址设置。
+3. 运行 **GenStudio: 刷新模型列表**。如果刷新失败，运行 `@genstudio /doctor` 查看最近一次错误。
+4. 如果刷新成功但仍找不到模型，请检查扩展的模型筛选设置和 VS Code 中的模型可见性。
 
 ### 普通选择器中可见，但 Agents 中缺失
 
@@ -370,11 +355,9 @@ VS Code 可能会在磁盘上保留旧扩展版本目录，但它会按扩展标
 
 模型可被选择只说明 VS Code 接受了能力元数据；如果 GenStudio 上游渠道不可用或协议不兼容，请求仍可能失败。
 
-### Anthropic 或 Vertex 路由请求失败
+### 切换协议后请求失败
 
-路由覆盖会直接决定实际请求形态。如果路由被强制为 `anthropic`，扩展会发送 `/v1/messages`；如果路由被强制为 `vertex`，扩展会发送 `:streamGenerateContent`。请确认配置的 `baseUrl` 与选择的 transport 匹配。
-
-快速隔离问题时，可以删除 `genstudio.modelRoutes` 中匹配的项目，让扩展回退到模型元数据或 OpenAI 兼容路由。
+在**模型**视图中核对部署和所选协议，确认网关支持[该协议对应的接口路径](#路由与协议切换)。运行 **GenStudio: 切换模型协议**，选择 **重置精确覆盖** 撤销手动选择。使用默认分组时，还需检查 `genstudio.modelRoutes` 是否有匹配的通配符规则。
 
 ### 需要共享日志
 
