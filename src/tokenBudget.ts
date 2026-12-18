@@ -1,18 +1,10 @@
-export const PRACTICAL_OUTPUT_RESERVE_TOKENS = 16384;
-export const PRACTICAL_OUTPUT_RESERVE_CONTEXT_RATIO = 0.25;
-/**
- * Practical cap for the advertised (and Anthropic-route default request) max
- * output tokens. Catalog entries like kimi-k3 publish max_output_length equal
- * to the full context window; passing that through makes maxInput+maxOutput
- * ≈ 2× the real window, which breaks consumers that derive a context window
- * by summing the two (VS Code agents-window BYOK bridge). The OpenAI route
- * sends no max_tokens by default; explicit per-model configuration may still
- * exceed this cap.
- */
+/** VS Code adds the two advertised limits to obtain the context window. */
 export const PRACTICAL_MAX_OUTPUT_TOKENS = 32768;
+export const PRACTICAL_OUTPUT_RESERVE_CONTEXT_RATIO = 0.25;
+export const FALLBACK_OUTPUT_TOKENS = 4096;
 
 function finitePositiveInteger(value: number | undefined): number | undefined {
-	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+	if (typeof value !== "number" || !Number.isFinite(value) || value < 1) {
 		return undefined;
 	}
 	return Math.floor(value);
@@ -26,10 +18,13 @@ export function computePracticalOutputReserve(
 	if (!context || context <= 1) {
 		return 0;
 	}
-	const maxProviderReserve = finitePositiveInteger(providerMaxOutputTokens) ?? PRACTICAL_OUTPUT_RESERVE_TOKENS;
-	const ratioReserve = Math.floor(context * PRACTICAL_OUTPUT_RESERVE_CONTEXT_RATIO);
-	const reserve = Math.min(maxProviderReserve, PRACTICAL_OUTPUT_RESERVE_TOKENS, ratioReserve, context - 1);
-	return Math.max(0, reserve);
+	// Some providers report the entire context as the maximum completion.
+	// Keep room for a prompt on smaller models too.
+	return Math.min(
+		finitePositiveInteger(providerMaxOutputTokens) ?? FALLBACK_OUTPUT_TOKENS,
+		PRACTICAL_MAX_OUTPUT_TOKENS,
+		Math.max(1, Math.floor(context * PRACTICAL_OUTPUT_RESERVE_CONTEXT_RATIO))
+	);
 }
 
 export function computeAdvertisedMaxInputTokens(
@@ -37,23 +32,18 @@ export function computeAdvertisedMaxInputTokens(
 	providerMaxOutputTokens: number | undefined
 ): number | undefined {
 	const context = finitePositiveInteger(contextLength);
-	if (!context) {
-		return undefined;
-	}
-	return Math.max(1, context - computePracticalOutputReserve(context, providerMaxOutputTokens));
+	return context && context - computePracticalOutputReserve(context, providerMaxOutputTokens);
 }
 
 export function computeLanguageModelTokenBudget(
 	contextLength: number,
 	providerMaxOutputTokens: number | undefined,
-	fallbackMaxOutputTokens: number
+	fallbackMaxOutputTokens = FALLBACK_OUTPUT_TOKENS
 ): { maxInputTokens: number; maxOutputTokens: number } {
 	const context = finitePositiveInteger(contextLength) ?? 1;
-	const maxOutputTokens = Math.min(
-		finitePositiveInteger(providerMaxOutputTokens) ?? finitePositiveInteger(fallbackMaxOutputTokens) ?? 1,
-		PRACTICAL_MAX_OUTPUT_TOKENS
+	const maxOutputTokens = computePracticalOutputReserve(
+		context,
+		finitePositiveInteger(providerMaxOutputTokens) ?? finitePositiveInteger(fallbackMaxOutputTokens) ?? 1
 	);
-	const maxInputTokens =
-		computeAdvertisedMaxInputTokens(context, providerMaxOutputTokens) ?? Math.max(1, context - maxOutputTokens);
-	return { maxInputTokens, maxOutputTokens };
+	return { maxInputTokens: context - maxOutputTokens, maxOutputTokens };
 }

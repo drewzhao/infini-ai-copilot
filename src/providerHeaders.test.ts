@@ -364,7 +364,7 @@ describe("GenStudioChatModelProvider model metadata", () => {
 		);
 
 		assert.equal(info.capabilities.imageInput, true);
-		assert.equal(info.maxInputTokens, 1032192);
+		assert.equal(info.maxInputTokens, 1015808);
 		// Advertised output is capped so maxInput+maxOutput stays near the real
 		// 1M context window (consumers like the agents-window BYOK bridge derive
 		// a context window by summing the two). The catalog's 1M output ceiling
