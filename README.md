@@ -1,12 +1,12 @@
 # GenStudio Provider for Copilot
 
-[简体中文](README.zh.md) · [What’s new in 0.7.0](CHANGELOG.md) · 2026-12-18
+[简体中文](README.zh.md) · [What’s new in 0.7.1](CHANGELOG.md) · 2026-12-19
 
 Use your GenStudio API key to chat with a model in VS Code or ask an Agent to work with your project files.
 For [supported models](#thinking-mode), the extension can restore reasoning from replies and tool calls when
 you reopen the same chat after restarting VS Code. No system environment variables are required.
 
-**Upgrading from InfiniAI?** Keep your groups, saved API keys and shortcuts. See [what changes on upgrade](#upgrade-from-an-older-version) before resuming an older chat.
+**Upgrading to 0.7.1?** Keep your provider groups and saved API keys. See [what changes for existing chats and commands](#upgrade-from-an-older-version).
 
 ## Documentation
 
@@ -33,7 +33,7 @@ you reopen the same chat after restarting VS Code. No system environment variabl
 5. Return to Chat, select a GenStudio model and send a message. For example, ask it to explain a function in the current file.
 
 Keep the default protocol and reasoning settings for the [models with built-in replay settings](#thinking-mode).
-If no models appear, run `@genstudio /doctor` in Chat to check the provider group and model list.
+If the list is empty, [check the provider group and refresh the models](#no-models-appear).
 
 For a second gateway, [add a deployment](#add-a-deployment-or-account) so it uses its own key.
 The extension shows cached models while refreshing the list in the background. To retry, run **GenStudio: Refresh Models**.
@@ -104,8 +104,8 @@ select the deployment, then choose **Replace API Key** or **Remove deployment**.
   switching.
 - Its **Usage** view contains the **Local Usage** dashboard, records streamed request usage locally, and provides
   **Export CSV** and **Reset** actions. Resetting records requires confirmation.
-- The `@genstudio` Chat participant provides diagnostics and connectivity tests. It is not a replacement chat assistant;
-  see the [chat diagnostics reference](#chat-diagnostics).
+- Open **Actions** in **Models** to [check the setup and test a connection](#refresh-model-discovery-and-test-connectivity).
+  You can also run these commands from the Command Palette.
 - **Help: Get Started** > **Get Started with GenStudio** reopens the provider-group and model-verification walkthrough.
 
 ## Requirements
@@ -136,12 +136,11 @@ To run the extension locally:
 
 1. Open this repository in VS Code `1.130+`.
 2. Press `F5` to launch the Extension Development Host.
-3. In the development host, use the model picker to add GenStudio models or run `@genstudio /doctor`.
+3. In the development host, use the model picker to add GenStudio models or run **GenStudio: Show Diagnostics**.
 
 ## Activation And Logging
 
-The manifest keeps activation lazy. VS Code automatically activates the extension when its stable language model
-provider or chat participant contribution is needed, or when a GenStudio view or command is opened.
+VS Code activates the extension when you use its language model provider, open a GenStudio view or run a GenStudio command.
 
 Logs are written to a VS Code `LogOutputChannel` named `GenStudio`. The extension redacts secrets, prompts, tool results, image data, auth headers, and full response bodies.
 
@@ -173,11 +172,8 @@ selection rules. To use multiple gateways, [add a deployment](#add-a-deployment-
   selects the `transport`. See [Routing and protocol switching](#routing-and-protocol-switching).
 - `genstudio.imageInputModels`: Force-enable image input for matching model IDs. Supports `*` wildcards.
 - `genstudio.disableImageInputModels`: Force-disable image input for matching model IDs. Supports `*` wildcards.
-- `genstudio.toolCallingModels`: Force-enable tool calling and VS Code Agent eligibility for matching model IDs. The
-  extension uses built-in defaults for specific models and protocols when the service omits tool support. It also advertises every `claude-*` model as Agent-capable by default. Prefer **GenStudio:
-  Configure Agent Eligibility** for exact IDs; use this setting directly for advanced wildcard patterns. An explicit
-  live/catalog value remains authoritative unless this user setting overrides it. The Claude family default controls
-  picker eligibility; it does not certify that every upstream GenStudio Claude route is currently reachable.
+- `genstudio.toolCallingModels` enables tool calling and Agent selection for matching models. Use
+  **GenStudio: Configure Agent Eligibility** for individual IDs. Edit this setting directly for `*` wildcard patterns.
 - `genstudio.disableToolCallingModels`: Force-disable tool calling and Agent eligibility. This list wins over `genstudio.toolCallingModels`. Models with no live, catalog, or user confirmation default to no tool calling instead of being advertised optimistically.
 - `genstudio.disableThinkingForModels` turns off thinking where the model and protocol allow it.
   Your entries take priority over both built-in and custom replay rules. See [Thinking mode](#thinking-mode).
@@ -187,7 +183,7 @@ selection rules. To use multiple gateways, [add a deployment](#add-a-deployment-
   `kimi-k2-thinking`, `kimi-k2.5`, `kimi-k2.6`, `kimi-k2.7-code`, `kimi-k2.7-code-highspeed`, `kimi-k3`,
   `kimi-k3.1-pro`, `deepseek-v4-pro`, `deepseek-v4-flash`, `deepseek-v4.1-flash-1214`, `deepseek-r1`,
   `deepseek-v3.2-thinking`, `mimo-v2*`, `glm-5*`, `glm-4.7*`, and `minimax*`.
-- `genstudio.thinkingReplayStore` controls local reasoning history. The default `"localEncrypted"` encrypts each record in `thinking-replay-v3.jsonl` with AES-256-GCM using a key derived from a secret in VS Code SecretStorage. If key storage is unavailable, the extension uses memory only. The cache retains up to 2,000 entries or 16 MB for up to seven days. On upgrade, the extension removes old unencrypted caches in the active storage directory. Previous `"localPlaintext"` settings use encrypted storage.
+- `genstudio.thinkingReplayStore` controls local reasoning history. The default `"localEncrypted"` encrypts each record in `thinking-replay-v3.jsonl` with AES-256-GCM using a key derived from a secret in VS Code SecretStorage. If key storage is unavailable, the extension uses memory only. Each cache retains up to 2,000 entries or 16 MB for up to seven days. On upgrade, the extension removes old unencrypted caches in the active storage directory. Previous `"localPlaintext"` settings use encrypted storage.
 - `genstudio.retry`: Retry policy for retryable network and HTTP failures.
 
 Model visibility has two independent layers:
@@ -206,7 +202,7 @@ hidden in Manage Models can still appear as included in the GenStudio Models tre
 The Settings editor shows these settings only when configured. If you need separate URLs, keep
 `genstudio.gatewayUrl` empty and edit the following entries in your user `settings.json`.
 
-- `genstudio.baseUrl` supplies the base for Chat Completions, Responses and Vertex. It usually ends in `/v1`.
+- `genstudio.baseUrl` supplies the base for Chat Completions and Responses, usually ending in `/v1`. Private Gemini endpoints also use this base unless overridden.
 - `genstudio.anthropic.baseUrl` supplies the Messages base. The extension appends `/v1/messages`.
 - `genstudio.modelDiscoveryUrl` specifies the full URL for the model list. When empty, the extension appends
   `/models` to the Chat Completions base.
@@ -220,9 +216,9 @@ The extension exposes stable-safe model configuration through VS Code:
 
 - **Max output tokens** in **Manage Models** lets you set a response limit up to the provider's ceiling.
   A saved value above the current limit is ignored.
-- **Input and output budgets** share one context window. The output budget shown to VS Code is at most
-  one quarter of the window, capped at 32,768 tokens and the model's output limit. When no output limit
-  is known, the extension uses 4,096 before applying those caps. The rest is available for input.
+- **Input and output budgets** share one context window. By default the extension reserves up to a quarter
+  of the window for output, capped at 32,768 tokens (65,536 for native Gemini 4). A lower model limit
+  takes precedence. Outside native Gemini, a missing output limit defaults to 4,096. The rest is available for input.
   For example, a 128,000-token window with a 64,000-token output limit gives VS Code 96,000 input and
   32,000 output tokens. These figures describe the picker budget. The request limit depends on the protocol
   and your **Max output tokens** setting.
@@ -252,7 +248,16 @@ VS Code renders these controls after model discovery returns the model's configu
 control updates when that model is selected; Manage Models shows the complete schema. A changed value is included in
 the next request, not retroactively applied to a request already in flight.
 
-Vertex routes map max output tokens into `generationConfig.maxOutputTokens`.
+For native Gemini, **Reasoning effort** sets `thinkingLevel`. With **Automatic**, Gemini 3 chooses its
+own level. The extension sends `MEDIUM` for Gemini 4 Argon and `HIGH` for Hydrogen and Neon.
+Neon's Agent support on GenStudio is unverified. **Max output tokens** sets `generationConfig.maxOutputTokens`.
+The extension keeps returned thought summaries separate from the answer. Their display depends on the host.
+
+For very long Gemini 4 replies, leave **Max output tokens** on **Model default** and set
+`genstudio.gemini.longDecodeMaxTokens` in User Settings to `131072`, `262144` or `524288`.
+The service must report enough output and context capacity and support [continuation](https://ai.google.dev/gemini-api/docs/long-decode?generate-content=true).
+This reserves more room for thinking and output, leaves less room for input and can trigger multiple billable requests.
+Text may arrive in batches. Keep `0` (default) to disable continuation.
 
 These controls work in VS Code Stable without enabling proposed APIs.
 
@@ -266,8 +271,8 @@ are not marked Agent-capable by default. In VS Code 1.130 this path also require
 Use **GenStudio: Configure Agent Eligibility** from the Command Palette, the Models view toolbar, or a model's context
 menu. Each exact model ID has three choices:
 
-- **Automatic (Recommended)** uses live API metadata, extension defaults—including the `claude-*` family policy—and
-  otherwise keeps unknown models out of Agent mode.
+- **Automatic (Recommended)** checks tool support for the selected protocol. Models with unknown support remain
+  available for ordinary chat.
 - **Enable for Agent** adds an exact user override after warning that metadata cannot create upstream tool support.
 - **Disable for Agent** prevents the model from appearing in Agent model pickers.
 
@@ -286,15 +291,25 @@ available and forward the model's supported reasoning effort levels. It does not
 
 The extension reads the models available to your key from `/v1/models`. Hover over a model in **GenStudio** > **Models**
 to see its protocol, tool and image support, and where its token limits came from. On GenStudio Cloud,
-the extension uses built-in model profiles to fill gaps in live metadata. A successful tool
-call alone does not establish that the extension can restore reasoning after a restart.
+when the service omits tool support, the extension checks the exact model profile before applying a family default.
+For example, `deepseek-v4.1-flash-1017` defaults to Messages and `deepseek-v4.1-flash-1214` to Chat Completions.
+Switching protocols reevaluates tool support. A tool-capable model needs a separate replay profile to indicate
+support for restoring reasoning after a restart.
+
+For supported GPT models on GenStudio Cloud, the extension selects Responses and enables tools automatically.
+Keep Responses for Agent mode. Switching to Chat Completions can cause tool requests to fail and prevents
+replay of encrypted reasoning from Responses. Explicit protocol and tool settings still take priority.
 
 | Protocol | `transport` | Path under the gateway root |
 | --- | --- | --- |
 | OpenAI Chat Completions | `openai` | `/v1/chat/completions` |
 | Anthropic Messages | `anthropic` | `/v1/messages` |
 | OpenAI Responses | `responses` | `/v1/responses` |
-| Vertex GenerateContent | `vertex` | `/v1/models/{model}:streamGenerateContent` |
+| Gemini GenerateContent | `vertex` | `/v1beta/models/{model}:streamGenerateContent?alt=sse` on GenStudio Cloud |
+
+For Gemini on GenStudio Cloud, leave the protocol on automatic. The extension adds the streaming path
+and query string. Private deployments keep their configured API base. The Models view shows tool and image
+support separately. If a model cannot reliably read attachments, choose a model with image input enabled.
 
 An explicit protocol choice takes priority. Otherwise the extension uses the model's preferred route, metadata
 or model family, falling back to Chat Completions. If the deployment lists protocols in `supported_protocols`
@@ -314,6 +329,8 @@ back in the format the model expects. The following replay settings apply to the
 | --- | --- | --- |
 | `kimi-k3`, `kimi-k3.1-pro`, `deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` for ordinary replies and tool calls |
 | `glm-5.3`, `glm-5.4` | Anthropic Messages | Ordered `thinking` blocks and their signatures, when present, for ordinary replies and tool calls |
+| GPT models that default to Responses | OpenAI Responses | Original output items, including `encrypted_content` when returned with a reply or tool call |
+| Supported Gemini models | Gemini GenerateContent | `thoughtSignature` on the original text or function call part |
 
 For example, when an Agent reads two files in parallel over Messages, the extension returns both results
 in one message. Each result keeps its call ID so the model can tell which file it came from.
@@ -343,7 +360,7 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
 - Leave `genstudio.disableThinkingForModels` unchanged unless you need to disable thinking for a specific model.
   Adding `deepseek-v4*` yourself also disables thinking for `deepseek-v4.1-flash-1214`.
 - The [built-in replay list](#configuration) covers the models in the table. You don't need to add them again.
-- Keep `genstudio.thinkingReplayStore` set to `"localEncrypted"` to restore matching reasoning after a reload. Use the same workspace, deployment, API key, endpoint, model, protocol, and conversation. Requests without a usable conversation identifier cannot restore reasoning from disk. Run `@genstudio /doctor` to check the active mode.
+- Keep `genstudio.thinkingReplayStore` set to `"localEncrypted"` to restore matching reasoning after a reload. Continue the same conversation with the same deployment, API key, endpoint, model and protocol. When VS Code identifies a Copilot session, another window in the same VS Code profile can handle the next request without losing its reasoning. Requests without a usable conversation identifier cannot restore reasoning from disk. Run **GenStudio: Show Diagnostics** to check the Copilot cache and recent requests.
 - To change how reasoning is saved or remove it for a particular model, see [Manage local reasoning history](#manage-local-reasoning-history).
 
 ### Replay fields by protocol
@@ -360,19 +377,35 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
   calls, including parallel calls. It resends the original items with their IDs, summaries and
   `encrypted_content` when present. For unmatched turns, the extension sends only visible messages and tool data.
   Seeing `encrypted_content` in the request confirms client replay. It cannot tell you whether the server used it.
+- **Gemini GenerateContent** returns parallel tool results together in the original call order. The extension
+  matches each result with the original function name and ID, when present. On models with image input,
+  tools can also return PNG, JPEG and WebP images. If the required tool signature
+  is missing, start a new chat. When GenStudio Cloud explicitly rejects an empty text part in an ordinary
+  reply and retries are enabled, the extension retries once without those empty text signatures. It keeps
+  all tool signatures and the original local history. **Show Diagnostics** reports any omissions.
 
 ## Common procedures
 
 ### Refresh model discovery and test connectivity
 
-1. Run **GenStudio: Refresh Models**. It cancels active discovery, invalidates the active discovery cache, and retries
-   every resolved GenStudio provider group in a cancellable progress notification. The last known-good model list remains
-   available if that retry fails.
-2. If refresh fails, choose **Manage Models** or **Open Logs** from the error notification.
-3. Run `@genstudio /doctor` to check provider groups, the discovery endpoint, cache state, route overrides, the last
-   sanitized error, and the thinking replay cache (mode, entry count, and size).
-4. Run `@genstudio /models refresh` to refresh and inspect the resulting model, route, and capability list.
-5. Run `@genstudio /test` to choose a visible model and send a minimal cancellable request through its effective route.
+**Check the current setup.** Run **GenStudio: Show Diagnostics** in the Command Palette or select **Show Diagnostics**
+under **GenStudio** > **Models** > **Actions**. The read-only report uses local data and sends no model requests.
+Check the provider groups, discovery status and local reasoning storage. Run the command again to update the report.
+It omits API keys, prompts and reasoning text. Review model IDs before sharing it.
+
+**Find a model.** Run **GenStudio: Refresh Models** to retry discovery for all resolved provider groups.
+You can cancel the refresh. If it fails, the last successful list remains available. Choose **Manage Models**
+or **Open Logs** from the error notification. In **Models**, hover over a model to check the group, protocol,
+Agent eligibility, image input and token limits.
+
+**Test a connection.** Right-click a model in **Models** and select **Test Model Connection**.
+Alternatively, run **GenStudio: Test Model Connection** and choose a visible model. Check the group and protocol
+before confirming. The test sends a short request without chat history or files. It may incur charges.
+VS Code keeps the names of its provider groups private. The extension shows numbered labels such as
+**Provider configuration 1** in the Models view and the confirmation dialog. For multiple accounts,
+start the test from the model row for the intended group.
+
+A successful test means the endpoint accepted the request. Gemini also checks for a complete streamed text reply. To check tool use, ask Agent to read a file.
 
 ### Include, exclude, or restore models
 
@@ -400,10 +433,9 @@ than silently changing a rule that may affect other models.
 ### Change a model's protocol
 
 1. Run **GenStudio: Switch Model Protocol**. Choose the model under the intended deployment or group.
-2. Choose **OpenAI Chat Completions**, **Anthropic Messages** or **OpenAI Responses**. Use **Reset exact override**
-   to restore automatic selection or the next matching rule. Vertex is available through automatic selection
-   or a `vertex` rule in the default groups' `genstudio.modelRoutes`.
-3. Start a new chat and run `@genstudio /models` to check the selected protocol.
+2. Choose **OpenAI Chat Completions**, **Anthropic Messages**, **OpenAI Responses** or, where available,
+   **Gemini GenerateContent**. Use **Reset exact override** to restore automatic selection or the next matching rule.
+3. Hover over the model in **GenStudio** > **Models** to check its protocol, then start a new chat.
 
 For an additional deployment, the command saves only that model's choice in its profile. For default groups,
 it saves an exact model ID in the user setting `genstudio.modelRoutes`, ahead of matching wildcard rules.
@@ -414,20 +446,31 @@ Changing protocols removes a previous URL override for that exact rule.
 Open **GenStudio: Manage Thinking Replay Cache** from the Command Palette or use the history icon in **Models**.
 
 - **Storage details** shows the active mode, entry count, size before encryption and retention limits.
-- Clear one model or all models in the current workspace. A window without a workspace shares a separate cache with other such windows. Check the scope before confirming. Clearing applies to all accounts in that scope and leaves VS Code chats and server data intact.
-- Switching to memory only changes the setting for all workspaces. The extension deletes saved reasoning in open workspaces and in others when you open them in this mode. Reloading discards in-memory reasoning. Switching back to encrypted storage starts a new cache for future replies.
+- Choose **Copilot sessions in this VS Code profile** for identified Copilot chats across windows. Choose **Current workspace** for other requests and older records. Windows without a folder have a separate cache. Older records stay in their original scope and do not transfer to the Copilot cache.
+- Clear one model or all models in the selected scope. Check the scope before confirming. Clearing applies to all accounts in that scope and leaves VS Code chats and server data intact.
+- Switching to memory only changes the setting for all workspaces. The extension clears the profile cache and the caches of open workspaces. It clears other workspace caches as you open them in this mode. In-memory reasoning stays in the serving window and is unavailable after a reload or a switch to another serving window. Switching back to encrypted storage starts a new cache for future replies.
 
-After clearing, start a new chat if your model requires previous reasoning. Run `@genstudio /doctor` to see a summary
-of the latest request, including replay for ordinary replies and tool calls. Check which model made the request.
-A background task may have run more recently than the chat you are viewing. The summary omits message bodies
-and cannot confirm how the model used the reasoning.
+After clearing, start a new chat if your model requires previous reasoning.
+
+Run **GenStudio: Show Diagnostics** to check reasoning replay for ordinary replies and tool calls. Check the model
+and protocol first. The latest request in this window can come from another chat or a background task.
+If the report shows **Latest request with assistant history**, check that entry for replay. For example,
+**Tool turns: 2/3** means the extension sent reasoning for two of the three eligible tool turns.
+Messages also reports how many thinking blocks included both text and a signature. Responses counts
+turns with `encrypted_content`. A response can complete even when replay is partial.
 
 ### Review or remove local usage records
 
 In **GenStudio** > **Usage**, expand a model and protocol to review cache reads, writes and first-token latency.
 **Cache read share** divides total tokens read from the service’s prompt cache by total input tokens across
 requests with complete cache counts. **Cache coverage** shows how many requests qualified. A dash means the
-data was unavailable. These figures do not measure local reasoning recovery.
+data was unavailable. Gemini reports cache reads through `cachedContentTokenCount` when available. These figures do not measure local reasoning recovery.
+
+When VS Code supplies a conversation ID, the extension sends an opaque `session-id` with Chat Completions,
+Messages, Responses and Gemini requests, including requests to custom gateways. Supported GPT models on GenStudio
+Cloud also receive a separate `prompt_cache_key` over Responses. Both values stay stable across restarts,
+even in memory-only mode. For recognized Copilot sessions they also stay stable when another window handles the request. Changing the API key, deployment, model, protocol or endpoint changes them.
+The extension never sends the original conversation ID. Cache reuse depends on the service and the shared prompt prefix.
 
 Use **Export CSV** to save usage records, or **Reset** and confirm to remove them.
 
@@ -438,6 +481,8 @@ Open the Command Palette and type `GenStudio:` to find every extension command:
 | Command Palette title                                     | Command ID                            | What it does                                                                                                                              |
 | --------------------------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | **GenStudio: Refresh Models**                             | `genstudio.refreshModels`             | Cancels active model discovery and explicitly retries all resolved provider groups with cancellable progress.                             |
+| **GenStudio: Show Diagnostics** | `genstudio.showDiagnostics` | Open a read-only report of the local setup, discovery and latest request. |
+| **GenStudio: Test Model Connection** | `genstudio.testModelConnection` | Confirm a short, potentially billable request to the selected model. |
 | **GenStudio: Exclude GenStudio Model from Provider List** | `genstudio.hideModel`                 | Prompts for an included model, or acts on the selected Models-tree row, and excludes that ID before models are returned to VS Code.       |
 | **GenStudio: Include GenStudio Model in Provider List**   | `genstudio.showModel`                 | Prompts for an excluded model, or acts on the selected Models-tree row, and force-includes that ID even when a hidden pattern matches it. |
 | **GenStudio: Reset GenStudio Provider Model Filters**     | `genstudio.showAllModels`             | Clears `hiddenModels`, `hiddenModelPatterns`, and `visibleModels`, making every discovered model provider-visible.                        |
@@ -450,19 +495,6 @@ Open the Command Palette and type `GenStudio:` to find every extension command:
 | **GenStudio: Open GenStudio Logs**                        | `genstudio.openLogs`                  | Opens the `GenStudio` output channel.                                                                                                     |
 | **GenStudio: Manage Thinking Replay Cache**               | `genstudio.manageThinkingReplayCache` | Check storage, change how reasoning is saved, or clear one model or all models.                                                           |
 | **GenStudio: Clear Thinking Replay Cache**                | `genstudio.clearThinkingReplayCache`  | Confirm removal of local reasoning for all models in the displayed scope.                                                                 |
-
-### Chat diagnostics
-
-Enter these commands in VS Code Chat:
-
-| Chat command                 | What it does                                                                                                                             |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `@genstudio /doctor`         | Shows VS Code version, model discovery and route diagnostics, recent errors, local reasoning storage and the latest replay summary.      |
-| `@genstudio /models`         | Lists up to 50 cached models with provider group, effective transport, route source, tools, image input, and input/output token budgets. |
-| `@genstudio /models refresh` | Refreshes model discovery before producing the same model report.                                                                        |
-| `@genstudio /test`           | Prompts for a visible model when needed and sends a minimal cancellable health request through its effective route.                      |
-
-Use `@genstudio` for diagnostics. For general chat, select a model in the picker.
 
 ## Stable API Policy
 
@@ -481,8 +513,6 @@ The guard also checks model identity and reasoning effort support in the Agents 
 The extension does not depend on the following private or proposed features.
 
 - Copilot private commands or extension IDs
-- `chatParticipantAdditions`
-- `defaultChatParticipant`
 - `languageModelProxy`
 - `targetChatSessionType`
 - `requiresAuthorization`
@@ -495,19 +525,24 @@ A guarded runtime detector for `LanguageModelThinkingPart` remains for developme
 
 ### Upgrade From An Older Version
 
-After updating, run **Developer: Reload Window**. The extension now appears as **GenStudio Provider for Copilot**.
-An existing group named `InfiniAI` can keep its name and saved API key. Use `@genstudio` in Chat.
-Existing shortcuts still work. For new shortcuts, use the [GenStudio command IDs](#command-reference).
+Run **Developer: Reload Window** in each open VS Code window after updating. Your existing chats, provider
+groups and saved API keys stay in place. A group named `InfiniAI` can keep its name.
 
-- **Existing chats.** Version 0.7.0 removes the old plaintext reasoning cache when the extension opens each
-  workspace. Your chat history stays in VS Code. If an older chat needs reasoning from a tool call that was
-  only in the old cache, start a new chat. New reasoning is [encrypted locally by default](#manage-local-reasoning-history).
+- **Continuing a chat.** With [local encrypted storage](#manage-local-reasoning-history), new reasoning
+  records for identified Copilot sessions are available across windows in the same VS Code profile.
+  Version 0.7.1 leaves the encrypted records from 0.7.0 in their original workspace. It does not copy
+  them into the new cache. If a model requires missing reasoning from an earlier tool call, start a new chat.
+- **Checking a connection.** The Chat Participant was removed in 0.7.1. Use **GenStudio: Show Diagnostics**
+  or **GenStudio: Test Model Connection** in the Command Palette. You can also
+  [refresh the model list and test a connection](#refresh-model-discovery-and-test-connectivity) in **Models**.
+- **Upgrading from a version before 0.7.0.** The extension removes the old plaintext reasoning cache
+  when you open each workspace. Existing keyboard shortcuts still work. For new shortcuts, use the
+  [GenStudio command IDs](#command-reference).
 - **Settings.** Existing `infiniai.*` preferences still apply. At the same scope, an explicit `genstudio.*` value
   takes priority. Existing URLs in User Settings still work when `genstudio.gatewayUrl` is empty. The extension
   ignores gateway and routing overrides in workspace settings. Review the [gateway settings](#configuration)
   before moving trusted values to User Settings.
-- **Connection.** Run `@genstudio /doctor` to check the endpoint and protocol. If a model is missing, run
-  `@genstudio /models refresh`. To reset an override, remove it under both setting names and reload the window.
+  To reset an override, remove it under both setting names and reload the window.
 
 ### API Key Or Provider Group Needs Attention
 
@@ -516,7 +551,7 @@ For a default group, follow these steps.
 
 1. Run **GenStudio: Open VS Code Manage Models**.
 2. Open the GenStudio provider-group action menu and select **Update API Key** to replace the secret.
-3. Run **GenStudio: Refresh Models**, then `@genstudio /test`.
+3. Run **GenStudio: Refresh Models**, then [test the model connection](#refresh-model-discovery-and-test-connectivity).
 4. If the group itself is no longer usable, select **Delete**, confirm, and create it again through **Add Models** >
    **GenStudio**.
 
@@ -531,7 +566,7 @@ Check these in order:
    Code Manage Models** and use **Update API Key** if its credential may be stale.
 2. Run **GenStudio: Refresh Models**. The operation is cancellable and a failure includes direct **Manage Models** and
    **Open Logs** remedies.
-3. Run `@genstudio /doctor` and verify the provider-group count, discovery endpoint, cache state, and last error.
+3. Run **GenStudio: Show Diagnostics** to check provider groups and discovery status.
 4. Check the gateway for that deployment. For default groups, check `genstudio.gatewayUrl` before any legacy discovery URL.
 5. Run **GenStudio: Reset GenStudio Provider Model Filters**, then check model visibility in VS Code's Language Models
    window. These are [independent visibility layers](#include-exclude-or-restore-models).

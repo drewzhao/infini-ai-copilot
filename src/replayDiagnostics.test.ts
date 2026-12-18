@@ -54,6 +54,35 @@ describe("Outgoing reasoning diagnostics", () => {
 		assert.equal(partial.coverage, "partial");
 		assert.deepEqual(partial.ordinary, { included: 0, eligible: 1 });
 	});
+	it("excludes the right empty Messages turn after parallel tool results are grouped", () => {
+		const signed = { type: "thinking", thinking: "private", signature: "signature" };
+		const batch = {
+			role: "assistant",
+			content: [signed, { type: "tool_use", id: "a" }, { type: "tool_use", id: "b" }],
+		};
+		const results = (...ids: string[]) => ({
+			role: "user",
+			content: ids.map((id) => ({ type: "tool_result", tool_use_id: id, content: "done" })),
+		});
+		const empty = { role: "assistant", content: "No reasoning returned" };
+		const followUp = { role: "user", content: "Continue" };
+		const next = { role: "assistant", content: [signed, { type: "text", text: "OK" }] };
+		const messages = [batch, results("a"), results("b"), empty, followUp, next];
+		const before = { ...preflight, messages, emptyTurnIndexes: [3] };
+		const grouped = [batch, results("a", "b"), empty, followUp];
+		const snap = replaySnapshot(sample(true), before, decision, true, [...grouped, next]);
+		assert.equal(snap.empty, 1);
+		assert.deepEqual(snap.ordinary, { eligible: 1, included: 1 });
+		assert.deepEqual(snap.tools, { eligible: 1, included: 1 });
+		assert.equal(snap.coverage, "complete");
+		// A genuine omission in the final body must still be visible.
+		const missing = replaySnapshot(sample(true), before, decision, true, [
+			...grouped,
+			{ role: "assistant", content: "OK" },
+		]);
+		assert.deepEqual(missing.ordinary, { eligible: 1, included: 0 });
+		assert.equal(missing.coverage, "partial");
+	});
 	it("does not retain Messages signatures, redactions, raw session data or endpoints", () => {
 		const wire = [
 			{
@@ -68,7 +97,34 @@ describe("Outgoing reasoning diagnostics", () => {
 		const snap = replaySnapshot(sample(true), preflight, decision, false, wire);
 		assert.equal(snap.identified, false);
 		assert.equal(snap.tools.included, 1);
+		assert.deepEqual(snap.signedThinkingBlocks, { included: 1, eligible: 1 });
 		assert.doesNotMatch(JSON.stringify(snap), /raw-|private/);
+	});
+	it("counts signed Messages thinking blocks independently from turns and never stores their contents", () => {
+		const wire = [
+			{ role: "user", content: [{ type: "thinking", thinking: "private", signature: "private" }] },
+			{
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "private thought 1", signature: "private signature 1" },
+					{ type: "thinking", thinking: "private thought 2", signature: "private signature 2" },
+					{ type: "thinking", thinking: "private thought 3" },
+					{ type: "thinking", thinking: "", signature: "private signature 4" },
+					{ type: "redacted_thinking", data: "private data" },
+					{ type: "tool_use", id: "private tool ID" },
+				],
+			},
+		];
+		const snap = replaySnapshot(sample(true), preflight, decision, true, wire);
+		assert.deepEqual(snap.signedThinkingBlocks, { included: 2, eligible: 4 });
+		assert.deepEqual(snap.tools, { included: 1, eligible: 1 });
+		assert.doesNotMatch(JSON.stringify(snap), /private/);
+		assert.equal(replaySnapshot(sample(), preflight, decision, true, wire).signedThinkingBlocks, undefined);
+		assert.equal(
+			replaySnapshot(sample(true), preflight, { ...decision, failLocalReason: "blocked" }, true, wire)
+				.signedThinkingBlocks,
+			undefined
+		);
 	});
 	it("separates identity, local rejection, history reset, conflicts and response status", () => {
 		const blocked = replaySnapshot(sample(), preflight, { ...decision, failLocalReason: "secret" }, true, [reply]);

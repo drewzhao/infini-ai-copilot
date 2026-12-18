@@ -42,6 +42,15 @@ export function getGenStudioConfiguration(
 
 	function inspect<T>(section: string) {
 		const primary = current.inspect?.<T>(section);
+		// Only an explicit user opt-in may authorize additional billable requests.
+		if (section === "gemini.longDecodeMaxTokens") {
+			const userOnly: NonNullable<typeof primary> = {
+				key: "genstudio." + section,
+				defaultValue: primary?.defaultValue,
+				globalValue: primary?.globalValue,
+			};
+			return userOnly;
+		}
 		const fallback = legacy.inspect?.<T>(section);
 		if (!primary && !fallback) {
 			return undefined;

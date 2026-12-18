@@ -77,9 +77,9 @@ async function trial(model, scenario, run, live) {
 			current.source = "simulated-required-history-error";
 			response = Response.json({ error: { message: "missing reasoning" } }, { status: 400 });
 		} else if (live) {
-			const headers = { "Content-Type": "application/json", Authorization: "Bearer " + process.env.GENSTUDIO_API_KEY };
-			if (protocol === "messages")
-				Object.assign(headers, { "anthropic-version": "2023-06-01", "x-api-key": process.env.GENSTUDIO_API_KEY });
+			const headers = new Headers(init.headers);
+			headers.set("Authorization", "Bearer " + process.env.GENSTUDIO_API_KEY);
+			if (protocol === "messages") headers.set("x-api-key", process.env.GENSTUDIO_API_KEY);
 			response = await originalFetch("https://cloud.infini-ai.com/maas" + path, {
 				method: "POST",
 				headers,

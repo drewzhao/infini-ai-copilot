@@ -2,10 +2,11 @@
 // or on disk. The caller supplies visible history via an anonymous pipe.
 const { openProvider } = require("./provider.cjs");
 
-async function invoke({ baseUrl, workspace, key, apiKey, id, history, steps }) {
+async function invoke({ baseUrl, workspace, servingWindow, key, apiKey, id, history, steps }) {
 	const { vscode, provider, models, token, dispose } = await openProvider({
 		baseUrl,
 		workspace,
+		servingWindow,
 		key: Buffer.from(key, "base64"),
 		apiKey,
 	});
@@ -46,7 +47,7 @@ async function invoke({ baseUrl, workspace, key, apiKey, id, history, steps }) {
 			const options = {
 				toolMode: 1,
 				tools: step.tool || step.result ? tools : [],
-				modelOptions: { _conversationId: step.session },
+				modelOptions: { _conversationId: step.session, _enableThinking: true },
 			};
 			await provider.provideLanguageModelChatResponse(model, history.map(convert), options, { report }, token);
 			const calls = parts.filter((p) => p.kind === "call");

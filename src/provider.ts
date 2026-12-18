@@ -1,5 +1,6 @@
+import { randomUUID } from "crypto";
 import { canonicalResponsesMessage } from "./responses/codec";
-import { CLOUD_GATEWAY, defaultProfile, type ProviderProfile } from "./providerProfile";
+import { defaultProfile, isCloudProfile, type ProviderProfile } from "./providerProfile";
 import { sameDeployment, type Deployments } from "./deployments";
 import { responsesReplay } from "./responsesReplay";
 import { buildResponsesRequest, processResponsesStream } from "./responses/responsesApi";
@@ -44,10 +45,10 @@ import { hasThinkingPartApi } from "./proposedApi";
 import { resolveModelPolicy, resolveReplayControls, type ResolvedModelPolicy } from "./modelPolicy";
 import { applyReasoningRequestControls, buildReplayPreservationRequestControls } from "./reasoningRequest";
 import { applyAnthropicThinkingReplay, applyThinkingReplay, decideThinkingReplayRequest } from "./thinkingReplay";
-import { createReplayScope, getConversationId } from "./replayIdentity";
 import { openAIReplayPrefix } from "./replayFingerprint";
 import { anthropicReplayPrefix } from "./anthropicReplay";
-import { isStoredReplayCarrier, thinkingReplayStore } from "./thinkingReplayStore";
+import { windowReplay } from "./windowReplay";
+import { isStoredReplayCarrier } from "./thinkingReplayStore";
 import {
 	countModelRouteOverrides,
 	resolveModelRoute,
@@ -71,6 +72,7 @@ import {
 	executeWithRetry,
 	fetchModels,
 	fetchWithCancellation,
+	fetchWithCancellationAndTimeout,
 	formatGatewayTraceContext,
 	HttpError,
 	GenStudioLogger,
@@ -80,9 +82,20 @@ import {
 	logWarn,
 	readHttpErrorResponse,
 	sanitizeForLog,
+	StreamParseError,
 } from "./utils";
 import { VertexApi } from "./vertex/vertexApi";
-import { VertexRequestBody } from "./vertex/vertexTypes";
+import { nativeReplay } from "./nativeReplay";
+import { isGenStudioCloudRoute } from "./verifiedReplay";
+import { retryWithoutEmptyTextSignatures } from "./vertex/retry";
+import { vertexCodec, vertexContents } from "./vertex/codec";
+import {
+	GEMINI_STREAM_LIMIT,
+	isNativeGeminiModel,
+	supportsVertexLongDecode,
+	vertexAutomaticEffort,
+} from "./vertex/vertexOptions";
+import type { LongDecode } from "./vertex/stream";
 import {
 	type ToolCallingCapabilityConfig,
 	type ToolCallingCapabilitySource,
@@ -141,10 +154,6 @@ interface ModelDiscoveryStats {
 	liveOutputLimitCount: number;
 }
 
-interface GenStudioTestModelPick extends vscode.QuickPickItem {
-	readonly info: LanguageModelChatInformation;
-}
-
 interface DiagnosticSnapshot {
 	readonly latestReplay?: ReplaySnapshot;
 	readonly lastHistoryReplay?: ReplaySnapshot;
@@ -171,6 +180,8 @@ export interface ProviderGroupDiagnostic {
 }
 
 export interface GenStudioModelDescription {
+	/** Opaque handle for this discovery snapshot. Never expose a credential-derived cache key. */
+	readonly connectionId: string;
 	supportedTransports?: readonly ModelRoute["transport"][];
 	deploymentId?: string;
 	deploymentRoutes?: ProviderProfile["routes"];
@@ -185,6 +196,7 @@ export interface GenStudioModelDescription {
 	defaultRouteSource: ModelRoute["source"];
 	toolCalling: boolean;
 	toolCallingSource: ToolCallingCapabilitySource;
+	warnOnChatTools?: boolean;
 	imageInput: boolean | undefined;
 	maxInputTokens: number;
 	maxOutputTokens: number;
@@ -373,6 +385,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	private readonly _modelDiscoveryRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	private readonly _modelCredentials = new WeakMap<LanguageModelChatInformation, ModelCredentialBinding>();
 	private readonly _providerGroups = new Map<string, ProviderGroupState>();
+	private readonly _connectionIds = new WeakMap<ModelCacheEntry, string>();
 	private readonly _resolvedCacheKeysByBase = new Map<string, Map<string, string>>();
 	private _cacheGeneration = 0;
 
@@ -588,9 +601,23 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			const policy = this.policyFor(
 				cache.rawModels?.find((m) => m.id === model.id) ?? current,
 				current,
-				resolveModelRoute(current, this.getRouteConfigs(binding.profile), binding.profile)
+				resolveModelRoute(current, this.getRouteConfigs(binding.profile), binding.profile),
+				binding.profile
 			);
 			const route = policy.route;
+			// An existing session can still supply tools after a settings or protocol change.
+			if (!policy.tools.enabled && options.tools?.length) {
+				if (options.toolMode === vscode.LanguageModelChatToolMode.Required) {
+					throw new Error(
+						vscode.l10n.t(
+							"Tool calling is unavailable for {0} on {1}. Select another model or protocol.",
+							model.id,
+							route.endpointKind
+						)
+					);
+				}
+				options = { ...options, tools: [] };
+			}
 
 			logInfo(
 				this.output,
@@ -611,7 +638,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					policy
 				);
 			} else if (route.transport === "vertex") {
-				await this.runVertexRequest(model, messages, options, streamedProgress, token, apiKey, genStudioModel, route);
+				await this.runVertexRequest(model, messages, options, streamedProgress, token, apiKey, genStudioModel, policy);
 			} else {
 				await this.runOpenAIRequest(model, messages, options, streamedProgress, token, apiKey, genStudioModel, policy);
 			}
@@ -676,7 +703,11 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		if (!this.deployments) throw new Error("No deployment store configured.");
 		await this.deployments.switchProtocol(id, model, transport);
 	}
-	async getModelDescriptions(refresh: boolean, token: CancellationToken): Promise<GenStudioModelDescription[]> {
+	async getModelDescriptions(
+		refresh: boolean,
+		token: CancellationToken,
+		visibleOnly = false
+	): Promise<GenStudioModelDescription[]> {
 		if (refresh) {
 			await this.refreshProviderGroups(token);
 		}
@@ -686,15 +717,25 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			if (!entry) {
 				continue;
 			}
-			for (const info of entry.infos) {
+			const connectionId = this._connectionIds.get(entry) ?? randomUUID();
+			this._connectionIds.set(entry, connectionId);
+			const infos = visibleOnly ? getVisibleGenStudioTestModels(entry.infos, entry.models, isModelHidden) : entry.infos;
+			for (const info of infos) {
 				const model = entry.models.find((candidate) => candidate.id === info.id);
-				const route =
-					entry.policies?.get(info.id)?.route ??
-					resolveModelRoute(this.toModelInfo(info, model), this.getRouteConfigs(group.profile), group.profile);
-				const defaultRoute = resolveModelRoute(this.toModelInfo(info, model), [], group.profile);
-				const policy = entry.policies?.get(info.id) ?? this.fallbackPolicy(this.toModelInfo(info, model));
+				const current = this.toModelInfo(info, model);
+				const policy =
+					entry.policies?.get(info.id) ??
+					this.policyFor(
+						entry.rawModels?.find((m) => m.id === info.id) ?? current,
+						current,
+						resolveModelRoute(current, this.getRouteConfigs(group.profile), group.profile),
+						group.profile
+					);
+				const route = policy.route;
+				const defaultRoute = resolveModelRoute(current, [], group.profile);
 				const toolCallingDecision = policy.tools;
 				descriptions.push({
+					connectionId,
 					id: info.id,
 					group: group.name,
 					supportedTransports: policy.supportedTransports,
@@ -709,6 +750,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					defaultRouteSource: defaultRoute.source,
 					toolCalling: toolCallingDecision.enabled,
 					toolCallingSource: toolCallingDecision.source,
+					warnOnChatTools: policy.warnOnChatTools,
 					imageInput: info.capabilities.imageInput,
 					maxInputTokens: info.maxInputTokens,
 					maxOutputTokens: info.maxOutputTokens,
@@ -718,59 +760,56 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		return descriptions;
 	}
 
-	async testRoute(prompt: string, token: CancellationToken): Promise<string> {
-		const group = await this.pickProviderGroup(token);
-		const entry = await this.getModelCache(group.apiKey, false, token, false, false, group.profile);
-		const candidates = getVisibleGenStudioTestModels(entry.infos, entry.models, isModelHidden);
-		if (candidates.length === 0) {
-			throw new Error("No visible GenStudio chat-capable models are available");
-		}
-		const selected = await this.pickGenStudioTestModel(entry, candidates, token);
-		const model = entry.models.find((m) => m.id === selected.id);
-		const route =
-			entry.policies?.get(selected.id)?.route ??
-			resolveModelRoute(this.toModelInfo(selected, model), this.getRouteConfigs(group.profile), group.profile);
-		const body = this.createTestRequestBody(selected.id, prompt || "Reply with OK.", route.transport);
-		const response = await this.postJsonWithRetry(
-			this.requestUrl(route, selected.id),
-			this.requestHeaders(route, group.apiKey),
-			body,
-			token
-		);
-		await response.body?.cancel();
-		return `OK: ${selected.id} via ${route.transport} in ${group.name} (${response.status})`;
-	}
-
-	private async pickGenStudioTestModel(
-		entry: ModelCacheEntry,
-		candidates: readonly LanguageModelChatInformation[],
+	/** Return undefined if discovery or settings changed while the user was confirming the test. */
+	async testRoute(
+		target: Pick<GenStudioModelDescription, "connectionId" | "group" | "id" | "transport">,
 		token: CancellationToken
-	): Promise<LanguageModelChatInformation> {
-		if (candidates.length === 1) {
-			return candidates[0];
-		}
-		const routeConfigs = this.getRouteConfigs();
-		const picks = candidates.map<GenStudioTestModelPick>((info) => {
-			const model = entry.models.find((candidate) => candidate.id === info.id);
+	): Promise<number | undefined> {
+		for (const group of this._providerGroups.values()) {
+			const entry = this._lastGoodCacheByKey.get(group.cacheKey);
+			if (!entry || group.name !== target.group || this._connectionIds.get(entry) !== target.connectionId) continue;
+			if (this.resolveCacheKey(group.apiKey, group.profile) !== group.cacheKey) return;
+			const info = entry.infos.find((item) => item.id === target.id);
+			const model = entry.models.find((item) => item.id === target.id);
+			if (!info || !model) return;
 			const route =
-				entry.policies?.get(info.id)?.route ?? resolveModelRoute(this.toModelInfo(info, model), routeConfigs);
-			return {
-				label: info.id,
-				description: route.transport,
-				detail: `${route.source} - ${route.endpointKind} - ${info.maxInputTokens.toLocaleString()}/${info.maxOutputTokens.toLocaleString()}`,
-				info,
-			};
-		});
-		const pick = await vscode.window.showQuickPick(picks, {
-			placeHolder: vscode.l10n.t("Select a GenStudio model to test"),
-			matchOnDescription: true,
-			matchOnDetail: true,
-			ignoreFocusOut: true,
-		});
-		if (!pick || token.isCancellationRequested) {
-			throw new vscode.CancellationError();
+				entry.policies?.get(info.id)?.route ??
+				resolveModelRoute(this.toModelInfo(info, model), this.getRouteConfigs(group.profile), group.profile);
+			if (route.transport !== target.transport) return;
+
+			// One approved request, without retries, conversation state or logging of response data.
+			return fetchWithCancellationAndTimeout(
+				this.requestUrl(route, info.id),
+				{
+					method: "POST",
+					redirect: "error",
+					headers: this.requestHeaders(route, group.apiKey),
+					body: JSON.stringify(
+						this.createTestRequestBody(info.id, route.transport, entry.policies?.get(info.id)?.reasoningSupported)
+					),
+				},
+				token,
+				30_000,
+				async (response) => {
+					try {
+						if (route.transport === "vertex" && response.ok) {
+							// An endpoint can return HTTP 200 with an empty body or a
+							// JSON array. Require the same valid SSE reply as a chat.
+							if (!response.body) throw new StreamParseError("Missing Gemini stream.");
+							const api = new VertexApi();
+							await api.processStreamingResponse(response.body, { report() {} }, token);
+							// The parser requires visible text or a tool call. This probe
+							// has no tools and must not accept a truncated answer.
+							if (!api.responseComplete || api.output.some(({ part }) => "functionCall" in part))
+								throw new StreamParseError("Incomplete Gemini connection test.");
+						}
+						return response.status;
+					} finally {
+						await response.body?.cancel().catch(() => {});
+					}
+				}
+			);
 		}
-		return pick.info;
 	}
 
 	private createTrackingProgress(
@@ -937,23 +976,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		profile?: ProviderProfile
 	): ModelCacheEntry {
 		const selection = selectGenStudioChatModels(discovery.models);
-		const routeConfigs = this.getRouteConfigs(profile);
-		const policies = new Map<string, ResolvedModelPolicy>();
-		const deployment = profile ?? this.defaultProfile();
-		const cloud =
-			deployment.gateway === CLOUD_GATEWAY &&
-			!deployment.split &&
-			deployment.discovery === CLOUD_GATEWAY + "/v1/models";
-		const enrichedModels = selection.models.map((m) => enrichModelForDeployment(m, cloud));
-		const infos = enrichedModels.map((model, index) => {
-			const route = resolveModelRoute(model, routeConfigs, profile);
-			const policy = this.policyFor(selection.models[index], model, route);
-			policies.set(model.id, policy);
-			return this.toLanguageModelInfo(model, route, policy);
-		});
+		const resolved = this.resolveModels(selection.models, profile);
 		const discoveryStats: ModelDiscoveryStats = {
 			rawModelCount: discovery.rawModelCount,
-			chatModelCount: enrichedModels.length,
+			chatModelCount: resolved.models.length,
 			nonChatModelCount: selection.nonChatModelCount,
 			unknownModelTypeCount: selection.unknownModelTypeCount,
 			malformedModelCount: discovery.malformedModelCount,
@@ -975,10 +1001,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		}
 		const entry: ModelCacheEntry = {
 			key,
-			models: enrichedModels,
-			infos,
-			policies,
-			rawModels: selection.models,
+			...resolved,
 			discoveryStats,
 			fetchedAt,
 			signature: "",
@@ -987,22 +1010,46 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		return entry;
 	}
 
-	private fallbackPolicy(model: GenStudioModelInfo) {
-		return this.policyFor(model, model, resolveModelRoute(model, this.getRouteConfigs()));
-	}
-	private policyFor(raw: GenStudioModelInfo, model: GenStudioModelInfo, route: ModelRoute): ResolvedModelPolicy {
-		const cfg = getGenStudioConfiguration(vscode.workspace);
-		return resolveModelPolicy(raw, model, route, {
-			images: {
-				enablePatterns: cfg.get<string[]>("imageInputModels", []),
-				disablePatterns: cfg.get<string[]>("disableImageInputModels", []),
-				verifiedPatterns: VERIFIED_IMAGE_INPUT_MODEL_PATTERNS,
-			},
-			tools: this.getToolCallingCapabilityConfig(),
-			disabled: getEffectiveDisableThinkingPatterns(cfg),
-			enabledReplay: getThinkingRoundTripPatterns(cfg),
-			explicitDisable: isThinkingExplicitlyDisabled(model.id, cfg),
+	private resolveModels(rawModels: GenStudioModelInfo[], profile?: ProviderProfile) {
+		const routeConfigs = this.getRouteConfigs(profile);
+		const deployment = profile ?? this.defaultProfile();
+		const cloud = isCloudProfile(deployment);
+		const models = rawModels.map((model) => enrichModelForDeployment(model, cloud));
+		const policies = new Map<string, ResolvedModelPolicy>();
+		const infos = models.map((model, index) => {
+			const route = resolveModelRoute(model, routeConfigs, deployment);
+			const policy = this.policyFor(rawModels[index], model, route, deployment);
+			policies.set(model.id, policy);
+			return this.toLanguageModelInfo(model, route, policy);
 		});
+		return { models, infos, policies, rawModels };
+	}
+
+	private policyFor(
+		raw: GenStudioModelInfo,
+		model: GenStudioModelInfo,
+		route: ModelRoute,
+		profile = this.defaultProfile()
+	): ResolvedModelPolicy {
+		const cfg = getGenStudioConfiguration(vscode.workspace);
+		return resolveModelPolicy(
+			raw,
+			model,
+			route,
+			{
+				images: {
+					enablePatterns: cfg.get<string[]>("imageInputModels", []),
+					disablePatterns: cfg.get<string[]>("disableImageInputModels", []),
+					verifiedPatterns: VERIFIED_IMAGE_INPUT_MODEL_PATTERNS,
+				},
+				tools: this.getToolCallingCapabilityConfig(),
+				disabled: getEffectiveDisableThinkingPatterns(cfg),
+				enabledReplay: getThinkingRoundTripPatterns(cfg),
+				explicitDisable: isThinkingExplicitlyDisabled(model.id, cfg),
+				longDecodeMaxTokens: cfg.get<number>("gemini.longDecodeMaxTokens", 0),
+			},
+			isCloudProfile(profile)
+		);
 	}
 	private policySummary(policy: ResolvedModelPolicy, stale = false): string {
 		const controls = resolveReplayControls(policy);
@@ -1034,6 +1081,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			"api-protocol": vscode.l10n.t("Protocol metadata"),
 			catalog: source("catalog"),
 			extension: vscode.l10n.t("Built-in rules"),
+			family: vscode.l10n.t("Model family"),
 			inferred: vscode.l10n.t("Inferred from model type"),
 			unknown: vscode.l10n.t("Not yet confirmed"),
 			"user-disabled": origin.user,
@@ -1075,9 +1123,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const translateModelConfiguration = (message: string, ...args: readonly (string | number | boolean)[]): string =>
 			vscode.l10n.t(message, ...args);
 
-		// The advertised/default output is capped (PRACTICAL_MAX_OUTPUT_TOKENS), but the
-		// per-model configuration schema keeps the provider's real ceiling so users can
-		// explicitly opt into longer completions.
+		// The picker offers single-request limits. The default budget can reserve
+		// more space for Gemini 4 when the user opts into multi-request generation.
 		const modelConfigSchema = buildGenStudioModelConfigurationSchema(
 			model,
 			providerMaxOutput ?? maxOutput,
@@ -1089,7 +1136,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			delete modelConfigSchema.properties.thinkingMode;
 		}
 		const modelTypeLabel = formatGenStudioModelType(model.model_type);
-		const defaultTooltip = [
+		// The legacy catalog text can describe a different endpoint and tool set.
+		const tooltip = [
 			`GenStudio Model ${model.id}`,
 			modelTypeLabel ? `Type: ${modelTypeLabel}` : undefined,
 			model.context_length ? `Context: ${model.context_length.toLocaleString("en-US")} tokens` : undefined,
@@ -1098,24 +1146,19 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				'Thinking replay cache is encrypted locally by default. Set genstudio.thinkingReplayStore to "memory" to keep it off disk.'
 			),
 		].filter((line): line is string => line !== undefined);
-		const defaultDetail = ["GenStudio", modelTypeLabel, route.transport].filter(
-			(part): part is string => part !== undefined
-		);
 
 		return makeUserSelectableLanguageModelInfo(
 			{
 				id: model.id,
 				name: model.displayName ?? model.id,
 				tooltip: appendModelConfigurationSummaryToTooltip(
-					(model.tooltip ?? defaultTooltip.join("\n")) + "\n" + this.policySummary(policy),
+					tooltip.join("\n") + "\n" + this.policySummary(policy),
 					modelConfigSchema,
 					translateModelConfiguration
 				),
-				detail: [
-					toolCalling ? vscode.l10n.t("Agent") : vscode.l10n.t("Chat only"),
-					route.endpointKind,
-					model.detail ?? defaultDetail.join(" · "),
-				].join(" · "),
+				detail: [toolCalling ? vscode.l10n.t("Agent") : vscode.l10n.t("Chat only"), route.endpointKind, modelTypeLabel]
+					.filter(Boolean)
+					.join(" · "),
 				family: model.family ?? inferModelFamily(model.id),
 				version: resolveGenStudioModelVersion(model),
 				maxInputTokens: maxInput,
@@ -1155,6 +1198,30 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		);
 	}
 
+	private requestContext(
+		policy: ResolvedModelPolicy,
+		apiKey: string,
+		options: ProvideLanguageModelChatResponseOptions
+	) {
+		const { id: modelId, route, profile } = policy;
+		const endpoint = this.requestUrl(route, modelId);
+		const { sessionId, ...replay } = windowReplay(
+			options,
+			{
+				apiKey,
+				endpoint,
+				deploymentId: route.deploymentId,
+				modelId,
+				transport: route.transport,
+				profileId: profile.id,
+			},
+			policy.promptCacheKey === true
+		);
+		const headers = this.requestHeaders(route, apiKey);
+		if (sessionId) headers["session-id"] = sessionId;
+		return { endpoint, headers, ...replay };
+	}
+
 	private async runResponsesRequest(
 		model: LanguageModelChatInformation,
 		messages: readonly LanguageModelChatRequestMessage[],
@@ -1165,29 +1232,24 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		policy: ResolvedModelPolicy
 	): Promise<void> {
 		const { route, profile } = policy;
-		const endpoint = this.requestUrl(route, model.id);
+		const {
+			endpoint,
+			headers,
+			store: thinkingReplayStore,
+			conversationId,
+			replayScopeKey,
+			promptCacheKey,
+		} = this.requestContext(policy, apiKey, options);
 		const visible = new OpenaiApi()
 			.convertMessages(messages, { includeReasoningInRequest: false })
 			.map(canonicalResponsesMessage);
-		const conversationId = getConversationId(options);
-		const scope =
-			conversationId &&
-			createReplayScope({
-				apiKey,
-				endpoint,
-				modelId: model.id,
-				transport: route.transport,
-				deploymentId: route.deploymentId,
-				profileId: profile.id,
-				conversationId,
-			});
 		await thinkingReplayStore.prune();
 		const replay = responsesReplay(
 			thinkingReplayStore,
 			visible,
 			model.id,
 			profile.id,
-			scope,
+			conversationId && replayScopeKey,
 			policy.reasoningSupported !== false
 		);
 		let finish: ReturnType<ReplayDiagnostics["record"]> | undefined;
@@ -1198,11 +1260,12 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				options,
 				maxOutputTokens: policy.providerMaxOutput ?? model.maxOutputTokens,
 				lookup: replay.lookup,
+				promptCacheKey,
 				reasoningSupported: policy.reasoningSupported,
 			});
 			finish = this.replayStatus.record(replay.snapshot());
 			const started = performance.now();
-			const response = await this.postJsonWithRetry(endpoint, this.requestHeaders(route, apiKey), body, token);
+			const response = await this.postJsonWithRetry(endpoint, headers, body, token);
 			if (!response.body) throw new Error("Missing Responses stream.");
 			const result = await processResponsesStream(response.body, progress, token, body, started);
 			if (token.isCancellationRequested) throw new vscode.CancellationError();
@@ -1246,16 +1309,13 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			replayRequiredByProfile,
 			profileDefaultDisablesThinking,
 		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
-		const conversationId = getConversationId(options);
-		const replayScopeKey = createReplayScope({
-			apiKey,
-			endpoint: this.requestUrl(route, model.id),
-			deploymentId: route.deploymentId,
-			modelId: model.id,
-			transport: route.transport,
-			profileId: reasoningProfile.id,
+		const {
+			endpoint,
+			headers,
+			store: thinkingReplayStore,
 			conversationId,
-		});
+			replayScopeKey,
+		} = this.requestContext(policy, apiKey, options);
 		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
 		const replayPreflight = applyThinkingReplay({
@@ -1421,12 +1481,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			try {
 				finish = snapshot(requestBody.messages, requestBody);
 				openaiApi.startTiming();
-				response = await this.postJsonWithRetry(
-					this.requestUrl(route, model.id),
-					this.requestHeaders(route, apiKey),
-					requestBody,
-					token
-				);
+				response = await this.postJsonWithRetry(endpoint, headers, requestBody, token);
 			} catch (err) {
 				if (err instanceof HttpError) {
 					logWarn(
@@ -1493,16 +1548,13 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			replayRequiredByProfile,
 			profileDefaultDisablesThinking,
 		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
-		const conversationId = getConversationId(options);
-		const replayScopeKey = createReplayScope({
-			apiKey,
-			endpoint: this.requestUrl(route, model.id),
-			deploymentId: route.deploymentId,
-			modelId: model.id,
-			transport: route.transport,
-			profileId: reasoningProfile.id,
+		const {
+			endpoint,
+			headers,
+			store: thinkingReplayStore,
 			conversationId,
-		});
+			replayScopeKey,
+		} = this.requestContext(policy, apiKey, options);
 		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
 		const replayPreflight = applyAnthropicThinkingReplay({
@@ -1634,12 +1686,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			);
 			finish = snapshot(requestBody.messages, requestBody);
 			anthropicApi.startTiming();
-			const response = await this.postJsonWithRetry(
-				this.requestUrl(route, model.id),
-				this.requestHeaders(route, apiKey),
-				requestBody,
-				token
-			);
+			const response = await this.postJsonWithRetry(endpoint, headers, requestBody, token);
 			if (!response.body) {
 				throw new Error("No response body from Anthropic API");
 			}
@@ -1668,33 +1715,98 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		token: CancellationToken,
 		apiKey: string,
 		genStudioModel: GenStudioModelInfo | undefined,
-		route: ModelRoute
+		policy: ResolvedModelPolicy
 	): Promise<void> {
-		const vertexApi = new VertexApi();
-		const contents = vertexApi.convertMessages(messages, { includeReasoningInRequest: false });
-		let requestBody: VertexRequestBody = {
-			contents,
-			generationConfig: {
-				maxOutputTokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
-			},
-		};
-		requestBody = vertexApi.prepareRequestBody(
-			requestBody,
-			genStudioModel,
-			options,
-			resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens)
+		const { route, profile } = policy;
+		const {
+			endpoint,
+			headers,
+			store: thinkingReplayStore,
+			replayScopeKey,
+			conversationId,
+		} = this.requestContext(policy, apiKey, options);
+		const api = new VertexApi();
+		const visible = api.visibleHistory(messages, policy.imageInput);
+		const enabled = policy.reasoningSupported !== false && profile.replayCarrier === "vertex_parts";
+		await thinkingReplayStore.prune();
+		const replay = nativeReplay(
+			vertexCodec,
+			thinkingReplayStore,
+			visible,
+			model.id,
+			profile.id,
+			replayScopeKey,
+			enabled
 		);
-		const response = await this.postJsonWithRetry(
-			this.requestUrl(route, model.id),
-			this.requestHeaders(route, apiKey),
-			requestBody,
-			token
-		);
-		if (!response.body) {
-			throw new Error("No response body from Vertex API");
+		let finish: ReturnType<ReplayDiagnostics["record"]> | undefined;
+		try {
+			const requireSignature = enabled && isNativeGeminiModel(model.id);
+			const native = vertexContents(visible, replay.lookup, requireSignature);
+			let body = api.prepareRequestBody(
+				{ ...native, generationConfig: { maxOutputTokens: policy.budget.maxOutputTokens } },
+				genStudioModel,
+				options,
+				policy.providerMaxOutput ?? resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
+				policy.reasoningSupported === false ? "" : model.id
+			);
+			const snapshot = replay.snapshot();
+			finish = this.replayStatus.record(snapshot);
+			api.startTiming();
+			let response: Response;
+			try {
+				response = await this.postJsonWithRetry(endpoint, headers, body, token);
+			} catch (error) {
+				if (
+					!(error instanceof HttpError) ||
+					!isGenStudioCloudRoute(route) ||
+					token.isCancellationRequested ||
+					!createRetryConfig().enabled
+				)
+					throw error;
+				const retry = retryWithoutEmptyTextSignatures(body, error.status, error.body, snapshot);
+				if (!retry) throw error;
+				logWarn(this.output, "Gemini rejected empty text. Retrying without optional empty text signatures.");
+				finish("failed");
+				finish = this.replayStatus.record(retry.snapshot);
+				body = retry.body;
+				response = await this.postJsonWithRetry(endpoint, headers, body, token);
+			}
+			if (!response.body) throw new Error("Missing Gemini stream.");
+			const maxOutputTokens = body.generationConfig?.maxOutputTokens ?? 0;
+			let long: LongDecode | undefined;
+			if (
+				supportsVertexLongDecode(model.id) &&
+				maxOutputTokens > GEMINI_STREAM_LIMIT &&
+				maxOutputTokens === policy.budget.maxOutputTokens
+			) {
+				const config = createRetryConfig();
+				const attempts = config.max_attempts ?? 1;
+				long = {
+					maxOutputTokens,
+					retries: config.enabled && Number.isSafeInteger(attempts) ? Math.min(2, Math.max(0, attempts - 1)) : 0,
+					resume: async (continuationToken) => {
+						// Preserve the accepted request, including any empty-text workaround.
+						// A continuation token is opaque and must never enter replay storage.
+						const next = continuationToken ? { ...body, continuationToken } : body;
+						const reply = await this.postJsonWithRetry(endpoint, headers, next, token, !!continuationToken);
+						if (!reply.body) throw new StreamParseError("Missing Gemini continuation stream.");
+						return reply.body;
+					},
+				};
+			}
+			await api.processStreamingResponse(response.body, progress, token, requireSignature, long);
+			if (token.isCancellationRequested) throw new vscode.CancellationError();
+			// Without a host session ID only randomly keyed tool calls are safe
+			// to match. Their scope is process-local and never written to disk.
+			if (api.responseComplete && (conversationId || api.output.some((o) => o.callId))) await replay.commit(api.output);
+			this.fireUsage(model, route, api.lastUsage);
+			finish(api.responseComplete ? "completed" : "incomplete");
+		} catch (error) {
+			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
+			throw error;
+		} finally {
+			replay.abort();
 		}
-		await vertexApi.processStreamingResponse(response.body, progress, token);
-		this.fireUsage(model, route, vertexApi.lastUsage);
 	}
 
 	private fireUsage(
@@ -1726,7 +1838,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			return `${baseUrl}/v1/messages`;
 		}
 		if (route.transport === "vertex") {
-			return `${baseUrl}/models/${encodeURIComponent(modelId)}:streamGenerateContent`;
+			return `${baseUrl}/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse`;
 		}
 		return `${baseUrl}/chat/completions`;
 	}
@@ -1752,7 +1864,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		url: string,
 		headers: Record<string, string>,
 		body: unknown,
-		token: CancellationToken
+		token: CancellationToken,
+		omitErrorBody = false
 	): Promise<Response> {
 		return executeWithRetry(
 			async (attempt) => {
@@ -1777,7 +1890,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 						(traceContext ? ` ${traceContext}` : "")
 				);
 				if (!response.ok) {
-					throw await readHttpErrorResponse(response);
+					// A continuation error can echo the opaque token.
+					throw await readHttpErrorResponse(response, omitErrorBody);
 				}
 				return response;
 			},
@@ -1787,7 +1901,12 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		);
 	}
 
-	private createTestRequestBody(modelId: string, prompt: string, transport: string): unknown {
+	private createTestRequestBody(
+		modelId: string,
+		transport: ModelRoute["transport"],
+		reasoningSupported = true
+	): unknown {
+		const prompt = "Reply with OK.";
 		if (transport === "responses")
 			return { model: modelId, input: prompt, store: false, stream: true, max_output_tokens: 128 };
 		if (transport === "anthropic") {
@@ -1799,9 +1918,11 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			};
 		}
 		if (transport === "vertex") {
+			const thinkingLevel = reasoningSupported ? vertexAutomaticEffort(modelId)?.toUpperCase() : undefined;
 			return {
 				contents: [{ role: "user", parts: [{ text: prompt }] }],
-				generationConfig: { maxOutputTokens: 16 },
+				// Gemini counts thinking against this limit even for a short reply.
+				generationConfig: { maxOutputTokens: 512, ...(thinkingLevel && { thinkingConfig: { thinkingLevel } }) },
 			};
 		}
 		return {
@@ -2048,20 +2169,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	}
 
 	private rebuildCacheEntry(previous: ModelCacheEntry, key: string, profile?: ProviderProfile): ModelCacheEntry {
-		const routeConfigs = this.getRouteConfigs(profile);
-		const policies = new Map<string, ResolvedModelPolicy>();
-		const infos = previous.models.map((model, index) => {
-			const route = resolveModelRoute(model, routeConfigs, profile);
-			const policy = this.policyFor((previous.rawModels ?? previous.models)[index], model, route);
-			policies.set(model.id, policy);
-			return this.toLanguageModelInfo(model, route, policy);
-		});
 		const rebuilt: ModelCacheEntry = {
 			key,
-			models: previous.models,
-			infos,
-			policies,
-			rawModels: previous.rawModels ?? previous.models,
+			...this.resolveModels(previous.rawModels ?? previous.models, profile),
 			discoveryStats: previous.discoveryStats,
 			fetchedAt: previous.fetchedAt,
 			signature: "",
@@ -2102,34 +2212,6 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		return total;
 	}
 
-	private async pickProviderGroup(token: CancellationToken): Promise<ProviderGroupState> {
-		const groups = [...this._providerGroups.values()].sort((a, b) => a.name.localeCompare(b.name));
-		if (groups.length === 0) {
-			throw new Error("No GenStudio provider group is available. Add one in VS Code Manage Models.");
-		}
-		if (groups.length === 1) {
-			return groups[0];
-		}
-		const pick = await vscode.window.showQuickPick(
-			groups.map((group) => ({
-				label: group.name,
-				description: vscode.l10n.t(
-					"{0} cached models",
-					this._lastGoodCacheByKey.get(group.cacheKey)?.infos.length ?? 0
-				),
-				group,
-			})),
-			{
-				placeHolder: vscode.l10n.t("Select a GenStudio provider group"),
-				ignoreFocusOut: true,
-			}
-		);
-		if (!pick || token.isCancellationRequested) {
-			throw new vscode.CancellationError();
-		}
-		return pick.group;
-	}
-
 	private resolveCacheKey(apiKey: string, profile?: ProviderProfile): string {
 		const baseKey = this.buildCacheKey(apiKey, profile);
 		let keysByCredential = this._resolvedCacheKeysByBase.get(baseKey);
@@ -2154,6 +2236,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			disable: cfg.get<string[]>("disableImageInputModels", []),
 		});
 		const thinkingConfig = JSON.stringify({
+			longDecodeMaxTokens: cfg.get<number>("gemini.longDecodeMaxTokens", 0),
 			disabled: cfg.get("disableThinkingForModels", []),
 			explicit: cfg.inspect?.("disableThinkingForModels"),
 			replay: cfg.get("enableThinkingRoundTripForModels", []),

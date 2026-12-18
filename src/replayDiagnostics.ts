@@ -10,13 +10,16 @@ interface Counts {
 
 export interface ReplaySnapshot {
 	readonly model: string;
-	readonly protocol: "Messages" | "Chat Completions" | "Responses";
+	readonly protocol: "Messages" | "Chat Completions" | "Responses" | "Gemini";
 	readonly createdAt: number;
 	readonly delivery: Delivery;
 	readonly thinking: "on" | "off" | "automatic";
 	readonly coverage: Coverage;
 	readonly ordinary: Readonly<Counts> | undefined;
 	readonly tools: Readonly<Counts>;
+	/** Messages only. Count thinking blocks with both text and a signature, independent of turn counts. */
+	readonly signedThinkingBlocks?: Readonly<Counts>;
+	readonly omittedEmptySignatures?: number;
 	readonly empty: number;
 	readonly identified: boolean;
 }
@@ -45,18 +48,35 @@ export function replaySnapshot(
 	const ordinary = policy.profile.replayScope === "all-assistant-messages" ? { eligible: 0, included: 0 } : undefined;
 	const empty = new Set(preflight.emptyTurnIndexes);
 	const blocked = !!decision.failLocalReason;
+	const signedThinkingBlocks = anthropic && !blocked ? { eligible: 0, included: 0 } : undefined;
 	const visible = Array.isArray(messages) ? messages : [];
+	// Messages groups parallel user results after preflight. Assistant turns
+	// retain their order, but their absolute message indexes can shift.
+	const originalIndexes =
+		anthropic && empty.size && preflight.messages.length > visible.length
+			? preflight.messages.flatMap((m, i) => (object(m).role === "assistant" ? [i] : []))
+			: undefined;
+	let assistantIndex = 0;
 	let skipped = 0;
 	for (const [i, value] of visible.entries()) {
 		const m = object(value);
 		if (m.role !== "assistant") continue;
+		const originalIndex = originalIndexes?.[assistantIndex] ?? i;
+		assistantIndex++;
 		const blocks = Array.isArray(m.content) ? m.content.map(object) : [];
+		if (signedThinkingBlocks) {
+			for (const block of blocks) {
+				if (block.type !== "thinking") continue;
+				signedThinkingBlocks.eligible++;
+				if (present(block.thinking) && present(block.signature)) signedThinkingBlocks.included++;
+			}
+		}
 		const tool = anthropic
 			? blocks.some((b) => b.type === "tool_use")
 			: Array.isArray(m.tool_calls) && m.tool_calls.length > 0;
 		const bucket = tool ? tools : ordinary;
 		if (!bucket) continue;
-		if (empty.has(i)) {
+		if (empty.has(originalIndex)) {
 			skipped++;
 			continue;
 		}
@@ -102,6 +122,7 @@ export function replaySnapshot(
 		coverage,
 		ordinary,
 		tools,
+		...(signedThinkingBlocks ? { signedThinkingBlocks } : {}),
 		empty: skipped,
 		identified,
 	};

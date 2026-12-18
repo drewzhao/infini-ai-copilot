@@ -152,19 +152,21 @@ export function formatGatewayTraceContext(headers: Headers): string {
 	return parts.join(" ");
 }
 
-export async function readHttpErrorResponse(response: Response): Promise<HttpError> {
+export async function readHttpErrorResponse(response: Response, omitBody = false): Promise<HttpError> {
 	let body = "";
 	try {
-		body = sanitizeForLog(await response.text());
+		if (omitBody) await response.body?.cancel();
+		else body = sanitizeForLog(await response.text());
 	} catch {
 		body = "";
 	}
 	const retryAfterMs = retryAfterToMs(response.headers.get("retry-after"));
 	const traceContext = formatGatewayTraceContext(response.headers);
+	const statusText = omitBody ? "Request failed" : response.statusText;
 	if (response.status === 429) {
-		return new RateLimitError(response.statusText, body, retryAfterMs, traceContext || undefined);
+		return new RateLimitError(statusText, body, retryAfterMs, traceContext || undefined);
 	}
-	return new HttpError(response.status, response.statusText, body, retryAfterMs, traceContext || undefined);
+	return new HttpError(response.status, statusText, body, retryAfterMs, traceContext || undefined);
 }
 
 export async function cancellableDelay(ms: number, token: vscode.CancellationToken): Promise<void> {

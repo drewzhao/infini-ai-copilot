@@ -41,10 +41,13 @@ describe("GenStudio service profiles", () => {
 			openai: CLOUD_GATEWAY + "/v1",
 			responses: CLOUD_GATEWAY + "/v1",
 			anthropic: CLOUD_GATEWAY,
-			vertex: CLOUD_GATEWAY + "/v1",
+			vertex: CLOUD_GATEWAY + "/v1beta",
 		});
 		assert.equal(p.discovery, CLOUD_GATEWAY + "/v1/models");
 		assert.equal(p.dashboard, "https://cloud.infini-ai.com");
+		const beta = makeProfile("test", "Test", CLOUD_GATEWAY + "/v1beta/");
+		assert.deepEqual(beta.bases, p.bases);
+		assert.equal(beta.discovery, p.discovery);
 	});
 	it("keeps siblings on the private host when just one address is set", () => {
 		const root = "https://intranet.example/tenant/maas";
@@ -58,6 +61,7 @@ describe("GenStudio service profiles", () => {
 			assert.equal(p.discovery, root + "/v1/models");
 			assert.equal(p.bases.anthropic, root);
 			assert.equal(p.bases.responses, root + "/v1");
+			assert.equal(p.bases.vertex, root + "/v1");
 		}
 	});
 	it("honors an explicitly split legacy setup until the user chooses a unified gateway", () => {
@@ -100,6 +104,8 @@ describe("GenStudio service profiles", () => {
 			"https://test.invalid/v1/models",
 			"https://test.invalid/v1/responses",
 			"https://test.invalid/v1/messages",
+			"https://test.invalid/v1beta/models/demo:generateContent",
+			"https://test.invalid/v1beta/models/demo:streamGenerateContent",
 		]) {
 			assert.throws(() => makeProfile("id", "label", url));
 		}
@@ -127,6 +133,21 @@ describe("GenStudio service profiles", () => {
 		await db.remove((await db.list())[1]);
 		await db.remove(second);
 		assert.equal(secrets.size, 0);
+	});
+	it("persists native Gemini overrides on the selected deployment only", async () => {
+		const { db } = store();
+		const first = deployment("one", CLOUD_GATEWAY, "key1");
+		const second = deployment("two", "https://private.example/maas", "key2");
+		await db.save(first);
+		await db.save(second);
+		await db.switchProtocol(first.profile.id, "gemini-example", "vertex");
+		const [configured, unchanged] = await db.list();
+		assert.deepEqual(configured.profile.routes, [{ pattern: "gemini-example", transport: "vertex" }]);
+		assert.equal(configured.profile.bases.vertex, CLOUD_GATEWAY + "/v1beta");
+		assert.equal(unchanged.profile.routes, undefined);
+		assert.equal(unchanged.profile.bases.vertex, "https://private.example/maas/v1");
+		await db.switchProtocol(first.profile.id, "gemini-example");
+		assert.deepEqual((await db.list())[0].profile.routes, []);
 	});
 	it("fails closed on malformed, duplicate, or unknown records", async () => {
 		const { db, secrets } = store();

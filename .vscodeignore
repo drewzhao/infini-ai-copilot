@@ -19,6 +19,8 @@ vsc-extension-quickstart.md
 **/*.ts
 **/*.test.js
 **/*.test.js.map
+# Incremental TypeScript builds can retain the removed module.
+out/participant.js
 scripts/**
 test/**
 *.vsix

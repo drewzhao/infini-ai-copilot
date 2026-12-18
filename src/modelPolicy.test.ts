@@ -65,6 +65,190 @@ describe("Model policy", () => {
 			assert.equal(resolveModelPolicy(m, { ...m, id: id + "-new" }, route, settings).hasReplayProfile, false);
 		});
 	}
+	it("scopes family tool defaults to the selected protocol on the public service", () => {
+		for (const [id, transport] of [
+			["claude-example", "anthropic"],
+			["minimax-m3", "anthropic"],
+			["glm-5.1", "openai"],
+			["glm-5.2", "openai"],
+			["glm-5.3-flash", "openai"],
+			["qwen3.6-27b", "openai"],
+			["kimi-k2.7-code", "openai"],
+			["kimi-k3-test", "openai"],
+			["deepseek-v4-pro-0813", "openai"],
+			["deepseek-v4.1-flash", "openai"],
+			["mimo-v2.6-pro", "openai"],
+		] as const) {
+			const m = raw(id);
+			const model = enrichModelWithBuiltInMetadata(m);
+			for (const route of Object.values(routeFor)) {
+				const p = resolveModelPolicy(m, model, route, settings);
+				assert.equal(p.tools.enabled, route.transport === transport, id + "/" + route.transport);
+				assert.equal(p.toolsOrigin, p.tools.enabled ? "family" : "unknown");
+				assert.equal(p.hasReplayProfile, false);
+				assert.equal(resolveModelPolicy(m, model, route, settings, false).tools.enabled, false);
+			}
+		}
+	});
+
+	it("limits native Gemini tools, images and verified replay to reviewed cloud pairs", () => {
+		const vertex: ModelRoute = {
+			transport: "vertex",
+			endpointKind: "generateContent",
+			baseUrl: "https://cloud.infini-ai.com/maas/v1beta",
+			source: "catalog",
+		};
+		for (const id of [
+			"gemini-3.1-flash-lite-preview",
+			"gemini-3.5-flash",
+			"gemini-3.5-flash-lite",
+			"gemini-3.8-flash",
+			"gemini-4-argon",
+			"gemini-4-hydrogen",
+		]) {
+			const m = raw(id);
+			const reviewed = resolveModelPolicy(m, enrichModelWithBuiltInMetadata(m), vertex, settings);
+			assert.equal(reviewed.tools.enabled, true, id);
+			assert.equal(reviewed.toolsOrigin, "family", id);
+			assert.equal(reviewed.imageInput, id !== "gemini-4-argon", id);
+			assert.equal(reviewed.imageOrigin, id === "gemini-4-argon" ? "unknown" : "family", id);
+			assert.equal(reviewed.hasReplayProfile, true, id);
+			assert.equal(reviewed.profile.replayScope, "all-assistant-messages");
+			assert.equal(reviewed.profile.replayCarrier, "vertex_parts");
+			assert.equal(resolveReplayControls(reviewed).enabled, true);
+			for (const alternate of [
+				resolveModelPolicy(m, m, chat, settings),
+				resolveModelPolicy(m, m, vertex, settings, false),
+				resolveModelPolicy(m, m, { ...vertex, baseUrl: "https://other.example/maas/v1beta" }, settings),
+				resolveModelPolicy(m, m, { ...vertex, baseUrl: chat.baseUrl }, settings),
+			]) {
+				assert.equal(alternate.tools.enabled, false, id);
+				assert.equal(alternate.imageInput, false, id);
+				assert.equal(alternate.hasReplayProfile, false, id);
+			}
+		}
+
+		for (const id of ["gemini-example", "gemini-3.5-flash-preview", "GEMINI-3.5-FLASH", "gemini-4-custom"]) {
+			const manual = resolveModelPolicy(raw(id), raw(id), { ...vertex, source: "user" }, settings);
+			assert.equal(manual.tools.enabled, false, id);
+			assert.equal(manual.imageInput, false, id);
+			assert.equal(manual.hasReplayProfile, false, id);
+			assert.equal(resolveReplayControls(manual).enabled, true);
+			assert.equal(manual.profile.reasoningEffortControl, "none");
+		}
+
+		const id = "gemini-4-argon";
+		const multimodal = { ...raw(id), model_type: "多模态模型" };
+		assert.equal(resolveModelPolicy(multimodal, multimodal, vertex, settings).imageInput, false);
+		const explicit = { ...multimodal, protocolCapabilities: { vertex: { imageInput: true } } };
+		assert.equal(resolveModelPolicy(explicit, explicit, vertex, settings).imageInput, true);
+		const denied = {
+			...raw(id),
+			protocolCapabilities: { vertex: { toolCalling: false, reasoning: false, imageInput: false } },
+		};
+		const service = resolveModelPolicy(denied, denied, vertex, settings);
+		assert.equal(service.tools.enabled, false);
+		assert.equal(service.toolsOrigin, "api-protocol");
+		assert.equal(service.imageInput, false);
+		assert.equal(service.imageOrigin, "api-protocol");
+		assert.equal(service.hasReplayProfile, false);
+		assert.equal(resolveReplayControls(service).enabled, false);
+		const disabled = resolveModelPolicy(raw(id), raw(id), vertex, {
+			...settings,
+			tools: { disablePatterns: [id] },
+			images: { disablePatterns: [id] },
+		});
+		assert.equal(disabled.tools.enabled, false);
+		assert.equal(disabled.imageInput, false);
+	});
+	it("limits the GPT agent profile to matched version and variant pairs on cloud Responses", () => {
+		// The same variant can have different capabilities across releases.
+		for (const [version, variant, matched] of [
+			["5.6", "luna", true],
+			["6", "luna", false],
+			["6.1", "astra", false],
+			["6.2", "astra", true],
+			["6.3", "sol", false],
+			["6.4", "sol", false],
+		] as const) {
+			const m = raw(`gpt-${version}-${variant}`);
+			for (const route of Object.values(routeFor)) {
+				const p = resolveModelPolicy(m, m, route, settings);
+				const enabled = matched && route.transport === "responses";
+				assert.equal(p.promptCacheKey, enabled, m.id);
+				assert.equal(p.tools.enabled, enabled, m.id);
+				assert.equal(p.hasReplayProfile, enabled, m.id);
+				assert.equal(Boolean(p.warnOnChatTools), matched, m.id);
+				if (enabled) {
+					assert.equal(p.profile.replayCarrier, "responses_output");
+					assert.equal(p.profile.replayScope, "all-assistant-messages");
+					assert.ok(resolveReplayControls(p).enabled);
+				}
+			}
+		}
+	});
+
+	it("keeps service restrictions and private deployments outside the cloud GPT defaults", () => {
+		for (const variant of ["sol", "astra"]) {
+			const m = raw(`gpt-6-${variant}`);
+			const restricted = { ...m, protocolCapabilities: { responses: { toolCalling: false, reasoning: false } } };
+			const policy = resolveModelPolicy(restricted, restricted, responses, settings);
+			assert.equal(policy.toolsOrigin, "api-protocol");
+			assert.equal(policy.tools.enabled, false);
+			assert.equal(policy.hasReplayProfile, false);
+			assert.equal(policy.profile.replayCarrier, "none");
+			for (const other of [
+				resolveModelPolicy(m, m, responses, settings, false),
+				resolveModelPolicy(m, m, { ...responses, baseUrl: "https://private.invalid/v1" }, settings),
+			]) {
+				assert.equal(other.tools.enabled, false);
+				assert.equal(other.hasReplayProfile, false);
+				assert.equal(other.promptCacheKey, false);
+				assert.ok(!other.warnOnChatTools);
+			}
+		}
+	});
+
+	it("keeps unrelated and lookalike models out of Agent mode", () => {
+		for (const id of [
+			"deepseek-ocr-2",
+			"deepseek-v40",
+			"custom/kimi-k3",
+			"kimi-k30",
+			"glm-5.30",
+			"qwen3.60-27b",
+			"qwen3.8-test",
+			"minimax-music",
+			"mimo-v20",
+			"future-model",
+			"gpt-5.5",
+			"gpt-6",
+			"pro/gpt-5.4",
+		]) {
+			const model = raw(id);
+			for (const route of Object.values(routeFor)) {
+				const p = resolveModelPolicy(model, enrichModelWithBuiltInMetadata(model), route, settings);
+				assert.equal(p.tools.enabled, false, id);
+				assert.equal(p.hasReplayProfile, false, id);
+			}
+		}
+	});
+
+	it("orders manual overrides, protocol flags, model flags and family defaults independently of vision", () => {
+		const m = { ...raw("qwen3.6-27b"), capabilities: { toolCalling: false } };
+		const unknown = raw(m.id);
+		const auto = resolveModelPolicy(unknown, unknown, chat, settings);
+		assert.equal(auto.toolsOrigin, "family");
+		assert.equal(auto.imageInput, false);
+		assert.equal(resolveModelPolicy(m, m, chat, settings).tools.enabled, false);
+		const live = { ...m, protocolCapabilities: { openai: { toolCalling: true } } };
+		assert.equal(resolveModelPolicy(live, live, chat, settings).toolsOrigin, "api-protocol");
+		const forced = { ...settings, tools: { enablePatterns: ["qwen*"] } };
+		assert.equal(resolveModelPolicy(m, m, chat, forced).tools.enabled, true);
+		const off = { ...settings, tools: { ...forced.tools, disablePatterns: [m.id] } };
+		assert.equal(resolveModelPolicy(live, live, chat, off).toolsOrigin, "user-disabled");
+	});
+
 	it("does not extend reviewed tools to other protocols using legacy model-wide defaults", () => {
 		for (const [id, { tools }] of Object.entries(policies)) {
 			if (!tools) continue;

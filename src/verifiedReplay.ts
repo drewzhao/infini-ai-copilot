@@ -1,13 +1,13 @@
 import type { ModelRoute, ModelTransport } from "./types";
-import { CLOUD_GATEWAY } from "./providerProfile";
-import { catalogPolicy } from "./generated/catalogPolicy.generated";
+import { CLOUD_BASES } from "./providerProfile";
+import { cloudAgentDefaults } from "./modelDefaults";
 
 export function replayProtocol(id: string): ModelTransport | undefined {
-	return catalogPolicy(id)?.replay?.transport;
+	return cloudAgentDefaults(id)?.replay?.transport;
 }
 
 export function isGenStudioCloudRoute(route: ModelRoute): boolean {
-	const base = route.transport === "anthropic" ? CLOUD_GATEWAY : CLOUD_GATEWAY + "/v1";
+	const base = CLOUD_BASES[route.transport];
 	const kind = { anthropic: "messages", openai: "chat.completions", responses: "responses", vertex: "generateContent" };
 	return route.endpointKind === kind[route.transport] && route.baseUrl.replace(/\/+$/, "") === base;
 }

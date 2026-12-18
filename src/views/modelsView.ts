@@ -7,6 +7,8 @@ import {
 	matchingToolCallingPatterns,
 	type AgentEligibilityOverride,
 } from "../agentEligibility";
+import { testModelConnection } from "../testConnection";
+import { formatTransport } from "./formatTransport";
 import type { ToolCallingCapabilitySource } from "../modelCapabilities";
 import {
 	getHiddenModelIds,
@@ -42,6 +44,7 @@ interface ModelNode {
 	readonly kind: "model";
 	readonly id: string;
 	readonly group: string;
+	readonly connectionId: string;
 	readonly hidden: boolean;
 	readonly transport: string;
 	readonly endpointKind: ModelEndpointKind;
@@ -67,15 +70,16 @@ interface AccountNode {
 	readonly retryAt?: number;
 }
 
-interface AccountActionNode {
-	readonly kind: "account-action";
+interface ActionNode {
+	readonly kind: "action";
+	readonly icon?: string;
 	readonly label: string;
 	readonly tooltip: string;
 	readonly command: vscode.Command;
 }
 
-interface UsageNode {
-	readonly kind: "usage";
+interface ActionsRootNode {
+	readonly kind: "actions-root";
 }
 
 interface MessageNode {
@@ -89,24 +93,9 @@ type InfiniNode =
 	| ModelNode
 	| AccountRootNode
 	| AccountNode
-	| AccountActionNode
-	| UsageNode
+	| ActionNode
+	| ActionsRootNode
 	| MessageNode;
-
-function formatTransport(transport: string): string {
-	switch (transport) {
-		case "anthropic":
-			return vscode.l10n.t("Anthropic Messages");
-		case "openai":
-			return vscode.l10n.t("OpenAI Chat Completions");
-		case "responses":
-			return vscode.l10n.t("OpenAI Responses");
-		case "vertex":
-			return vscode.l10n.t("Vertex GenerateContent");
-		default:
-			return transport;
-	}
-}
 
 function formatEndpointKind(endpointKind: ModelEndpointKind): string {
 	return endpointKind;
@@ -129,11 +118,6 @@ function formatToolCallingSource(source: ToolCallingCapabilitySource): string {
 		case "unknown":
 			return vscode.l10n.t("unknown");
 	}
-}
-
-function isProtocolSwitchCandidate(model: GenStudioModelDescription, rawRoutes: unknown): boolean {
-	const exact = getExactModelRouteOverride(model.deploymentId ? model.deploymentRoutes : rawRoutes, model.id);
-	return model.defaultTransport !== "vertex" || !!exact;
 }
 
 function effectiveRouteAfterChange(
@@ -196,12 +180,14 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 			}
 			case "model": {
 				const item = new vscode.TreeItem(node.id, vscode.TreeItemCollapsibleState.None);
-				item.description = node.hidden
-					? `${node.group} \u00b7 ${node.transport} \u00b7 ${node.maxInputTokens.toLocaleString()}/${node.maxOutputTokens.toLocaleString()} \u00b7 ${vscode.l10n.t("Hidden")}`
-					: `${node.group} \u00b7 ${node.transport} \u00b7 ${node.maxInputTokens.toLocaleString()}/${node.maxOutputTokens.toLocaleString()}`;
+				const protocol = formatTransport(node.transport);
+				const limits = node.maxInputTokens.toLocaleString() + "/" + node.maxOutputTokens.toLocaleString();
+				const details = [node.group, protocol, limits];
+				if (node.hidden) details.push(vscode.l10n.t("Hidden"));
+				item.description = details.join(" · ");
 				const lines = [
 					vscode.l10n.t("Provider group: {0}", node.group),
-					vscode.l10n.t("Route: {0}", formatTransport(node.transport)),
+					vscode.l10n.t("Route: {0}", protocol),
 					node.policyDetail ?? vscode.l10n.t("Route source: {0}", formatRouteSource(node.routeSource)),
 					vscode.l10n.t("Endpoint: {0}", formatEndpointKind(node.endpointKind)),
 					vscode.l10n.t(
@@ -249,20 +235,16 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 						: vscode.l10n.t("API key and lifecycle are managed by this VS Code provider group.");
 				return item;
 			}
-			case "account-action": {
+			case "action": {
 				const item = new vscode.TreeItem(node.label, vscode.TreeItemCollapsibleState.None);
-				item.iconPath = new vscode.ThemeIcon("link-external");
+				item.iconPath = new vscode.ThemeIcon(node.icon ?? "link-external");
 				item.tooltip = node.tooltip;
 				item.command = node.command;
 				return item;
 			}
-			case "usage": {
-				const item = new vscode.TreeItem(vscode.l10n.t("Usage (Coming soon)"), vscode.TreeItemCollapsibleState.None);
-				item.iconPath = new vscode.ThemeIcon("graph");
-				item.tooltip = vscode.l10n.t(
-					"Account-wide usage will appear here once the GenStudio usage / billing API is available."
-				);
-				item.contextValue = "genstudio.usagePlaceholder";
+			case "actions-root": {
+				const item = new vscode.TreeItem(vscode.l10n.t("Actions"), vscode.TreeItemCollapsibleState.Expanded);
+				item.iconPath = new vscode.ThemeIcon("tools");
 				return item;
 			}
 			case "message": {
@@ -278,9 +260,11 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 
 	async getChildren(node?: InfiniNode): Promise<InfiniNode[]> {
 		if (!node) {
-			return [{ kind: "models-root" }, { kind: "account-root" }, { kind: "usage" }];
+			return [{ kind: "actions-root" }, { kind: "account-root" }, { kind: "models-root" }];
 		}
 		switch (node.kind) {
+			case "actions-root":
+				return this.getActions();
 			case "models-root":
 				return this.getModelChildren();
 			case "account-root":
@@ -288,6 +272,48 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 			default:
 				return [];
 		}
+	}
+
+	private getActions(): ActionNode[] {
+		const action = (command: string, icon: string, label: string, tooltip: string): ActionNode => ({
+			kind: "action",
+			icon,
+			label,
+			tooltip,
+			command: { command, title: label },
+		});
+		return [
+			action(
+				"genstudio.showDiagnostics",
+				"pulse",
+				vscode.l10n.t("Show Diagnostics"),
+				vscode.l10n.t("Check provider and reasoning replay status without sending a request.")
+			),
+			action(
+				"genstudio.testModelConnection",
+				"plug",
+				vscode.l10n.t("Test Model Connection"),
+				vscode.l10n.t("Choose a model and confirm before sending a short test request.")
+			),
+			action(
+				"genstudio.refreshModels",
+				"refresh",
+				vscode.l10n.t("Refresh Models"),
+				vscode.l10n.t("Cancel any existing discovery operation and retry all resolved GenStudio groups.")
+			),
+			action(
+				"genstudio.manageThinkingReplayCache",
+				"database",
+				vscode.l10n.t("Manage Thinking Replay Cache"),
+				vscode.l10n.t("Review storage settings or clear saved reasoning history.")
+			),
+			action(
+				"genstudio.openLogs",
+				"output",
+				vscode.l10n.t("Open Logs"),
+				vscode.l10n.t("Open the GenStudio output channel.")
+			),
+		];
 	}
 
 	private async getModelChildren(): Promise<InfiniNode[]> {
@@ -309,6 +335,7 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 					kind: "model",
 					id: m.id,
 					group: m.group,
+					connectionId: m.connectionId,
 					hidden: isModelHidden(m.id),
 					transport: m.transport,
 					endpointKind: m.endpointKind,
@@ -353,37 +380,25 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 		}
 		children.push(
 			{
-				kind: "account-action",
+				kind: "action",
 				label: vscode.l10n.t("Manage deployments and accounts…"),
 				tooltip: vscode.l10n.t("Add a gateway or another account with its own API Key."),
 				command: { command: "genstudio.manageDeployments", title: vscode.l10n.t("Manage deployments and accounts…") },
 			},
 			{
-				kind: "account-action",
+				kind: "action",
 				label: vscode.l10n.t("Add Provider Group…"),
 				tooltip: vscode.l10n.t("Learn what Group Name means, then add a GenStudio API key in VS Code."),
 				command: { command: ADD_PROVIDER_GROUP_COMMAND, title: vscode.l10n.t("Add GenStudio Provider Group") },
 			},
 			{
-				kind: "account-action",
+				kind: "action",
 				label: vscode.l10n.t("Manage Provider Groups…"),
 				tooltip: vscode.l10n.t("Open VS Code Manage Models to add, edit, or remove GenStudio provider groups."),
 				command: { command: OPEN_MANAGE_MODELS_COMMAND, title: vscode.l10n.t("Open VS Code Manage Models") },
 			},
 			{
-				kind: "account-action",
-				label: vscode.l10n.t("Retry Model Discovery"),
-				tooltip: vscode.l10n.t("Cancel any existing discovery operation and retry all resolved GenStudio groups."),
-				command: { command: "genstudio.refreshModels", title: vscode.l10n.t("Retry Model Discovery") },
-			},
-			{
-				kind: "account-action",
-				label: vscode.l10n.t("Open Logs"),
-				tooltip: vscode.l10n.t("Open the GenStudio output channel."),
-				command: { command: "genstudio.openLogs", title: vscode.l10n.t("Open GenStudio Logs") },
-			},
-			{
-				kind: "account-action",
+				kind: "action",
 				label: vscode.l10n.t("Open Dashboard"),
 				tooltip: vscode.l10n.t("Open the GenStudio dashboard in a browser."),
 				command: {
@@ -409,6 +424,9 @@ export function registerGenStudioModelsTreeView(
 	const disposables: vscode.Disposable[] = [
 		treeDataProvider,
 		view,
+		vscode.commands.registerCommand("genstudio.testModelConnection", (node?: ModelNode) =>
+			testModelConnection(provider, node)
+		),
 		vscode.commands.registerCommand("genstudio.refreshModels", async () => {
 			try {
 				await provider.refreshProviderGroupsWithProgress();
@@ -702,30 +720,21 @@ async function resolveProtocolModel(
 	const cancel = new vscode.CancellationTokenSource();
 	try {
 		const models = await provider.getModelDescriptions(false, cancel.token);
-		const rawRoutes = getGenStudioConfiguration(vscode.workspace).get<unknown>("modelRoutes", []);
 		if (node?.kind === "model") {
 			const model = models.find((candidate) => candidate.id === node.id && candidate.group === node.group);
 			if (!model) {
 				void vscode.window.showInformationMessage(vscode.l10n.t("GenStudio model {0} is not available.", node.id));
 				return undefined;
 			}
-			if (!isProtocolSwitchCandidate(model, rawRoutes)) {
-				void vscode.window.showInformationMessage(
-					vscode.l10n.t("{0} follows the protocol of its deployment.", model.id)
-				);
-				return undefined;
-			}
 			return model;
 		}
 
-		const picks = models
-			.filter((model) => isProtocolSwitchCandidate(model, rawRoutes))
-			.map<ProtocolModelPick>((model) => ({
-				label: model.id,
-				description: formatTransport(model.transport),
-				detail: vscode.l10n.t("{0}: effective route {1} ({2})", model.group, model.transport, model.routeSource),
-				model,
-			}));
+		const picks = models.map<ProtocolModelPick>((model) => ({
+			label: model.id,
+			description: formatTransport(model.transport),
+			detail: vscode.l10n.t("{0}: effective route {1} ({2})", model.group, model.transport, model.routeSource),
+			model,
+		}));
 		if (picks.length === 0) {
 			void vscode.window.showInformationMessage(vscode.l10n.t("No models with configurable protocols are available."));
 			return undefined;
@@ -749,23 +758,25 @@ async function switchModelProtocol(
 	const config = getGenStudioConfiguration(vscode.workspace);
 	const rawRoutes = model.deploymentId ? (model.deploymentRoutes ?? []) : config.get<unknown>("modelRoutes", []);
 	const exact = getExactModelRouteOverride(rawRoutes, model.id);
-	const picks: ProtocolActionPick[] = [
-		{
-			label: `${model.transport === "openai" ? "$(check) " : ""}${formatTransport("openai")}`,
-			description: exact?.transport === "openai" ? vscode.l10n.t("Exact override") : undefined,
-			transport: "openai",
-		},
-		{
-			label: `${model.transport === "anthropic" ? "$(check) " : ""}${formatTransport("anthropic")}`,
-			description: exact?.transport === "anthropic" ? vscode.l10n.t("Exact override") : undefined,
-			transport: "anthropic",
-		},
-		{
-			label: (model.transport === "responses" ? "$(check) " : "") + formatTransport("responses"),
-			description: exact?.transport === "responses" ? vscode.l10n.t("Exact override") : undefined,
-			transport: "responses",
-		},
-	];
+	const chatWarning = model.warnOnChatTools
+		? vscode.l10n.t(
+				"Tool requests may fail. Chat Completions cannot replay reasoning from Responses. Use Responses for Agent mode."
+			)
+		: undefined;
+	const protocols: ProtocolSwitchTransport[] = ["openai", "anthropic", "responses"];
+	if (
+		model.transport === "vertex" ||
+		model.defaultTransport === "vertex" ||
+		model.supportedTransports?.includes("vertex") ||
+		/^gemini-/i.test(model.id)
+	)
+		protocols.push("vertex");
+	const picks = protocols.map<ProtocolActionPick>((transport) => ({
+		label: (model.transport === transport ? "$(check) " : "") + formatTransport(transport),
+		description: exact?.transport === transport ? vscode.l10n.t("Exact override") : undefined,
+		detail: transport === "openai" ? chatWarning : undefined,
+		transport,
+	}));
 	if (model.supportedTransports?.length) {
 		for (const pick of picks)
 			if (pick.transport && !model.supportedTransports.includes(pick.transport) && !pick.description)
@@ -793,12 +804,23 @@ async function switchModelProtocol(
 	const nextRoutes = pick.reset
 		? resetExactModelRouteOverride(rawRoutes, model.id)
 		: setExactModelRouteOverride(rawRoutes, model.id, pick.transport ?? "anthropic");
+	const effective = effectiveRouteAfterChange(model, nextRoutes);
+	if (chatWarning && model.transport !== "openai" && effective.transport === "openai") {
+		const proceed = vscode.l10n.t("Switch to Chat Completions");
+		const answer = await vscode.window.showWarningMessage(
+			vscode.l10n.t("Switch {0} to Chat Completions?", model.id),
+			{ modal: true, detail: chatWarning },
+			proceed
+		);
+		if (answer !== proceed) {
+			return;
+		}
+	}
 	if (model.deploymentId)
 		await provider.switchDeploymentProtocol(model.deploymentId, model.id, pick.reset ? undefined : pick.transport);
 	else await config.update("modelRoutes", nextRoutes, vscode.ConfigurationTarget.Global);
 	treeDataProvider.refresh();
 
-	const effective = effectiveRouteAfterChange(model, nextRoutes);
 	const source = effective.source === "user" && pick.reset ? vscode.l10n.t("matching override") : effective.source;
 	void vscode.window.showInformationMessage(
 		vscode.l10n.t("{0} now uses {1} ({2}).", model.id, formatTransport(effective.transport), source)

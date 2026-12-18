@@ -12,6 +12,12 @@ Use Node 24 or newer and npm from the extension root. The host stub uses Node’
 
 The protocol verifier derives expected history from each original response stream, independently of extension telemetry. It compares the reasoning parts, signature, order, tool IDs, names, arguments and result pairing on subsequent requests. Totals count the reasoning resubmitted on each restart. An already counted part may appear again. Empty turns must remain empty. A failed request, missing history or unexpected injection fails its session. A model needs at least one ordinary and one tool sample with reasoning across the sessions in the report. Messages also needs a signature sample. A missing sample fails coverage even if every observed part matched.
 
+## Cross-window replay
+
+The Node session runners for Chat Completions, Messages, Responses and Gemini alternate between two simulated serving windows on each provider restart. The first window handles the original request, the second resumes the conversation, and the first resumes it again. Use at least two restarts to exercise both transitions.
+
+Each window has its own workspace storage directory. Both use the same temporary global storage, credential and encryption key. The fixture files stay in place. The caller supplies the visible transcript, a conversation UUID and the thinking hint. The verifier checks that earlier reasoning and tool calls survive both transitions and that the session identifier stays stable. A manual run is still needed to observe how VS Code assigns real requests to windows.
+
 ## Local and Stable host checks
 
 ```sh
@@ -43,7 +49,7 @@ Filter with `--model ID` or raise `--restarts` to 5 or 10. Report paths must be 
 
 ## Responses
 
-The offline test uses the fictional model `example-reasoner`. The simulated host sets `genstudio.modelRoutes` to select Responses and `genstudio.toolCallingModels` to enable tools for that exact ID. The worker sends discovery and Responses requests to an authenticated loopback relay. The relay generates all replies locally. This test requires no credentials and makes no claims about live model support.
+The manual-override test uses the fictional model `example-reasoner`. The simulated host sets `genstudio.modelRoutes` to select Responses and `genstudio.toolCallingModels` to enable tools for that exact ID. The worker sends discovery and Responses requests to an authenticated loopback relay. The relay generates all replies locally. This test requires no credentials and makes no claims about live model support.
 
 ```sh
 npm run compile
@@ -51,7 +57,9 @@ node --test test/replay/gpt-wire.test.mjs
 node test/replay/gpt-session.mjs --dry-run
 ```
 
-For an optional live check, set `MODEL_ID` to an exact model ID you can use with Responses and tools. There is no default live model. Supply `GENSTUDIO_API_KEY` securely to the parent process. The runner applies the same user overrides and makes four model-list requests and seven billable Responses requests to `cloud.infini-ai.com`. Use a new report path outside the repository.
+The offline suite also tests cloud model defaults with synthetic discovery and no user overrides. It checks that an unknown model cannot pass by inheriting manual settings.
+
+For an optional live check, set `MODEL_ID` to an exact model ID you can use with Responses and tools. There is no default live model. Supply `GENSTUDIO_API_KEY` securely to the parent process. By default, the runner applies the same user overrides as the manual test and requires a tool call. Add `--defaults` to omit both overrides and use automatic tool choice. A complete run makes four model-list requests and seven billable Responses requests to `cloud.infini-ai.com`. Use a new report path outside the repository.
 
 ```sh
 node test/replay/gpt-session.mjs --live --model "$MODEL_ID" --report ../responses-live.json
@@ -59,6 +67,29 @@ npm run test:replay:report -- ../responses-live.json
 ```
 
 The [wire verifier](fixtures/responses/README.md) checks the full ordered input, including the tool result and each encrypted reasoning item, through three provider process restarts. It also checks a fresh conversation for leaked history. This measures what the extension sends with a synthetic caller. VS Code UI behavior and whether the upstream model used the encrypted history require separate evidence.
+
+## Native Gemini
+
+Run these checks with the compiled provider and a synthetic editor host. The mock uses a fictional model and makes no network requests.
+
+```sh
+npm run compile
+node --test test/replay/gemini-wire.test.mjs
+node test/replay/gemini-session.mjs --mock
+node test/replay/gemini-session.mjs --dry-run
+```
+
+To check the cloud defaults, set `MODEL_ID` to one exact Gemini model ID available to your account. Supply `GENSTUDIO_API_KEY` securely to the parent process. Choose a new report path outside the repository. Each live run sends three discovery requests and six billable native Gemini requests to `cloud.infini-ai.com`. A turn can send one extra POST if the service explicitly rejects an empty signed text part with HTTP 400. It leaves the local editor configuration unchanged.
+
+```sh
+node test/replay/gemini-session.mjs --live --model "$MODEL_ID" --report ../gemini-live.json
+```
+
+The provider reads generated markers through one tool call and a pair of parallel calls. It restarts before receiving the parallel results in reverse order, then restarts again before a follow-up question. The verifier checks each request against the original stream, including signed parts, function names, arguments, native IDs when present, and result order. Only visible history and the temporary encrypted store survive a restart.
+
+On a retry, the verifier permits only the removal of empty signed text from ordinary replies that have visible text. The original request must contain all signatures. The report lists both attempts and available trace IDs. `omittedSignatures` counts the signatures removed on retry. Only signatures in the accepted request count toward `signatures`.
+
+The JSON report includes per-turn counts and provider token totals. For a failed live run, use `failedStep` and `requests` to find the HTTP status and available trace ID. Reports omit request bodies, response text, tool arguments and signatures. `repeatedPrefix` excludes the first request. Its `covered` count includes only requests with explicit cache counters. A missing counter leaves cache reuse unknown. A successful run verifies replay at the API boundary. It cannot establish how the model used a signature or how the VS Code user interface behaves.
 
 ## Verify a real Agent session
 

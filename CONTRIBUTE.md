@@ -28,15 +28,16 @@ Use the standalone scripts in `scripts/` only with synthetic projects. Keep raw 
 
 Primary runtime surfaces:
 
-- `src/extension.ts`: activation, command registration, provider registration, participant registration, logging, and invalidation wiring.
+- `src/extension.ts`: activation, command registration, provider registration, logging, and invalidation wiring.
 - `src/provider.ts`: VS Code `LanguageModelChatProvider`, model registry cache, request dispatch, diagnostics helpers, cancellation propagation, and retry integration.
 - `src/modelPolicy.ts` and `src/modelCapabilities.ts` resolve discovered capabilities, token budgets, protocol defaults and user overrides. Keep the picker, request path and diagnostics consistent.
 - `config/model-profiles.json` holds public runtime defaults for exact model IDs. Include only approved limits, tool protocols, preferences and replay settings. Use fictional IDs for examples of unlisted deployments. Keep service snapshots, credentials, test results and captured payloads out of changes.
 - Run `npm run catalog:sync` and commit the generated TypeScript with profile changes. The offline `npm run catalog:check` verifies both generated catalogs and runs before compilation.
-- `src/replayIdentity.ts`, `src/replayFingerprint.ts`, `src/replayEncryption.ts` and `src/thinkingReplayStore.ts` bind reasoning to the matching conversation and protect persisted records.
+- `src/windowReplay.ts` selects the Copilot profile cache or the workspace cache. `src/replayIdentity.ts`, `src/replayFingerprint.ts`, `src/replayEncryption.ts` and `src/thinkingReplayStore.ts` bind reasoning to the matching conversation and protect persisted records.
 - `src/agentEligibility.ts`: pure exact-ID Agent eligibility override handling used by the Models view.
 - `src/grayLanguageModelMetadata.ts`: centralized Stable-runtime metadata bridge for picker controls and Agents/BYOK.
-- `src/participant.ts`: stable `@genstudio` diagnostics participant with `/doctor`, `/models`, and `/test`.
+- `src/diagnostics.ts` renders a read-only report from local state.
+- `src/testConnection.ts` confirms and tests the selected model through its configured protocol and provider group.
 - `src/route.ts` resolves the protocol and endpoint for each model. `src/providerProfile.ts` derives service URLs and `src/deployments.ts` manages additional accounts and their route preferences.
 - `src/sse.ts`: shared cancellation-aware SSE reader.
 - `src/openai`, `src/responses`, `src/anthropic` and `src/vertex` convert messages and process streamed responses.
@@ -44,13 +45,15 @@ Primary runtime surfaces:
 The extension provides six ways to work with GenStudio in VS Code.
 
 1. The GenStudio language model provider registered under the existing vendor ID `infiniai` to preserve VS Code provider groups and their stored credentials.
-2. A diagnostic chat participant registered as `@genstudio`.
+2. **GenStudio: Show Diagnostics** and **GenStudio: Test Model Connection** in the Command Palette and Models view.
 3. A GenStudio Models tree for discovery status, provider visibility, Agent eligibility, and route controls.
 4. A local usage dashboard with token-weighted prompt cache metrics, CSV export and confirmed reset.
 5. **GenStudio: Manage Thinking Replay Cache** for storage details, storage mode and scoped cleanup.
 6. **GenStudio: Manage Deployments and Accounts** for adding gateways, replacing keys and removing deployments.
 
-The participant is not a general assistant. Keep it focused on diagnostics, model inventory, and minimal route health checks.
+Keep diagnostics offline. Use cached discovery results for the report. Ask for confirmation before each connection
+test, including tests from the model context menu. Use a fixed prompt without chat history or tools and keep
+the selected provider group, protocol and credentials together.
 
 ## Stable API Guardrails
 
@@ -72,7 +75,7 @@ Do not add or reintroduce:
 Use the stable APIs exposed by the installed VS Code engine target:
 
 - `vscode.lm.registerLanguageModelChatProvider`
-- `vscode.chat.createChatParticipant`
+- `vscode.workspace.registerTextDocumentContentProvider`
 - `vscode.window.createOutputChannel(..., { log: true })`
 - `vscode.SecretStorage`
 - `vscode.CancellationToken` / `vscode.CancellationError`
@@ -99,7 +102,9 @@ The gateway root supplies these operation paths.
 | `openai` | `/v1/chat/completions` |
 | `responses` | `/v1/responses` |
 | `anthropic` | `/v1/messages` |
-| `vertex` | `/v1/models/{model}:streamGenerateContent` |
+| `vertex` | `/v1beta/models/{model}:streamGenerateContent?alt=sse` on GenStudio Cloud |
+
+Private Gemini deployments use the configured API base followed by `/models/{model}:streamGenerateContent?alt=sse`.
 
 If a model family requires an unimplemented endpoint shape, fail with a clear provider error. Do not silently coerce it into another protocol.
 
@@ -136,7 +141,8 @@ Add or update tests when changing:
 - route resolution
 - SSE parsing or stream finalization
 - provider-specific message conversion
-- participant command output
+- diagnostic redaction and latest-request reporting
+- connection test confirmation, group selection, protocol and cancellation
 - cancellation behavior
 - Agent eligibility precedence, exact/wildcard overrides, or capability provenance
 
@@ -148,7 +154,7 @@ npm test -- --grep "model discovery|cache|invalidation"
 npm test -- --grep "cancellation|AbortController"
 npm test -- --grep "SSE|tool call|flush"
 npm test -- --grep "routing|OpenAI|Responses|Anthropic|Vertex"
-npm test -- --grep "chat participant|doctor|models|test"
+npm test -- --grep "diagnostics|connection|models"
 ```
 
 ### Reasoning replay acceptance
@@ -168,7 +174,7 @@ These commands use fixtures or print a plan. The cache benchmark compares tool o
 - With explicit authorization, add `-- --live` to the GenStudio or cache command for billable calls. Use `--observe --model ID` with `--live` for manual Copilot Agent acceptance. Read saved reports with `npm run test:replay:report -- FILE`.
 - Before enabling a replay profile, check both ordinary and tool turns on the actual wire after restarting. Confirm that new conversations remain isolated. The baseline covers Chat Completions for `kimi-k3`, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214`, plus Messages for `glm-5.3` and `glm-5.4`.
 - Treat the host conversation identifier as optional. Skip ambiguous matches. Check edits, branches, compaction, canceled streams, concurrent windows and in-flight writes during cleanup. A wrong-context replay blocks release.
-- Keep `/doctor` summaries free of request bodies, reasoning, signatures, credentials and raw session identifiers. The latest request may belong to another chat or a background task.
+- Keep diagnostic reports free of request bodies, reasoning, signatures, credentials and raw session identifiers. The latest request may belong to another chat or a background task.
 
 ## Release Checklist
 

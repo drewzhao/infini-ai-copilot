@@ -144,7 +144,8 @@ export async function openReplayStorage(
 	mode: ThinkingReplayStoreMode,
 	secrets: Secrets,
 	warn: Warn,
-	secretLockRoot = root
+	secretLockRoot = root,
+	setIdentity = configureReplayIdentity
 ): Promise<ReplayStorage> {
 	let cleanupFailed = false;
 	try {
@@ -165,13 +166,13 @@ export async function openReplayStorage(
 	if (mode !== "memory") {
 		try {
 			const key = await getMasterKey(secrets, secretLockRoot);
-			configureReplayIdentity(root, key);
+			setIdentity(root, key);
 			return new EncryptedReplayStorage(root, key, warn, cleanupFailed);
 		} catch {
 			warn("Thinking replay key unavailable. Using memory only until the next reload.");
 		}
 	}
-	configureReplayIdentity(root);
+	setIdentity(root);
 	// Memory mode only needs a shared model key for a selective clear. Never
 	// consult SecretStorage on startup or on ordinary in-memory reads/writes.
 	return new MemoryReplayStorage(root, mode === "memory", cleanupFailed, async () =>

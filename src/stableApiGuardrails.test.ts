@@ -51,7 +51,7 @@ function findObjectPathsWithKey(value: unknown, key: string, prefix = "$"): stri
 }
 
 describe("GenStudio upgrade compatibility", () => {
-	it("preserves extension, vendor and participant identities while advertising GenStudio", () => {
+	it("preserves extension, vendor and view identities without registering a chat participant", () => {
 		const pkg = readPackageJson();
 		assert.equal(pkg.publisher + "." + pkg.name, "drewzhao.infiniai-copilot");
 		const { languageModelChatProviders, chatParticipants, viewsContainers } = pkg.contributes;
@@ -59,8 +59,11 @@ describe("GenStudio upgrade compatibility", () => {
 			languageModelChatProviders.map(({ vendor, displayName }: Record<string, string>) => [vendor, displayName]),
 			[["infiniai", "GenStudio"]]
 		);
-		const participant = chatParticipants[0];
-		assert.deepEqual([participant.id, participant.name, participant.fullName], ["infiniai", "genstudio", "GenStudio"]);
+		assert.equal(chatParticipants, undefined);
+		assert.ok(pkg.contributes.views.infiniai.some((view: { id: string }) => view.id === "infiniai.modelsView"));
+		for (const file of walkFiles(RUNTIME_SOURCE_ROOT)) {
+			assert.doesNotMatch(readFileSync(file, "utf8"), /\bcreateChatParticipant\b/, file);
+		}
 		assert.equal(viewsContainers.activitybar[0].title, "GenStudio");
 		for (const file of ["package.nls.json", "package.nls.zh-cn.json"]) {
 			const labels = JSON.parse(readFileSync(path.join(REPO_ROOT, file), "utf8"));
@@ -70,12 +73,47 @@ describe("GenStudio upgrade compatibility", () => {
 		}
 	});
 
+	it("exposes both native commands in the Models view and tests visible and hidden models", () => {
+		const { commands, menus } = readPackageJson().contributes;
+		for (const id of ["showDiagnostics", "testModelConnection"]) {
+			const command = "genstudio." + id;
+			const title = "command." + id + ".title";
+			const entries = commands.filter((item: { command: string }) => item.command === command);
+			assert.equal(entries.length, 1);
+			assert.equal(entries[0].title, "%" + title + "%");
+			for (const file of ["package.nls.json", "package.nls.zh-cn.json"]) {
+				const labels = JSON.parse(readFileSync(path.join(REPO_ROOT, file), "utf8"));
+				assert.ok(labels[title]);
+				assert.ok(!Object.keys(labels).some((key) => key.startsWith("participant.")));
+			}
+			assert.ok(
+				menus["view/title"].some(
+					(item: Record<string, string>) => item.command === command && item.when === "view == infiniai.modelsView"
+				)
+			);
+		}
+		for (const visibility of ["visible", "hidden"]) {
+			assert.ok(
+				menus["view/item/context"].some(
+					(item: Record<string, string>) =>
+						item.command === "genstudio.testModelConnection" &&
+						item.when === "view == infiniai.modelsView && viewItem == genstudio.model." + visibility
+				)
+			);
+		}
+	});
+
 	it("keeps legacy shortcut activation without adding duplicate command palette entries", () => {
 		const { contributes, activationEvents } = readPackageJson();
 		for (const { command, category } of contributes.commands) {
 			assert.match(command, /^genstudio\./);
 			assert.equal(category, "GenStudio");
-			assert.ok(activationEvents.includes("onCommand:" + command.replace(/^genstudio\./, "infiniai.")));
+			const isNew = ["genstudio.showDiagnostics", "genstudio.testModelConnection"].includes(command);
+			assert.equal(
+				activationEvents.includes("onCommand:" + command.replace(/^genstudio\./, "infiniai.")),
+				!isNew,
+				command
+			);
 		}
 	});
 

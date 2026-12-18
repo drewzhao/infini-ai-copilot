@@ -4,9 +4,13 @@ Open the **GenStudio** activity bar after adding the provider group.
 
 1. Expand **Provider Groups** and confirm that a provider configuration appears.
 2. Run **Refresh Models** if model discovery has not completed.
-3. Hover over a model in **Models** to check its protocol, tool support, image input and token limits.
-4. In Chat, select the model and send a short message. Run `@genstudio /doctor` to check the model, protocol
-   and status of the latest request.
+3. Hover over a model in **Models** to check its protocol, Agent eligibility, image input and token limits.
+4. To test the connection, right-click the model and select **Test Model Connection**. Check the group and
+   protocol before confirming. The short request may incur charges.
+5. Select the model in Chat to start a conversation.
+
+For a read-only check, run **GenStudio: Show Diagnostics** in the Command Palette. This uses local data
+without sending a model request. The latest request may come from a different chat or a background task.
 
 If the gateway requires a different protocol, use **Switch Model Protocol** and start a new chat.
 If a model supports tools but is missing from Agent, use **Configure Agent Eligibility** in its context menu.

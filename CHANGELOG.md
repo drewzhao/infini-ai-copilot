@@ -5,6 +5,50 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.7.1] - 2026-12-19
+
+**Upgrading from 0.7.0?** Reload each open VS Code window. Your provider groups, API keys and chats
+stay in place. New Copilot reasoning records can follow a conversation across windows. Existing
+encrypted records stay in their original workspace. If a model requires unavailable reasoning
+from an earlier tool call, start a new chat.
+
+### Added
+
+- Use native Gemini streaming on GenStudio Cloud. The extension applies model-specific thinking
+  levels and output limits, pairs parallel tool results with their calls and restores
+  `thoughtSignature` on the original parts. Tools can return PNG, JPEG and WebP images to models
+  that accept image input.
+- Request longer Gemini 4 replies with `genstudio.gemini.longDecodeMaxTokens` on endpoints that
+  support continuation. This option is off by default and can generate multiple billable requests.
+- Run **GenStudio: Show Diagnostics** to check model discovery and reasoning replay locally.
+  Run **GenStudio: Test Model Connection** to send a short, potentially billable request after
+  confirmation. Open either command from the Command Palette or the **Models** view.
+
+### Changed
+
+- Supported GPT models on GenStudio Cloud now default to Responses with Agent tools and encrypted
+  reasoning replay. Switching protocols updates tool availability in the picker and **Models** view.
+  Your explicit protocol and tool settings still take priority.
+- Requests for the same conversation keep an opaque `session-id` across restarts. Supported GPT
+  models on GenStudio Cloud also send a separate `prompt_cache_key` over Responses.
+- **GenStudio: Manage Thinking Replay Cache** lets you choose between Copilot sessions across the
+  current VS Code profile and records in the current workspace before clearing history.
+
+### Fixed
+
+- Restored matching reasoning when another VS Code window handles a request in the same identified
+  Copilot conversation. This works with local encrypted storage across Chat Completions, Anthropic
+  Messages, Responses and Gemini.
+- Messages diagnostics now exclude replies that originally had no reasoning even after parallel
+  tool results are grouped into a single message.
+
+### Removed
+
+- Removed the deprecated Chat Participant. Use **Models** to inspect and refresh the model list
+  and the new commands above to troubleshoot a connection.
+
 ## [0.7.0] - 2026-12-18
 
 **InfiniAI Provider for Copilot is now GenStudio Provider for Copilot.**

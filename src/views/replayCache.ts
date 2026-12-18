@@ -35,7 +35,7 @@ async function switchMode(target: ThinkingReplayStoreMode, ready: () => Promise<
 	const temporary = target === "memory";
 	const detail = temporary
 		? vscode.l10n.t(
-				"This changes the setting for all workspaces. GenStudio deletes its saved reasoning when a workspace opens in this mode. Open workspaces switch now. Reloading VS Code discards reasoning held in memory."
+				"This changes the setting for all workspaces. GenStudio deletes saved Copilot reasoning for this profile and local reasoning in each workspace as it opens. Open workspaces switch now. Reloading VS Code discards reasoning held in memory."
 			)
 		: vscode.l10n.t(
 				"This changes the setting for all workspaces. GenStudio starts a new encrypted cache for future replies. Reasoning held only in memory will be lost."
@@ -57,7 +57,9 @@ async function switchMode(target: ThinkingReplayStoreMode, ready: () => Promise<
 		);
 	} else if (active.mode !== target) {
 		void vscode.window.showWarningMessage(
-			vscode.l10n.t("The requested storage mode is not active. Run @genstudio /doctor to check the current mode.")
+			vscode.l10n.t(
+				"The requested storage mode is not active. Run GenStudio: Show Diagnostics to check the current mode."
+			)
 		);
 	} else {
 		void vscode.window.showInformationMessage(
@@ -67,21 +69,36 @@ async function switchMode(target: ThinkingReplayStoreMode, ready: () => Promise<
 }
 
 export function registerReplayCacheCommands(
-	store: ThinkingReplayStore,
+	workspaceStore: ThinkingReplayStore,
 	hasWorkspace: boolean,
-	ready: () => Promise<StorageStatus>
+	status: (scope: "workspace" | "copilot") => Promise<StorageStatus>,
+	copilotStore: ThinkingReplayStore
 ): vscode.Disposable {
-	const scope = hasWorkspace ? vscode.l10n.t("Current workspace") : vscode.l10n.t("Windows without a workspace");
+	const scopes = [
+		{
+			action: "copilot" as const,
+			label: vscode.l10n.t("Copilot sessions in this VS Code profile"),
+			description: vscode.l10n.t("All workspaces"),
+		},
+		{
+			action: "workspace" as const,
+			label: hasWorkspace ? vscode.l10n.t("Current workspace") : vscode.l10n.t("Windows without a workspace"),
+			description: vscode.l10n.t("Other requests and earlier versions"),
+		},
+	];
+	type Scope = (typeof scopes)[number];
+	const stores = { copilot: copilotStore, workspace: workspaceStore };
 	const clearDetail = vscode.l10n.t(
 		"This clears local GenStudio reasoning for all accounts in this scope. It does not delete your VS Code chats or data on the server. Earlier reasoning may be unavailable when you continue a chat."
 	);
 
-	async function clear(selected?: { modelId: string; label: string }) {
+	async function clear({ label: scope, action }: Scope, selected?: { modelId: string; label: string }) {
 		const title = selected
 			? vscode.l10n.t("{0} · Clear reasoning for {1}?", scope, selected.label)
 			: vscode.l10n.t("{0} · Clear reasoning for all models?", scope);
 		if (!(await confirm(title, clearDetail, vscode.l10n.t("Clear reasoning")))) return;
-		await ready();
+		await status(action);
+		const store = stores[action];
 		if (selected) await store.clearModel(selected.modelId);
 		else await store.clear();
 		void vscode.window.showInformationMessage(
@@ -91,7 +108,10 @@ export function registerReplayCacheCommands(
 		);
 	}
 
-	async function manage() {
+	async function manage(target: Scope) {
+		const scope = target.label;
+		const store = stores[target.action];
+		const ready = () => status(target.action);
 		await ready();
 		await store.prune();
 		const active = await ready();
@@ -134,7 +154,7 @@ export function registerReplayCacheCommands(
 						summary,
 						pending,
 						vscode.l10n.t(
-							"Sizes count reasoning data before encryption. Run @genstudio /doctor in chat to check replay."
+							"Sizes count reasoning data before encryption. Run GenStudio: Show Diagnostics to check replay."
 						),
 						active.cleanupFailed
 							? vscode.l10n.t(
@@ -164,20 +184,23 @@ export function registerReplayCacheCommands(
 					title,
 					placeHolder: vscode.l10n.t("Choose a model to clear its local reasoning"),
 				});
-				if (model) await clear(model);
+				if (model) await clear(target, model);
 				return;
 			}
 			case "clear":
-				return clear();
+				return clear(target);
 			case "mode":
 				return switchMode(configured === "memory" ? "localEncrypted" : "memory", ready);
 		}
 	}
 
-	function register(command: string, run: () => Promise<void>) {
+	function register(command: string, run: (scope: Scope) => Promise<void>) {
 		return vscode.commands.registerCommand(command, async () => {
 			try {
-				await run();
+				const scope = await vscode.window.showQuickPick(scopes, {
+					placeHolder: vscode.l10n.t("Choose which reasoning history to manage"),
+				});
+				if (scope) await run(scope);
 			} catch {
 				void vscode.window.showErrorMessage(
 					vscode.l10n.t("GenStudio could not update the reasoning cache. Check storage permissions and try again.")
@@ -187,6 +210,6 @@ export function registerReplayCacheCommands(
 	}
 	return vscode.Disposable.from(
 		register("genstudio.manageThinkingReplayCache", manage),
-		register("genstudio.clearThinkingReplayCache", () => clear())
+		register("genstudio.clearThinkingReplayCache", clear)
 	);
 }

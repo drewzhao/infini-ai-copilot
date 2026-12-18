@@ -1,8 +1,9 @@
 import type { GenStudioModelInfo, ModelRoute, ModelTransport } from "./types";
 import { resolveReasoningDialectProfile } from "./reasoningDialect";
 import { computeLanguageModelTokenBudget } from "./tokenBudget";
+import { isNativeGeminiModel, vertexMaxOutputTokens, vertexOutputBudget } from "./vertex/vertexOptions";
 import { isGenStudioCloudRoute } from "./verifiedReplay";
-import { catalogPolicy } from "./generated/catalogPolicy.generated";
+import { cloudAgentDefaults } from "./modelDefaults";
 import { shouldDisableThinking, shouldEnableThinkingRoundTrip } from "./thinkingMode";
 import {
 	getDefaultRequestThinkingMode,
@@ -23,6 +24,7 @@ export interface PolicySettings {
 	disabled: readonly string[];
 	enabledReplay: readonly string[];
 	explicitDisable: boolean;
+	longDecodeMaxTokens?: number;
 }
 
 function outputLimit(model: GenStudioModelInfo) {
@@ -69,6 +71,7 @@ export function resolveReplayControls(
 export type CapabilityOrigin =
 	| ReturnType<typeof resolveToolCallingCapabilityDecision>["source"]
 	| "api-protocol"
+	| "family"
 	| "catalog"
 	| "inferred";
 
@@ -86,6 +89,8 @@ export interface ResolvedModelPolicy {
 	readonly imageSource: ReturnType<typeof resolveImageInputDecision>["source"];
 	readonly protocolSource: "user" | "api" | "catalog" | "inferred";
 	readonly hasReplayProfile: boolean;
+	readonly warnOnChatTools?: boolean;
+	readonly promptCacheKey?: boolean;
 	readonly contextLength: number;
 	readonly contextSource: "api" | "catalog" | "fallback";
 	readonly providerMaxOutput?: number;
@@ -98,7 +103,8 @@ function resolvePolicyImages(
 	model: GenStudioModelInfo,
 	config: ImageInputCapabilityConfig,
 	protocolFlag: boolean | undefined,
-	cloud: boolean
+	cloud: boolean,
+	verifiedOrigin?: CapabilityOrigin | false
 ): { image: ReturnType<typeof resolveImageInputDecision>; imageOrigin: CapabilityOrigin } {
 	const explicit = resolveImageInputDecision(
 		protocolFlag === undefined ? { ...raw, model_type: undefined } : { id: model.id, vision: protocolFlag },
@@ -108,6 +114,8 @@ function resolvePolicyImages(
 		const imageOrigin = explicit.source === "api" && protocolFlag !== undefined ? "api-protocol" : explicit.source;
 		return { image: explicit, imageOrigin };
 	}
+	if (verifiedOrigin === false) return { image: explicit, imageOrigin: "unknown" };
+	if (verifiedOrigin) return { image: { enabled: true, source: "extension" }, imageOrigin: verifiedOrigin };
 	const catalog = resolveImageInputDecision({ ...model, model_type: undefined }, config);
 	if (catalog.source !== "unknown") {
 		return { image: { enabled: catalog.enabled, source: "extension" }, imageOrigin: "extension" };
@@ -122,24 +130,33 @@ export function resolveModelPolicy(
 	raw: GenStudioModelInfo,
 	model: GenStudioModelInfo,
 	route: ModelRoute,
-	settings: PolicySettings
+	settings: PolicySettings,
+	cloudDeployment = true
 ): ResolvedModelPolicy {
 	// An individual route override can point away from the deployment that
 	// produced the catalog. Never transfer public model facts to a private host.
-	const cloud = isGenStudioCloudRoute(route);
+	const cloud = cloudDeployment && isGenStudioCloudRoute(route);
 	const metadata = cloud ? model : raw;
-	const contextLength = metadata.context_length ?? (cloud ? inferContextLength(model.id) : undefined) ?? 128000;
-	const providerMaxOutput = outputLimit(metadata);
+	const nativeGemini = route.transport === "vertex" && isNativeGeminiModel(model.id);
+	const contextLength =
+		(nativeGemini ? raw.context_length : undefined) ??
+		metadata.context_length ??
+		(cloud ? inferContextLength(model.id) : undefined) ??
+		128000;
+	const liveOutput = outputLimit(raw);
+	const reportedMaxOutput = nativeGemini ? (liveOutput ?? outputLimit(metadata)) : outputLimit(metadata);
+	const providerMaxOutput = nativeGemini ? vertexMaxOutputTokens(model.id, reportedMaxOutput) : reportedMaxOutput;
+	const longDecodeMaxTokens = raw.max_output_length && raw.context_length ? settings.longDecodeMaxTokens : undefined;
 	const protocol = raw.protocolCapabilities?.[route.transport];
 	const supportedTransports = raw.supportedTransports;
 	// The service advertises a partial set. Omitting a protocol must not
 	// disable a user's route or a tested capability on that route.
-	const defaults = cloud ? catalogPolicy(model.id) : undefined;
 	const reasoningSupported = protocol?.reasoning;
 
 	// A protocol-specific profile supersedes legacy model-wide defaults.
 	// Keep live declarations and explicit user overrides on every transport.
-	const useLegacyDefaults = cloud && !defaults?.tools;
+	const agent = cloud ? cloudAgentDefaults(model.id) : undefined;
+	const useLegacyDefaults = cloud && !agent;
 	const toolMetadata = useLegacyDefaults ? metadata : raw;
 	const tools = resolveToolCallingCapabilityDecision(
 		protocol?.toolCalling === undefined
@@ -149,10 +166,17 @@ export function resolveModelPolicy(
 	);
 	let toolsOrigin: CapabilityOrigin = tools.source;
 	if (tools.source === "api" && protocol?.toolCalling !== undefined) toolsOrigin = "api-protocol";
-	const useCatalog = tools.source === "unknown" && defaults?.tools?.includes(route.transport);
-	if (useCatalog) toolsOrigin = "catalog";
+	const fallback = tools.source === "unknown" && agent?.tools.includes(route.transport) ? agent : undefined;
+	if (fallback) toolsOrigin = fallback.origin;
 
-	const { image, imageOrigin } = resolvePolicyImages(raw, model, settings.images, protocol?.imageInput, cloud);
+	const { image, imageOrigin } = resolvePolicyImages(
+		raw,
+		model,
+		settings.images,
+		protocol?.imageInput,
+		cloud,
+		agent?.imageInput && agent.imageInput.includes(route.transport) && agent.origin
+	);
 
 	const dialect = resolveReasoningDialectProfile({ modelId: model.id, transport: route.transport });
 	const profile: typeof dialect =
@@ -173,7 +197,7 @@ export function resolveModelPolicy(
 					defaultReasoningEffort: undefined,
 				}
 			: dialect;
-	const replay = defaults?.replay;
+	const replay = agent?.replay;
 	const hasReplayProfile =
 		protocol?.toolCalling !== false &&
 		replay?.transport === route.transport &&
@@ -189,6 +213,8 @@ export function resolveModelPolicy(
 		settings,
 		profile,
 		hasReplayProfile,
+		warnOnChatTools: agent?.warnOnChatTools,
+		promptCacheKey: route.transport === "responses" && agent?.promptCacheKey === true,
 		protocolSource:
 			route.source === "user"
 				? "user"
@@ -197,14 +223,21 @@ export function resolveModelPolicy(
 					: route.source === "heuristic"
 						? "inferred"
 						: "catalog",
-		tools: useCatalog ? { enabled: true, source: "extension" } : tools,
+		tools: fallback ? { enabled: true, source: "extension" } : tools,
 		imageInput: image.enabled,
 		imageSource: image.source,
 		contextLength,
 		providerMaxOutput,
 		contextSource: raw.context_length ? "api" : metadata.context_length ? "catalog" : "fallback",
-		outputSource: outputLimit(raw) ? "api" : providerMaxOutput ? "catalog" : "fallback",
-		budget: computeLanguageModelTokenBudget(contextLength, providerMaxOutput),
+		outputSource:
+			liveOutput && (!nativeGemini || liveOutput === providerMaxOutput)
+				? "api"
+				: providerMaxOutput
+					? "catalog"
+					: "fallback",
+		budget: nativeGemini
+			? vertexOutputBudget(model.id, contextLength, reportedMaxOutput, longDecodeMaxTokens)
+			: computeLanguageModelTokenBudget(contextLength, providerMaxOutput),
 	};
 }
 
