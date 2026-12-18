@@ -45,10 +45,10 @@ import { hasThinkingPartApi } from "./proposedApi";
 import { resolveModelPolicy, resolveReplayControls, type ResolvedModelPolicy } from "./modelPolicy";
 import { applyReasoningRequestControls, buildReplayPreservationRequestControls } from "./reasoningRequest";
 import { applyAnthropicThinkingReplay, applyThinkingReplay, decideThinkingReplayRequest } from "./thinkingReplay";
-import { createReplayScope, getConversationId, requestAffinity } from "./replayIdentity";
 import { openAIReplayPrefix } from "./replayFingerprint";
 import { anthropicReplayPrefix } from "./anthropicReplay";
-import { isStoredReplayCarrier, thinkingReplayStore } from "./thinkingReplayStore";
+import { windowReplay } from "./windowReplay";
+import { isStoredReplayCarrier } from "./thinkingReplayStore";
 import {
 	countModelRouteOverrides,
 	resolveModelRoute,
@@ -1205,20 +1205,21 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	) {
 		const { id: modelId, route, profile } = policy;
 		const endpoint = this.requestUrl(route, modelId);
-		const conversationId = getConversationId(options);
-		const identity = {
-			apiKey,
-			endpoint,
-			deploymentId: route.deploymentId,
-			modelId,
-			transport: route.transport,
-			profileId: profile.id,
-			conversationId,
-		};
-		const { sessionId, promptCacheKey } = requestAffinity(identity, policy.promptCacheKey === true);
+		const { sessionId, ...replay } = windowReplay(
+			options,
+			{
+				apiKey,
+				endpoint,
+				deploymentId: route.deploymentId,
+				modelId,
+				transport: route.transport,
+				profileId: profile.id,
+			},
+			policy.promptCacheKey === true
+		);
 		const headers = this.requestHeaders(route, apiKey);
 		if (sessionId) headers["session-id"] = sessionId;
-		return { endpoint, headers, conversationId, replayScopeKey: createReplayScope(identity), promptCacheKey };
+		return { endpoint, headers, ...replay };
 	}
 
 	private async runResponsesRequest(
@@ -1231,11 +1232,14 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		policy: ResolvedModelPolicy
 	): Promise<void> {
 		const { route, profile } = policy;
-		const { endpoint, headers, conversationId, replayScopeKey, promptCacheKey } = this.requestContext(
-			policy,
-			apiKey,
-			options
-		);
+		const {
+			endpoint,
+			headers,
+			store: thinkingReplayStore,
+			conversationId,
+			replayScopeKey,
+			promptCacheKey,
+		} = this.requestContext(policy, apiKey, options);
 		const visible = new OpenaiApi()
 			.convertMessages(messages, { includeReasoningInRequest: false })
 			.map(canonicalResponsesMessage);
@@ -1305,7 +1309,13 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			replayRequiredByProfile,
 			profileDefaultDisablesThinking,
 		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
-		const { endpoint, headers, conversationId, replayScopeKey } = this.requestContext(policy, apiKey, options);
+		const {
+			endpoint,
+			headers,
+			store: thinkingReplayStore,
+			conversationId,
+			replayScopeKey,
+		} = this.requestContext(policy, apiKey, options);
 		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
 		const replayPreflight = applyThinkingReplay({
@@ -1538,7 +1548,13 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			replayRequiredByProfile,
 			profileDefaultDisablesThinking,
 		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
-		const { endpoint, headers, conversationId, replayScopeKey } = this.requestContext(policy, apiKey, options);
+		const {
+			endpoint,
+			headers,
+			store: thinkingReplayStore,
+			conversationId,
+			replayScopeKey,
+		} = this.requestContext(policy, apiKey, options);
 		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
 		const replayPreflight = applyAnthropicThinkingReplay({
@@ -1702,7 +1718,13 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		policy: ResolvedModelPolicy
 	): Promise<void> {
 		const { route, profile } = policy;
-		const { endpoint, headers, replayScopeKey, conversationId } = this.requestContext(policy, apiKey, options);
+		const {
+			endpoint,
+			headers,
+			store: thinkingReplayStore,
+			replayScopeKey,
+			conversationId,
+		} = this.requestContext(policy, apiKey, options);
 		const api = new VertexApi();
 		const visible = api.visibleHistory(messages, policy.imageInput);
 		const enabled = policy.reasoningSupported !== false && profile.replayCarrier === "vertex_parts";

@@ -11,7 +11,7 @@ import { registerGenStudioUsageDashboard } from "./views/usageDashboard";
 import { registerGenStudioLanguageStatus } from "./views/languageStatusItem";
 import { getThinkingReplayStoreMode } from "./thinkingMode";
 import { thinkingReplayStore } from "./thinkingReplayStore";
-import { openReplayStorage } from "./replayEncryption";
+import { initializeWindowReplay, copilotReplayStore } from "./windowReplay";
 
 const DISCOVERY_CONFIGURATION_KEYS = [
 	"genstudio.gatewayUrl",
@@ -40,17 +40,16 @@ const MODEL_VISIBILITY_CONFIGURATION_KEYS = [
 
 async function configureThinkingReplayStore(context: vscode.ExtensionContext, output: vscode.LogOutputChannel) {
 	const root = (context.storageUri ?? context.globalStorageUri).fsPath;
-	const storage = await openReplayStorage(
+	const storage = await initializeWindowReplay(
 		root,
+		context.globalStorageUri.fsPath,
 		getThinkingReplayStoreMode(),
 		context.secrets,
-		(message) => logWarn(output, message),
-		context.globalStorageUri.fsPath
+		(message) => logWarn(output, message)
 	);
-	await thinkingReplayStore.initialize(storage);
 	logInfo(
 		output,
-		`Thinking replay store initialized mode=${storage.mode} entries=${thinkingReplayStore.stats().entryCount}`
+		`Thinking replay store initialized copilot=${storage.copilot.mode} workspace=${storage.workspace.mode}`
 	);
 	return storage;
 }
@@ -76,12 +75,17 @@ export async function activate(context: vscode.ExtensionContext) {
 		provider,
 		registerDeployments(context.secrets, deployments, () => provider.invalidateDeployments()),
 		vscode.lm.registerLanguageModelChatProvider("infiniai", provider),
-		registerDiagnostics(provider, () => replayStorage.mode, extVersion),
+		registerDiagnostics(provider, () => replayStorage.copilot.mode, extVersion),
 		registerGenStudioModelsTreeView(provider, output),
-		registerReplayCacheCommands(thinkingReplayStore, !!context.storageUri, async () => {
-			await replaySetup;
-			return replayStorage;
-		}),
+		registerReplayCacheCommands(
+			thinkingReplayStore,
+			!!context.storageUri,
+			async (scope) => {
+				await replaySetup;
+				return replayStorage[scope];
+			},
+			copilotReplayStore
+		),
 		registerGenStudioUsageDashboard(context, provider),
 		registerGenStudioLanguageStatus(provider),
 		vscode.workspace.onDidChangeConfiguration((event) => {
@@ -99,9 +103,9 @@ export async function activate(context: vscode.ExtensionContext) {
 					.then(async () => {
 						if (getThinkingReplayStoreMode() === "memory") {
 							// Drain queued writes before the in-memory backend removes the old cache.
-							await thinkingReplayStore
-								.clear()
-								.catch(() => logWarn(output, "Could not clear the previous replay cache."));
+							await Promise.all([thinkingReplayStore.clear(), copilotReplayStore.clear()]).catch(() =>
+								logWarn(output, "Could not clear the previous replay cache.")
+							);
 						}
 						replayStorage = await configureThinkingReplayStore(context, output);
 					})

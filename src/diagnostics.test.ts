@@ -51,7 +51,7 @@ function loadDiagnostics(extra = {}) {
 	};
 	Module._load = (request: string, ...args: unknown[]) => {
 		if (request === "vscode") return mock;
-		if (request === "./thinkingReplayStore") return { thinkingReplayStore: { stats: () => stats } };
+		if (request === "./windowReplay") return { copilotReplayStore: { stats: () => stats } };
 		return originalLoad(request, ...args);
 	};
 	const original = require.cache[path];

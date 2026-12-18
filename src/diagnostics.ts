@@ -4,7 +4,8 @@ import type { GenStudioChatModelProvider } from "./provider";
 import { CLOUD_GATEWAY } from "./providerProfile";
 import type { ReplaySnapshot } from "./replayDiagnostics";
 import type { ThinkingReplayStoreMode } from "./thinkingMode";
-import { thinkingReplayStore, type ThinkingReplayStats } from "./thinkingReplayStore";
+import { copilotReplayStore } from "./windowReplay";
+import type { ThinkingReplayStats } from "./thinkingReplayStore";
 
 type DiagnosticSource = Pick<GenStudioChatModelProvider, "getDiagnostics">;
 type DiagnosticSnapshot = Awaited<ReturnType<DiagnosticSource["getDiagnostics"]>>;
@@ -190,7 +191,7 @@ export function buildDiagnosticsReport(
 		);
 	lines.push(
 		"",
-		vscode.l10n.t("Thinking replay cache"),
+		vscode.l10n.t("Thinking replay cache") + " · " + vscode.l10n.t("Copilot sessions in this VS Code profile"),
 		vscode.l10n.t("Mode") +
 			": " +
 			mode +
@@ -221,7 +222,7 @@ export function registerDiagnostics(
 			if (request.toString() !== uri.toString()) return;
 			try {
 				const snapshot = await provider.getDiagnostics(token);
-				return buildDiagnosticsReport(snapshot, storageMode(), thinkingReplayStore.stats(), extensionVersion);
+				return buildDiagnosticsReport(snapshot, storageMode(), copilotReplayStore.stats(), extensionVersion);
 			} catch (error) {
 				if (error instanceof vscode.CancellationError) throw error;
 				return vscode.l10n.t("Diagnostics unavailable. Check the GenStudio gateway settings and try again.");

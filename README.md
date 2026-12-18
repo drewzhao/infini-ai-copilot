@@ -183,7 +183,7 @@ selection rules. To use multiple gateways, [add a deployment](#add-a-deployment-
   `kimi-k2-thinking`, `kimi-k2.5`, `kimi-k2.6`, `kimi-k2.7-code`, `kimi-k2.7-code-highspeed`, `kimi-k3`,
   `kimi-k3.1-pro`, `deepseek-v4-pro`, `deepseek-v4-flash`, `deepseek-v4.1-flash-1214`, `deepseek-r1`,
   `deepseek-v3.2-thinking`, `mimo-v2*`, `glm-5*`, `glm-4.7*`, and `minimax*`.
-- `genstudio.thinkingReplayStore` controls local reasoning history. The default `"localEncrypted"` encrypts each record in `thinking-replay-v3.jsonl` with AES-256-GCM using a key derived from a secret in VS Code SecretStorage. If key storage is unavailable, the extension uses memory only. The cache retains up to 2,000 entries or 16 MB for up to seven days. On upgrade, the extension removes old unencrypted caches in the active storage directory. Previous `"localPlaintext"` settings use encrypted storage.
+- `genstudio.thinkingReplayStore` controls local reasoning history. The default `"localEncrypted"` encrypts each record in `thinking-replay-v3.jsonl` with AES-256-GCM using a key derived from a secret in VS Code SecretStorage. If key storage is unavailable, the extension uses memory only. Each cache retains up to 2,000 entries or 16 MB for up to seven days. On upgrade, the extension removes old unencrypted caches in the active storage directory. Previous `"localPlaintext"` settings use encrypted storage.
 - `genstudio.retry`: Retry policy for retryable network and HTTP failures.
 
 Model visibility has two independent layers:
@@ -360,7 +360,7 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
 - Leave `genstudio.disableThinkingForModels` unchanged unless you need to disable thinking for a specific model.
   Adding `deepseek-v4*` yourself also disables thinking for `deepseek-v4.1-flash-1214`.
 - The [built-in replay list](#configuration) covers the models in the table. You don't need to add them again.
-- Keep `genstudio.thinkingReplayStore` set to `"localEncrypted"` to restore matching reasoning after a reload. Use the same workspace, deployment, API key, endpoint, model, protocol, and conversation. Requests without a usable conversation identifier cannot restore reasoning from disk. Run **GenStudio: Show Diagnostics** to check the active mode.
+- Keep `genstudio.thinkingReplayStore` set to `"localEncrypted"` to restore matching reasoning after a reload. Continue the same conversation with the same deployment, API key, endpoint, model and protocol. When VS Code identifies a Copilot session, another window in the same VS Code profile can handle the next request without losing its reasoning. Requests without a usable conversation identifier cannot restore reasoning from disk. Run **GenStudio: Show Diagnostics** to check the Copilot cache and recent requests.
 - To change how reasoning is saved or remove it for a particular model, see [Manage local reasoning history](#manage-local-reasoning-history).
 
 ### Replay fields by protocol
@@ -446,8 +446,9 @@ Changing protocols removes a previous URL override for that exact rule.
 Open **GenStudio: Manage Thinking Replay Cache** from the Command Palette or use the history icon in **Models**.
 
 - **Storage details** shows the active mode, entry count, size before encryption and retention limits.
-- Clear one model or all models in the current workspace. A window without a workspace shares a separate cache with other such windows. Check the scope before confirming. Clearing applies to all accounts in that scope and leaves VS Code chats and server data intact.
-- Switching to memory only changes the setting for all workspaces. The extension deletes saved reasoning in open workspaces and in others when you open them in this mode. Reloading discards in-memory reasoning. Switching back to encrypted storage starts a new cache for future replies.
+- Choose **Copilot sessions in this VS Code profile** for identified Copilot chats across windows. Choose **Current workspace** for other requests and older records. Windows without a folder have a separate cache. Older records stay in their original scope and do not transfer to the Copilot cache.
+- Clear one model or all models in the selected scope. Check the scope before confirming. Clearing applies to all accounts in that scope and leaves VS Code chats and server data intact.
+- Switching to memory only changes the setting for all workspaces. The extension clears the profile cache and the caches of open workspaces. It clears other workspace caches as you open them in this mode. In-memory reasoning stays in the serving window and is unavailable after a reload or a switch to another serving window. Switching back to encrypted storage starts a new cache for future replies.
 
 After clearing, start a new chat if your model requires previous reasoning.
 
@@ -468,7 +469,7 @@ data was unavailable. Gemini reports cache reads through `cachedContentTokenCoun
 When VS Code supplies a conversation ID, the extension sends an opaque `session-id` with Chat Completions,
 Messages, Responses and Gemini requests, including requests to custom gateways. Supported GPT models on GenStudio
 Cloud also receive a separate `prompt_cache_key` over Responses. Both values stay stable across restarts,
-even in memory-only mode. Changing the API key, workspace, model, protocol or endpoint changes them.
+even in memory-only mode. For recognized Copilot sessions they also stay stable when another window handles the request. Changing the API key, deployment, model, protocol or endpoint changes them.
 The extension never sends the original conversation ID. Cache reuse depends on the service and the shared prompt prefix.
 
 Use **Export CSV** to save usage records, or **Reset** and confirm to remove them.

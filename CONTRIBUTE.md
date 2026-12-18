@@ -33,7 +33,7 @@ Primary runtime surfaces:
 - `src/modelPolicy.ts` and `src/modelCapabilities.ts` resolve discovered capabilities, token budgets, protocol defaults and user overrides. Keep the picker, request path and diagnostics consistent.
 - `config/model-profiles.json` holds public runtime defaults for exact model IDs. Include only approved limits, tool protocols, preferences and replay settings. Use fictional IDs for examples of unlisted deployments. Keep service snapshots, credentials, test results and captured payloads out of changes.
 - Run `npm run catalog:sync` and commit the generated TypeScript with profile changes. The offline `npm run catalog:check` verifies both generated catalogs and runs before compilation.
-- `src/replayIdentity.ts`, `src/replayFingerprint.ts`, `src/replayEncryption.ts` and `src/thinkingReplayStore.ts` bind reasoning to the matching conversation and protect persisted records.
+- `src/windowReplay.ts` selects the Copilot profile cache or the workspace cache. `src/replayIdentity.ts`, `src/replayFingerprint.ts`, `src/replayEncryption.ts` and `src/thinkingReplayStore.ts` bind reasoning to the matching conversation and protect persisted records.
 - `src/agentEligibility.ts`: pure exact-ID Agent eligibility override handling used by the Models view.
 - `src/grayLanguageModelMetadata.ts`: centralized Stable-runtime metadata bridge for picker controls and Agents/BYOK.
 - `src/diagnostics.ts` renders a read-only report from local state.

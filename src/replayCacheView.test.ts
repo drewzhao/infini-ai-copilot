@@ -8,6 +8,7 @@ type Message = { title: string; flags?: { modal: boolean; detail: string } };
 
 async function harness(hasWorkspace = true) {
 	const store = new ThinkingReplayStore();
+	const copilot = new ThinkingReplayStore();
 	await store.initialize(new MemoryThinkingReplayStorage());
 	const commands = new Map<string, () => Promise<void>>();
 	const views: { items: MenuItem[]; options: QuickPickOptions }[] = [];
@@ -62,7 +63,7 @@ async function harness(hasWorkspace = true) {
 		},
 		window: {
 			async showQuickPick(items: MenuItem[], options: QuickPickOptions) {
-				views.push({ items, options });
+				if (!items.some((item) => item.action === "copilot")) views.push({ items, options });
 				const next = picks.shift();
 				return items.find((item) => (item.action ?? item.modelId) === next);
 			},
@@ -88,9 +89,10 @@ async function harness(hasWorkspace = true) {
 	Module._load = (name: string, ...args: unknown[]) => (name === "vscode" ? host : original(name, ...args));
 	try {
 		const view = require("./views/replayCache") as typeof import("./views/replayCache");
-		const disposable = view.registerReplayCacheCommands(store, hasWorkspace, async () => state);
+		const disposable = view.registerReplayCacheCommands(store, hasWorkspace, async () => state, copilot);
 		return {
 			store,
+			copilot,
 			commands,
 			views,
 			prompts,
@@ -100,10 +102,11 @@ async function harness(hasWorkspace = true) {
 			state,
 			disposable,
 			async manage(...selected: string[]) {
-				picks.push(...selected);
+				picks.push("workspace", ...selected);
 				await commands.get("genstudio.manageThinkingReplayCache")!();
 			},
-			async clear() {
+			async clear(scope = "workspace") {
+				picks.push(scope);
 				await commands.get("genstudio.clearThinkingReplayCache")!();
 			},
 			async add(modelId: string) {
@@ -147,6 +150,20 @@ describe("Replay cache management UI", () => {
 			false
 		);
 		assert.match(h.info[0].flags!.detail, /Reloading VS Code discards/);
+	});
+
+	it("confirms profile-wide deletion separately and leaves workspace records intact", async () => {
+		const h = await harness();
+		await h.add("model-a");
+		const turn = h.copilot.beginTurn("model-a");
+		h.copilot.recordToolCall(turn.turnId, "call");
+		h.copilot.appendReasoning(turn.turnId, "copilot");
+		await h.copilot.commit(turn.turnId);
+		h.state.confirm = true;
+		await h.clear("copilot");
+		assert.match(h.prompts[0].title, /Copilot sessions in this VS Code profile/);
+		assert.equal(h.copilot.stats().entryCount, 0);
+		assert.equal(h.store.stats().entryCount, 1);
 	});
 
 	it("asks for confirmation and clears only the selected model", async () => {
