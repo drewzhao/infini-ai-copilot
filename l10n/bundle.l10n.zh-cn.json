@@ -283,6 +283,7 @@
  "Session identity unavailable. Cross-restart replay is disabled for this request.": "无法确认会话归属，本次请求无法恢复重启前的推理。",
  "Reasoning in the request body": "请求中携带的推理历史",
  "Replies without tools: {0}": "普通回复 {0} 轮",
+ "Replies without tools are outside the replay scope.": "当前策略不回传普通回复的推理内容。",
  "Tool turns: {0}": "工具调用 {0} 轮",
  "Turns without a replayable thinking block (excluded): {0}": "原始回复中没有可回传推理块的有 {0} 轮，未计入以上统计。",
  "Turns with no reasoning in the original response (excluded): {0}": "原始回复未包含推理的有 {0} 轮，未计入以上统计。",

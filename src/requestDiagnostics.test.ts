@@ -137,6 +137,38 @@ describe("Window request diagnostics", () => {
 			/private signature|skippedRejectedSignatures|omittedEmptySignatures/
 		);
 	});
+	it("reports separate Messages replay counts and excludes replies without a replayable block", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("model");
+		run.route("model", "anthropic");
+		const snapshot = run.replay({
+			model: "model",
+			protocol: "Messages",
+			createdAt: Date.now(),
+			delivery: "sending",
+			thinking: "automatic",
+			coverage: "partial",
+			ordinary: { eligible: 3, included: 2 },
+			tools: { eligible: 1, included: 1 },
+			empty: 4,
+			identified: true,
+		});
+		run.begin("initial");
+		const request = run.finish();
+		history.add(request);
+		const text = report.requestLines(history.snapshot()).join("\n");
+		assert.match(text, /Reasoning in the request body.*Replies without tools: 2\/3.*Tool turns: 1\/1/);
+		assert.match(text, /Turns without a replayable thinking block \(excluded\): 4/);
+		await select(0);
+		const { replay } = JSON.parse(writes[0]).request;
+		assert.deepEqual(replay.ordinary, snapshot.ordinary);
+		assert.deepEqual(replay.tools, snapshot.tools);
+		assert.equal(replay.empty, 4);
+		const previous = { ...request, replay: { ...replay, ordinary: undefined, empty: undefined, identified: false } };
+		const saved = report.requestLines({ recent: [], failures: [previous] }).join("\n");
+		assert.match(saved, /Replies without tools are outside the replay scope.*Tool turns: 1/);
+		assert.doesNotMatch(saved, /Tool turns: 1\/1|excluded/);
+	});
 	it("reports zero reads without guessing a cache miss cause or exposing request data", async () => {
 		const { history, report, select, writes } = setup();
 		const run = new RequestRun("claude");

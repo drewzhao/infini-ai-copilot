@@ -64,6 +64,21 @@ function cacheDetails(r: RequestSummary) {
 		.join(" · ");
 }
 
+export function replayTurnCounts(replay: NonNullable<RequestSummary["replay"]>, messages: boolean): string[] {
+	// Without a session identity, the request body cannot establish cross-restart coverage.
+	const measured = replay.identified && ["complete", "partial", "missing"].includes(replay.coverage);
+	const count = (n: typeof replay.tools) =>
+		measured && n.eligible ? n.included + "/" + n.eligible : String(n.included);
+	const lines = [];
+	if (replay.ordinary) lines.push(vscode.l10n.t("Replies without tools: {0}", count(replay.ordinary)));
+	else if (messages) lines.push(vscode.l10n.t("Replies without tools are outside the replay scope."));
+	lines.push(vscode.l10n.t("Tool turns: {0}", count(replay.tools)));
+	if (messages && replay.empty) {
+		lines.push(vscode.l10n.t("Turns without a replayable thinking block (excluded): {0}", replay.empty));
+	}
+	return lines;
+}
+
 function details(r: RequestSummary) {
 	const attempt = r.attempts.at(-1);
 	const count = (u: RequestSummary["usage"]["all"]) =>
@@ -74,6 +89,11 @@ function details(r: RequestSummary) {
 		attempt?.httpStatus && "HTTP " + attempt.httpStatus,
 		attempt?.stream?.terminal,
 		cacheDetails(r),
+		attempt &&
+			r.protocol === "anthropic" &&
+			r.replay &&
+			r.errorCode !== "HISTORY_BLOCKED" &&
+			[vscode.l10n.t("Reasoning in the request body"), ...replayTurnCounts(r.replay, true)].join(" · "),
 		...r.attempts.filter((a) => a.retryDecision).map((a) => [a.errorCode, a.retryDecision].join(" → ")),
 		attempt?.trace,
 		(!r.kind || r.kind === "chat") &&

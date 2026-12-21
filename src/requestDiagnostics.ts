@@ -105,7 +105,8 @@ export interface RequestSummary {
 		| "signatureOnlyBlocks"
 		| "omittedEmptySignatures"
 		| "skippedRejectedSignatures"
-	>;
+	> &
+		Partial<Pick<ReplaySnapshot, "empty">>;
 	delivery: {
 		textBytes: number;
 		otherParts: number;
@@ -234,6 +235,7 @@ export class RequestRun {
 			identified,
 			ordinary,
 			tools,
+			...(snapshot.protocol === "Messages" && { empty: snapshot.empty }),
 			...(signedThinkingBlocks && { signedThinkingBlocks }),
 			...(signatureOnlyBlocks && { signatureOnlyBlocks }),
 			...signatureOmissionCounts(snapshot),

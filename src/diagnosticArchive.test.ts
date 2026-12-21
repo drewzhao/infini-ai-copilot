@@ -69,6 +69,19 @@ describe("Local diagnostic archive", () => {
 		assert.equal((await second.prefixes(sample(2200)))?.comparison, "no_baseline");
 		assert.deepEqual(await first.load(), []);
 	});
+	it("retains the count of Messages turns excluded from replay after restart", async () => {
+		const record = failure();
+		record.protocol = "anthropic";
+		record.replay = {
+			coverage: "partial",
+			identified: true,
+			ordinary: { eligible: 2, included: 1 },
+			tools: { eligible: 1, included: 1 },
+			empty: 3,
+		};
+		await open().add(record);
+		assert.deepEqual((await open().load())[0].replay, record.replay);
+	});
 	it("restores only redacted fields and the original versions after restart, entirely offline", async () => {
 		const run = new RequestRun("model-a", "tool_test");
 		run.route("model-a", "vertex");

@@ -56,7 +56,7 @@ function snapshot(r: RequestSummary): RequestSummary {
 			parsedGemini: a.parsedGemini && pick(a.parsedGemini, "calls", "firstCallSigned", "signatureElsewhere"),
 		})),
 		replay: r.replay && {
-			...pick(r.replay, "coverage", "identified", "signatureOnlyBlocks"),
+			...pick(r.replay, "coverage", "identified", "signatureOnlyBlocks", "empty"),
 			...signatureOmissionCounts(r.replay),
 			ordinary: r.replay.ordinary && pick(r.replay.ordinary, "eligible", "included"),
 			tools: pick(r.replay.tools, "eligible", "included"),
