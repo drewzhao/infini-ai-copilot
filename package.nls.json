@@ -1,5 +1,6 @@
 {
 	"command.copyDiagnosticReport.title": "Copy Diagnostic Report",
+	"command.clearDiagnosticHistory.title": "Clear Diagnostic History",
 	"configuration.gemini.signatureRetry.description": "Retry a missing Gemini tool signature once. safe requires no delivered output. matchPrefix also allows an exact match of up to 4 KiB of displayed text. off disables signature retries. Requires retries and remaining attempts. An extra request may incur charges.",
 	"configuration.gemini.toolBufferMs.description": "Experimental. Hold up to 4 KiB of initial Gemini output for this many milliseconds while checking tool signatures. Default 0 shows text immediately. Applies only when signature retry is possible.",
 	"configuration.gemini.longDecodeMaxTokens.description": "Total thinking and output tokens for long Gemini 4 responses. Leave at 0 for a single request. Larger limits can trigger multiple billable requests and leave less room for input. Requires a compatible endpoint and the Model default output setting.",

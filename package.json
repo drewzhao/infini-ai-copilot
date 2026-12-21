@@ -94,6 +94,12 @@
 				"icon": "$(copy)"
 			},
 			{
+				"command": "genstudio.clearDiagnosticHistory",
+				"title": "%command.clearDiagnosticHistory.title%",
+				"category": "GenStudio",
+				"icon": "$(clear-all)"
+			},
+			{
 				"command": "genstudio.showDiagnostics",
 				"title": "%command.showDiagnostics.title%",
 				"category": "GenStudio",
@@ -274,6 +280,11 @@
 					"command": "genstudio.copyDiagnosticReport",
 					"when": "view == infiniai.modelsView",
 					"group": "1_diagnostics@3"
+				},
+				{
+					"command": "genstudio.clearDiagnosticHistory",
+					"when": "view == infiniai.modelsView",
+					"group": "1_diagnostics@4"
 				},
 				{
 					"command": "genstudio.testModelConnection",
@@ -753,7 +764,7 @@
 		"format": "prettier --write .",
 		"watch": "tsc -watch -p ./",
 		"test": "npm run compile && mocha \"out/**/*.test.js\"",
-		"test:replay": "npm run compile && mocha \"out/vertex*.test.js\" \"out/responses*.test.js\" \"out/deployments*.test.js\" \"out/replay*.test.js\" \"out/thinkingReplay*.test.js\" \"out/anthropicReplay*.test.js\" \"out/openaiApi.test.js\" \"out/anthropicApi.test.js\" \"out/brandConfiguration.test.js\" \"out/thinkingMode.test.js\" \"out/modelPolicy.test.js\" \"out/providerHeaders.test.js\" \"out/diagnostics.test.js\" \"out/requestDiagnostics.test.js\" \"out/streamDiagnostics.test.js\" \"out/testConnection.test.js\" \"out/usage*.test.js\" && node --test test/replay/*.test.mjs test/replay/cache/*.test.mjs",
+		"test:replay": "npm run compile && mocha \"out/vertex*.test.js\" \"out/responses*.test.js\" \"out/deployments*.test.js\" \"out/replay*.test.js\" \"out/thinkingReplay*.test.js\" \"out/anthropicReplay*.test.js\" \"out/openaiApi.test.js\" \"out/anthropicApi.test.js\" \"out/brandConfiguration.test.js\" \"out/thinkingMode.test.js\" \"out/modelPolicy.test.js\" \"out/providerHeaders.test.js\" \"out/diagnostics.test.js\" \"out/requestDiagnostics.test.js\" \"out/diagnosticArchive.test.js\" \"out/errorActions.test.js\" \"out/streamDiagnostics.test.js\" \"out/testConnection.test.js\" \"out/usage*.test.js\" && node --test test/replay/*.test.mjs test/replay/cache/*.test.mjs",
 		"test:replay:integration": "npm run compile && node --test test/replay/*.test.mjs",
 		"test:replay:stable": "npm run compile && node test/replay/stable.mjs",
 		"test:replay:genstudio": "npm run compile && node test/replay/genstudio.mjs",

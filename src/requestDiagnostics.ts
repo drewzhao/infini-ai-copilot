@@ -8,6 +8,8 @@ type Code =
 	| "HTTP"
 	| "NETWORK"
 	| "TIMEOUT"
+	| "TEST_TOOL_CALL_INVALID"
+	| "TEST_TOOL_RESULT_INVALID"
 	| "CANCELLED"
 	| "HISTORY_BLOCKED"
 	| "GEMINI_HISTORY_SIGNATURE_MISSING"
@@ -23,7 +25,17 @@ type Code =
 	| "STREAM_INCOMPLETE"
 	| "DELIVERY_UNCERTAIN"
 	| "LOCAL_ERROR";
-type Trigger = "initial" | "transport_retry" | "empty_text_retry" | "signature_retry" | "continuation" | "resume";
+type Trigger =
+	| "initial"
+	| "transport_retry"
+	| "empty_text_retry"
+	| "signature_retry"
+	| "continuation"
+	| "resume"
+	| "connection_test"
+	| "tool_call"
+	| "tool_result";
+type RequestKind = "chat" | "connection_test" | "tool_test";
 type Outcome = "completed" | "failed" | "cancelled" | "incomplete";
 type Decision =
 	| "retry"
@@ -69,6 +81,9 @@ function add(sum: Totals, stream?: StreamSnapshot) {
 	else sum.outputTokens += usage.outputTokens;
 }
 export interface RequestSummary {
+	kind?: RequestKind;
+	extensionVersion?: string;
+	vscodeVersion?: string;
 	id: string;
 	startedAt: string;
 	durationMs: number;
@@ -99,11 +114,7 @@ function classify(error: unknown, stream?: StreamSnapshot): Code {
 		case "GeminiHistorySignatureError":
 			return "GEMINI_HISTORY_SIGNATURE_MISSING";
 		case "GeminiSignatureError":
-			return stream?.firstCallSignature === "present"
-				? "GEMINI_SIGNATURE_LOST"
-				: stream?.signatureElsewhere
-					? "GEMINI_SIGNATURE_ON_OTHER_PART"
-					: "GEMINI_SIGNATURE_MISSING";
+			return classifySignature(stream);
 		case "VertexPrefixMismatchError":
 			return "GEMINI_PREFIX_MISMATCH";
 		case "HttpError":
@@ -114,22 +125,35 @@ function classify(error: unknown, stream?: StreamSnapshot): Code {
 		case "NetworkError":
 			return "NETWORK";
 	}
-	if (!stream) return "LOCAL_ERROR";
-	if (stream.readFailed) return "NETWORK";
-	if (stream.firstCallSignature === "invalid") return "GEMINI_SIGNATURE_INVALID";
-	if (stream.malformed) return "INVALID_SSE";
-	if (["error", "blocked", "response.failed"].includes(stream.terminal ?? "")) return "PROVIDER_ERROR";
+	if (stream?.readFailed) return "NETWORK";
+	if (stream?.firstCallSignature === "invalid") return "GEMINI_SIGNATURE_INVALID";
+	if (stream?.malformed) return "INVALID_SSE";
+	if (["error", "blocked", "response.failed"].includes(stream?.terminal ?? "")) return "PROVIDER_ERROR";
 	if (
 		["MAX_TOKENS", "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded"].includes(
-			stream.finishReason ?? ""
+			stream?.finishReason ?? ""
 		)
 	)
 		return "OUTPUT_LIMIT";
+	if (name === "ToolProbeError") {
+		const failure = (error as { failure?: unknown }).failure;
+		if (failure === "signature") return classifySignature(stream);
+		return failure === "result" ? "TEST_TOOL_RESULT_INVALID" : "TEST_TOOL_CALL_INVALID";
+	}
+	if (!stream) return "LOCAL_ERROR";
 	if (!stream.terminal || stream.terminal === "response.incomplete" || stream.terminal === "response.cancelled")
 		return "STREAM_INCOMPLETE";
 	return "INVALID_RESPONSE";
 }
+function classifySignature(stream?: StreamSnapshot): Code {
+	if (stream?.firstCallSignature === "present") return "GEMINI_SIGNATURE_LOST";
+	if (stream?.firstCallSignature === "invalid") return "GEMINI_SIGNATURE_INVALID";
+	return stream?.signatureElsewhere ? "GEMINI_SIGNATURE_ON_OTHER_PART" : "GEMINI_SIGNATURE_MISSING";
+}
+
 export function diagnosticModel(id: string) {
+	// A stale picker entry can still include a private deployment id before routing.
+	id = id.replace(/^gs-[0-9a-f-]{36}\//i, "");
 	return /^[a-zA-Z0-9_.:+/-]{1,128}$/.test(id) && !/(?:sk-|:\/\/|ghp_|github_pat_|bearer)/i.test(id) ? id : "…";
 }
 
@@ -171,7 +195,8 @@ export class RequestRun {
 	get signatureRetried() {
 		return this.summary.attempts.some((a) => a.trigger === "signature_retry");
 	}
-	constructor(model: string) {
+	constructor(model: string, kind: RequestKind = "chat") {
+		this.summary.kind = kind;
 		this.summary.model = diagnosticModel(model);
 	}
 	route(model: string, protocol: ModelTransport) {
@@ -205,6 +230,8 @@ export class RequestRun {
 		attempt.headersMs = Date.now() - this.start;
 		attempt.httpStatus = status;
 		attempt.trace = formatGatewayTraceContext(headers) || undefined;
+		// A status-only test does not consume a stream or verify a finish event.
+		if (attempt.trigger === "connection_test" && this.summary.protocol !== "vertex") return;
 		if (status >= 200 && status < 300 && this.summary.protocol) {
 			this.metrics = new StreamDiagnostics(this.summary.protocol);
 			return this.metrics;
@@ -256,7 +283,8 @@ export class RequestRun {
 		const sums = this.summary.usage;
 		add(sums.all, a.stream);
 		if (a.outcome === "failed" || a.outcome === "incomplete") add(sums.failed, a.stream);
-		if (a.trigger !== "initial" && a.trigger !== "continuation") add(sums.retries, a.stream);
+		if (["transport_retry", "empty_text_retry", "signature_retry", "resume"].includes(a.trigger))
+			add(sums.retries, a.stream);
 		this.metrics = undefined;
 		this.current = undefined;
 	}
@@ -288,7 +316,15 @@ export class RequestHistory {
 			this.failures.length = Math.min(10, this.failures.length);
 		}
 	}
-	snapshot() {
-		return { recent: [...this.recent], failures: [...this.failures] };
+	clear() {
+		this.recent = [];
+		this.failures = [];
+	}
+	snapshot(saved: readonly RequestSummary[] = []) {
+		// A restored copy is a different object. Merge by local request id, never by model or time.
+		const merged = new Map(this.failures.map((r) => [r.id, r]));
+		for (const r of saved) if (!merged.has(r.id)) merged.set(r.id, r);
+		const failures = [...merged.values()].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 10);
+		return { recent: [...this.recent], failures };
 	}
 }

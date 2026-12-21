@@ -1,4 +1,5 @@
-import { registerRequestReport } from "./requestReport";
+import { registerClearDiagnosticHistory, registerRequestReport } from "./requestReport";
+import { DiagnosticArchive } from "./diagnosticArchive";
 import { Deployments } from "./deployments";
 import { registerDeployments } from "./views/deployments";
 import * as vscode from "vscode";
@@ -55,6 +56,8 @@ async function configureThinkingReplayStore(context: vscode.ExtensionContext, ou
 	return storage;
 }
 
+let diagnosticArchive: DiagnosticArchive | undefined;
+
 export async function activate(context: vscode.ExtensionContext) {
 	// Build a descriptive User-Agent to help quantify API usage
 	const extVersion = context.extension.packageJSON.version ?? "unknown";
@@ -70,13 +73,26 @@ export async function activate(context: vscode.ExtensionContext) {
 	let replaySetup = Promise.resolve();
 
 	const deployments = new Deployments(context.secrets);
-	const provider = new GenStudioChatModelProvider(ua, tokenCountStatusBarItem, output, deployments, extVersion);
+	diagnosticArchive = new DiagnosticArchive(context.globalStorageUri.fsPath, context.secrets, () =>
+		logWarn(output, "Saved failure diagnostics unavailable. Recent requests remain available in this window.")
+	);
+	// Prune expired failures on activation even when the user never opens diagnostics.
+	void diagnosticArchive.load();
+	const provider = new GenStudioChatModelProvider(
+		ua,
+		tokenCountStatusBarItem,
+		output,
+		deployments,
+		extVersion,
+		diagnosticArchive
+	);
 	// Register the GenStudio provider under the vendor id used in package.json
 	context.subscriptions.push(
 		provider,
 		registerDeployments(context.secrets, deployments, () => provider.invalidateDeployments()),
 		vscode.lm.registerLanguageModelChatProvider("infiniai", provider),
-		registerRequestReport(() => provider.getRecentRequests(), extVersion),
+		registerRequestReport(() => provider.getRequestHistory(), extVersion),
+		registerClearDiagnosticHistory(() => provider.clearDiagnosticHistory()),
 		registerDiagnostics(provider, () => replayStorage.copilot.mode, extVersion),
 		registerGenStudioModelsTreeView(provider, output),
 		registerReplayCacheCommands(
@@ -131,4 +147,7 @@ export async function activate(context: vscode.ExtensionContext) {
 	logInfo(output, "GenStudio Chat Model Provider activated.");
 }
 
-export function deactivate() {}
+export async function deactivate() {
+	await diagnosticArchive?.flush();
+	diagnosticArchive = undefined;
+}

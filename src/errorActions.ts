@@ -25,6 +25,7 @@ export interface ActionableErrorContext {
 	readonly managed?: boolean;
 	readonly providerGroup?: string;
 	readonly modelId?: string;
+	readonly copyDiagnosticReport?: () => Promise<void>;
 }
 
 function isGenStudioAuthenticationRejection(err: HttpError): boolean {
@@ -66,13 +67,13 @@ export function categorizeError(err: unknown): CategorizedError | undefined {
 	return undefined;
 }
 
-/** Show an actionable error toast for recoverable categories. Returns true if a toast was shown. */
+/** Offer recovery actions or diagnostics. Returns true if a toast was shown. */
 export async function surfaceActionableError(err: unknown, context: ActionableErrorContext = {}): Promise<boolean> {
-	const info = categorizeError(err);
-	if (!info) {
+	if (err instanceof vscode.CancellationError) {
 		return false;
 	}
-	switch (info.category) {
+	const info = categorizeError(err);
+	switch (info?.category) {
 		case "auth":
 			await showAuthError(context);
 			return true;
@@ -80,23 +81,52 @@ export async function surfaceActionableError(err: unknown, context: ActionableEr
 			await showQuotaError(context);
 			return true;
 		case "rate-limit":
-			await showRateLimitError();
+			await showRateLimitError(context);
 			return true;
 		case "network":
-			await showNetworkError(info.message);
-			return true;
 		case "timeout":
-			await showNetworkError(info.message);
+			await showNetworkError(info.category, context);
 			return true;
 		case "model-not-found":
-			await showModelNotFoundError(info.message);
+			await showModelNotFoundError(context);
 			return true;
 		case "server":
 			await showServerError(info.status ?? 0, context);
 			return true;
-		default:
-			return false;
+		default: {
+			if (!context.copyDiagnosticReport) return false;
+			const show = vscode.l10n.t("Show Diagnostics");
+			const choice = await showNotification(
+				context,
+				"error",
+				info?.status
+					? vscode.l10n.t("GenStudio request failed (HTTP {0}).", info.status)
+					: vscode.l10n.t("GenStudio request failed."),
+				show
+			);
+			if (choice === show) await vscode.commands.executeCommand("genstudio.showDiagnostics");
+			return true;
+		}
 	}
+}
+
+async function showNotification(
+	context: ActionableErrorContext,
+	severity: "error" | "warning",
+	message: string,
+	...actions: string[]
+): Promise<string | undefined> {
+	const copy = vscode.l10n.t("Copy Diagnostic Report");
+	if (context.copyDiagnosticReport) actions.push(copy);
+	const choice =
+		severity === "warning"
+			? await vscode.window.showWarningMessage(message, ...actions)
+			: await vscode.window.showErrorMessage(message, ...actions);
+	if (choice === copy && context.copyDiagnosticReport) {
+		await context.copyDiagnosticReport();
+		return undefined;
+	}
+	return choice;
 }
 
 async function showAuthError(context: ActionableErrorContext): Promise<void> {
@@ -112,7 +142,9 @@ async function showAuthError(context: ActionableErrorContext): Promise<void> {
 			: context.providerGroup
 				? vscode.l10n.t('GenStudio rejected the API key for provider group "{0}".', context.providerGroup)
 				: vscode.l10n.t("GenStudio rejected this request.");
-	const choice = await vscode.window.showErrorMessage(
+	const choice = await showNotification(
+		context,
+		"error",
 		`${subject} ${vscode.l10n.t("Verify model access or update the provider-group API key.")}`,
 		manageModels,
 		getKey
@@ -129,7 +161,9 @@ async function showAuthError(context: ActionableErrorContext): Promise<void> {
 async function showQuotaError(context: ActionableErrorContext): Promise<void> {
 	const dashboard = vscode.l10n.t("Open Dashboard");
 	const manageModels = vscode.l10n.t("Manage Models");
-	const choice = await vscode.window.showErrorMessage(
+	const choice = await showNotification(
+		context,
+		"error",
 		vscode.l10n.t("GenStudio quota exceeded. Top up your account or update your API key."),
 		dashboard,
 		manageModels
@@ -143,12 +177,12 @@ async function showQuotaError(context: ActionableErrorContext): Promise<void> {
 	}
 }
 
-async function showRateLimitError(): Promise<void> {
+async function showRateLimitError(context: ActionableErrorContext): Promise<void> {
 	const settings = vscode.l10n.t("Open Settings");
-	const choice = await vscode.window.showWarningMessage(
-		vscode.l10n.t(
-			"GenStudio rate limit hit. The request will be retried automatically; consider lowering request frequency."
-		),
+	const choice = await showNotification(
+		context,
+		"warning",
+		vscode.l10n.t("GenStudio rate limit reached. Wait before sending another request."),
 		settings
 	);
 	if (choice === settings) {
@@ -156,25 +190,31 @@ async function showRateLimitError(): Promise<void> {
 	}
 }
 
-async function showNetworkError(detail: string): Promise<void> {
-	const retry = vscode.l10n.t("Refresh Models");
+async function showNetworkError(category: "network" | "timeout", context: ActionableErrorContext): Promise<void> {
+	const refresh = vscode.l10n.t("Refresh Models");
 	const settings = vscode.l10n.t("Open Settings");
-	const choice = await vscode.window.showErrorMessage(
-		vscode.l10n.t("Cannot reach GenStudio: {0}", detail),
-		retry,
+	const choice = await showNotification(
+		context,
+		"error",
+		category === "timeout"
+			? vscode.l10n.t("The GenStudio request timed out.")
+			: vscode.l10n.t("Cannot reach GenStudio. Check the provider address, network and proxy settings."),
+		refresh,
 		settings
 	);
-	if (choice === retry) {
+	if (choice === refresh) {
 		await vscode.commands.executeCommand("genstudio.refreshModels");
 	} else if (choice === settings) {
 		await vscode.commands.executeCommand("workbench.action.openSettings", "genstudio");
 	}
 }
 
-async function showModelNotFoundError(detail: string): Promise<void> {
+async function showModelNotFoundError(context: ActionableErrorContext): Promise<void> {
 	const refresh = vscode.l10n.t("Refresh Models");
-	const choice = await vscode.window.showErrorMessage(
-		vscode.l10n.t("Model not found on GenStudio: {0}", detail),
+	const choice = await showNotification(
+		context,
+		"error",
+		vscode.l10n.t("GenStudio could not find the selected model. Refresh the model list or select another model."),
 		refresh
 	);
 	if (choice === refresh) {
@@ -184,8 +224,10 @@ async function showModelNotFoundError(detail: string): Promise<void> {
 
 async function showServerError(status: number, context: ActionableErrorContext): Promise<void> {
 	const dashboard = vscode.l10n.t("Open Dashboard");
-	const choice = await vscode.window.showErrorMessage(
-		vscode.l10n.t("GenStudio server error (HTTP {0}). Automatic retries were exhausted.", status),
+	const choice = await showNotification(
+		context,
+		"error",
+		vscode.l10n.t("GenStudio server error (HTTP {0}).", status),
 		dashboard
 	);
 	if (choice === dashboard) {

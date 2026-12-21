@@ -94,6 +94,59 @@ function failure() {
 }
 
 describe("Window request diagnostics", () => {
+	it("excludes deployment ids when a stale picker entry fails before routing", () => {
+		const run = new RequestRun("gs-12345678-1234-1234-1234-123456789012/test-model");
+		assert.equal(run.finish(new Error()).model, "test-model");
+	});
+	it("distinguishes a provider stream error from a model returning the wrong simulated tool", () => {
+		const run = new RequestRun("model", "tool_test");
+		run.route("model", "vertex");
+		run.begin("tool_call");
+		run.headers(200, new Headers())!.observe(JSON.stringify({ error: { message: "private" } }));
+		const report = run.finish(Object.assign(new Error(), { name: "ToolProbeError", failure: "call" }));
+		assert.equal(report.errorCode, "PROVIDER_ERROR");
+	});
+	it("combines the saved and recent failures by request id and clears the local copies", () => {
+		const history = new RequestHistory();
+		const current = failure();
+		history.add(current);
+		const saved = Array.from({ length: 10 }, () => ({ ...failure(), startedAt: "2026-01-01T00:00:00.000Z" }));
+		current.startedAt = "2026-01-02T00:00:00.000Z";
+		const merged = history.snapshot([...saved, { ...current }]);
+		assert.deepEqual(merged.failures, [current, ...saved.slice(0, 9)]);
+		assert.deepEqual(merged.recent, [current]);
+		history.clear();
+		assert.deepEqual(history.snapshot(), { failures: [], recent: [] });
+	});
+	it("lets the user copy the incomplete reply and identifies a generation limit", async () => {
+		const { alert, notices, writes } = setup();
+		const run = new RequestRun("model");
+		run.route("model", "vertex");
+		run.begin("initial");
+		run.headers(200, new Headers())!.observe(JSON.stringify({ candidates: [{ finishReason: "MAX_TOKENS" }] }));
+		run.incomplete();
+		const item = run.finish();
+		assert.equal(item.outcome, "incomplete");
+		assert.equal(await alert(item, "Copy Diagnostic Report"), true);
+		assert.match(notices[0], /output limit/);
+		assert.equal(JSON.parse(writes[0]).request.id, item.id);
+	});
+	it("groups both tool probe steps without counting a retry or a real tool handoff", () => {
+		const { report } = setup();
+		const run = new RequestRun("model", "tool_test");
+		run.route("model", "vertex");
+		run.begin("tool_call");
+		run.headers(200, new Headers());
+		run.begin("tool_result");
+		run.headers(429, new Headers());
+		const result = run.finish(Object.assign(new Error(), { name: "HttpError" }));
+		const label = report.requestLines({ recent: [result], failures: [] }).join("\n");
+		assert.match(label, /Test Tool Calling/);
+		assert.match(label, /Returning the tool result · HTTP 429/);
+		assert.doesNotMatch(label, /Tools submitted: [0-9]/);
+		assert.equal(result.usage.all.requests, 2);
+		assert.equal(result.usage.retries.requests, 0);
+	});
 	it("retains the last ten failures independently of fifty recent requests and ignores cancellations", () => {
 		const history = new RequestHistory();
 		const failed = Array.from({ length: 11 }, failure);

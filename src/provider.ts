@@ -87,8 +87,9 @@ import {
 } from "./utils";
 import { runToolProbe } from "./toolProbe";
 import { observeSse, stopSse } from "./sse";
-import { diagnosticModel, RequestHistory, RequestRun } from "./requestDiagnostics";
-import { showRecoveryError } from "./requestReport";
+import { diagnosticModel, RequestHistory, RequestRun, type RequestSummary } from "./requestDiagnostics";
+import { copyDiagnosticReport, showRecoveryError } from "./requestReport";
+import type { DiagnosticArchive } from "./diagnosticArchive";
 import { VertexOutputGate } from "./vertex/outputGate";
 import { GeminiSignatureError, VertexApi } from "./vertex/vertexApi";
 import { nativeReplay } from "./nativeReplay";
@@ -388,6 +389,26 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	getRecentRequests() {
 		return this.requests.snapshot();
 	}
+	async getRequestHistory() {
+		return this.requests.snapshot(await this.archive?.load());
+	}
+	async clearDiagnosticHistory() {
+		this.requests.clear();
+		await this.archive?.clear();
+	}
+	copyDiagnosticReport(report: RequestSummary) {
+		return copyDiagnosticReport(report, this.extensionVersion);
+	}
+	recordRequest(report: RequestSummary) {
+		report.extensionVersion = this.extensionVersion;
+		report.vscodeVersion = vscode.version;
+		this.requests.add(report);
+		if (report.outcome === "failed" || report.outcome === "incomplete") {
+			void this.archive?.add(report).catch(() => logWarn(this.output, "Could not save the diagnostic report."));
+		}
+		const log = report.outcome === "failed" ? logError : report.outcome === "incomplete" ? logWarn : logInfo;
+		log(this.output, "Request finished " + JSON.stringify(report));
+	}
 	private readonly displayedStale = new WeakSet<ModelCacheEntry>();
 	private readonly _cacheByKey = new Map<string, ModelCacheEntry>();
 	private readonly _lastGoodCacheByKey = new Map<string, ModelCacheEntry>();
@@ -405,7 +426,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		private readonly statusBarItem: vscode.StatusBarItem,
 		private readonly output: GenStudioLogger,
 		private readonly deployments?: Deployments,
-		private readonly extensionVersion = "unknown"
+		private readonly extensionVersion = "unknown",
+		private readonly archive?: DiagnosticArchive
 	) {}
 
 	private defaultProfile() {
@@ -588,10 +610,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			);
 		});
 
-		const run = new RequestRun(model.id);
+		const binding = this._modelCredentials.get(model);
+		const run = new RequestRun(binding?.modelId ?? model.id);
 		const streamedProgress = this.createTrackingProgress(run, progress);
 		let failure: unknown;
-		const binding = this._modelCredentials.get(model);
 
 		try {
 			await this.applyRequestDelay(token);
@@ -687,14 +709,13 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			this._lastRequestTime = Date.now();
 			const cancelled = token.isCancellationRequested || failure instanceof vscode.CancellationError;
 			const report = run.finish(failure, cancelled);
-			this.requests.add(report);
-			const log = report.outcome === "failed" ? logError : report.outcome === "incomplete" ? logWarn : logInfo;
-			log(this.output, "Request finished " + JSON.stringify(report));
-			if (failure && !cancelled) {
+			this.recordRequest(report);
+			if (report.outcome === "failed" || report.outcome === "incomplete") {
 				void showRecoveryError(report, this.extensionVersion)
 					.then((shown) => {
 						if (!shown)
 							return surfaceActionableError(failure, {
+								copyDiagnosticReport: () => this.copyDiagnosticReport(report),
 								modelId: model.id,
 								providerGroup: binding?.name,
 								dashboardUrl: binding?.profile?.dashboard ?? this.dashboardUrl,
@@ -731,7 +752,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			.find((failure) => failure !== undefined);
 		return {
 			vscodeVersion: vscode.version,
-			requests: this.getRecentRequests(),
+			requests: await this.getRequestHistory(),
 			latestReplay: this.replayStatus.latest,
 			lastHistoryReplay: this.replayStatus.lastHistory,
 			stale: caches.some((entry) => this.staleModelInformation(entry)),
