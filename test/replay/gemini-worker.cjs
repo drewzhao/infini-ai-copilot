@@ -6,7 +6,9 @@ const { join } = require("node:path");
 const host = require("./provider.cjs");
 
 async function invoke({ workspace, servingWindow, key, apiKey, id, history, steps, session, live }) {
-	const config = { retry: { enabled: true, max_attempts: live ? 1 : 2 } };
+	// The parent permits a second POST only after a recognized HTTP 400
+	// and verifies the exact empty-text omission before sending it.
+	const config = { retry: { enabled: true, max_attempts: 2 } };
 	if (!live) {
 		config.modelRoutes = [{ pattern: id, transport: "vertex" }];
 		config.toolCallingModels = [id];
