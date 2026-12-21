@@ -6,9 +6,9 @@ import { restoreAnthropicBlocks } from "./anthropicReplay";
 import type { ResolvedModelPolicy } from "./modelPolicy";
 import { OpenaiApi } from "./openai/openaiApi";
 import type { OpenAIChatMessage } from "./openai/openaiTypes";
+import type { RequestRun } from "./requestDiagnostics";
 import { buildResponsesRequest, processResponsesStream } from "./responses/responsesApi";
 import { observeSse } from "./sse";
-import { StreamDiagnostics } from "./streamDiagnostics";
 import { ThinkingReplayStore } from "./thinkingReplayStore";
 import { fetchWithCancellationAndTimeout, ProviderProtocolError } from "./utils";
 import { vertexCodec, vertexContents } from "./vertex/codec";
@@ -26,6 +26,7 @@ const user: OpenAIChatMessage = { role: "user", content: prompt };
 export class ToolProbeError extends ProviderProtocolError {
 	constructor(readonly failure: "call" | "result" | "signature") {
 		super("Invalid test tool " + failure);
+		this.name = "ToolProbeError";
 	}
 }
 
@@ -106,7 +107,8 @@ async function parseReply(
 	stream: ReadableStream<Uint8Array>,
 	token: vscode.CancellationToken,
 	code: string,
-	first: boolean
+	first: boolean,
+	run: RequestRun
 ): Promise<object | undefined> {
 	const {
 		id: modelId,
@@ -129,7 +131,11 @@ async function parseReply(
 	if (transport === "vertex") {
 		const api = new VertexApi();
 		const requireSignature = policy.reasoningSupported !== false && isNativeGeminiModel(modelId);
-		await api.processStreamingResponse(stream, progress, token, requireSignature);
+		try {
+			await api.processStreamingResponse(stream, progress, token, requireSignature);
+		} finally {
+			run.parsedGemini(api.output);
+		}
 		if (!api.responseComplete) throw new ToolProbeError(first ? "call" : "result");
 		if (!first) {
 			progress.verifyReply(code);
@@ -166,13 +172,12 @@ async function parseReply(
 		transport === "anthropic" ? new AnthropicApi(capture) : new OpenaiApi({ ...capture, replayCarrier: carrier });
 	// Chat and Messages may generate local IDs when a call lacks a wire ID.
 	// A simulated success requires an actual provider call and its original ID.
-	const metrics = new StreamDiagnostics(transport);
-	observeSse(stream, metrics);
 	await api.processStreamingResponse(stream, progress, token);
-	const wire = metrics.snapshot();
+	const wire = run.wire;
 	const finish = transport === "anthropic" ? (first ? "tool_use" : "end_turn") : first ? "tool_calls" : "stop";
 	if (
 		!api.responseComplete ||
+		!wire ||
 		(wire.finishReason && wire.finishReason !== finish) ||
 		(first ? wire.calls !== 1 || !wire.hasToolCallId : wire.calls !== 0)
 	)
@@ -221,12 +226,15 @@ export async function runToolProbe(
 	policy: ResolvedModelPolicy,
 	url: string,
 	headers: Record<string, string>,
-	token: vscode.CancellationToken
+	token: vscode.CancellationToken,
+	run: RequestRun
 ): Promise<number> {
 	// Never include this challenge in the first prompt or tool schema.
 	const code = randomBytes(8).toString("hex");
 	let body = firstRequest(policy);
 	for (const first of [true, false]) {
+		if (token.isCancellationRequested) throw new vscode.CancellationError();
+		run.begin(first ? "tool_call" : "tool_result");
 		const result = await fetchWithCancellationAndTimeout(
 			url,
 			{ method: "POST", redirect: "error", headers, body: JSON.stringify(body) },
@@ -234,9 +242,11 @@ export async function runToolProbe(
 			policy.route.transport === "vertex" ? 60_000 : 30_000,
 			async (response) => {
 				try {
+					const metrics = run.headers(response.status, response.headers);
 					if (!response.ok) return response.status;
 					if (!response.body) throw new ToolProbeError(first ? "call" : "result");
-					const next = await parseReply(policy, body, response.body, token, code, first);
+					if (metrics) observeSse(response.body, metrics);
+					const next = await parseReply(policy, body, response.body, token, code, first, run);
 					return next ?? response.status;
 				} catch (error) {
 					if (error instanceof ToolProbeError) throw error;

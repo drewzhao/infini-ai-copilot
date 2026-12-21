@@ -1,11 +1,15 @@
 import * as vscode from "vscode";
 
 import type { GenStudioChatModelProvider, GenStudioModelDescription } from "./provider";
+import { RequestRun } from "./requestDiagnostics";
 import { ToolProbeError } from "./toolProbe";
-import { RequestTimeoutError, sanitizeForLog, StreamParseError } from "./utils";
+import { HttpError, RequestTimeoutError, sanitizeForLog, StreamParseError } from "./utils";
 import { formatTransport } from "./views/formatTransport";
 
-type ConnectionProvider = Pick<GenStudioChatModelProvider, "getModelDescriptions" | "testRoute" | "testToolRoute">;
+type ConnectionProvider = Pick<
+	GenStudioChatModelProvider,
+	"getModelDescriptions" | "testRoute" | "testToolRoute" | "recordRequest" | "copyDiagnosticReport"
+>;
 
 function displayLabel(value: string): string {
 	return sanitizeForLog(value, 160)
@@ -83,6 +87,57 @@ function advice(status: number): string {
 	return vscode.l10n.t("Check the model ID, protocol and provider address.");
 }
 
+// Transport errors can contain credentials, custom URLs or raw provider responses.
+function failureMessage(error: unknown, target: string): string {
+	if (error instanceof HttpError)
+		return vscode.l10n.t("Connection failed for {0} (HTTP {1}). {2}", target, error.status, advice(error.status));
+	if (error instanceof ToolProbeError)
+		return error.failure === "signature"
+			? vscode.l10n.t("The test tool call is missing a required Gemini thought signature. No tool result was sent.")
+			: error.failure === "call"
+				? vscode.l10n.t(
+						"The model did not return a complete, valid test tool call. Check that the model and protocol support tool calling."
+					)
+				: vscode.l10n.t(
+						"The model did not return the expected test result. Check that the provider accepts tool results and completes the reply."
+					);
+	if (error instanceof RequestTimeoutError)
+		return vscode.l10n.t(
+			"The test timed out after {0} seconds. No request was retried. Try again later.",
+			error.timeoutMs / 1000
+		);
+	if (error instanceof StreamParseError)
+		return vscode.l10n.t(
+			"Gemini did not return a complete text reply. Check that the endpoint supports streamGenerateContent with alt=sse."
+		);
+	return vscode.l10n.t("Could not test the connection. Check the provider address, network and proxy settings.");
+}
+
+async function runConfirmedTest(
+	provider: ConnectionProvider,
+	model: GenStudioModelDescription,
+	tools: boolean,
+	token: vscode.CancellationToken
+) {
+	const run = new RequestRun(model.id, tools ? "tool_test" : "connection_test");
+	let status: number | undefined;
+	try {
+		status = tools ? await provider.testToolRoute(model, token, run) : await provider.testRoute(model, token, run);
+		if (token.isCancellationRequested) throw new vscode.CancellationError();
+		if (status === undefined) return; // Stale selection. No test was sent.
+		if (status < 200 || status >= 300) throw new HttpError(status, "", "");
+	} catch (error) {
+		const report = run.finish(
+			error ?? new Error(),
+			token.isCancellationRequested || error instanceof vscode.CancellationError
+		);
+		provider.recordRequest(report);
+		return { error, report };
+	}
+	provider.recordRequest(run.finish());
+	return status;
+}
+
 /** No editor context is sent. The Gemini probe validates the stream without displaying or saving its content. */
 export async function testModelConnection(provider: ConnectionProvider, node?: unknown): Promise<void> {
 	try {
@@ -108,69 +163,43 @@ export async function testModelConnection(provider: ConnectionProvider, node?: u
 		);
 		const testTools = model.toolCalling && choice === tools;
 		if (choice !== confirm && !testTools) return;
-		const status = await vscode.window.withProgress(
+		const result = await vscode.window.withProgress(
 			{
 				location: vscode.ProgressLocation.Notification,
 				cancellable: true,
 				title: vscode.l10n.t("Testing {0}", target),
 			},
-			async (_, token) => {
-				const result = testTools ? await provider.testToolRoute(model, token) : await provider.testRoute(model, token);
-				if (token.isCancellationRequested) throw new vscode.CancellationError();
-				return result;
-			}
+			(_, token) => runConfirmedTest(provider, model, testTools, token)
 		);
-		if (status === undefined) {
+		if (result === undefined) {
 			await staleSelection();
-		} else if (status >= 200 && status < 300) {
+		} else if (typeof result === "number") {
 			await vscode.window.showInformationMessage(
 				testTools
 					? vscode.l10n.t("Tool calling succeeded for {0}. The model returned the simulated tool result.", target)
-					: vscode.l10n.t("Connection succeeded for {0} (HTTP {1}).", target, status)
+					: vscode.l10n.t("Connection succeeded for {0} (HTTP {1}).", target, result)
 			);
-		} else {
-			const message = vscode.l10n.t("Connection failed for {0} (HTTP {1}). {2}", target, status, advice(status));
-			if (status !== 401 && status !== 403) {
-				await vscode.window.showErrorMessage(message);
-				return;
-			}
+		} else if (result.report.outcome !== "cancelled") {
+			const { error, report } = result;
+			const copy = vscode.l10n.t("Copy Diagnostic Report");
 			const manage = model.deploymentId
 				? vscode.l10n.t("Manage deployments and accounts…")
 				: vscode.l10n.t("Manage Models");
-			if ((await vscode.window.showErrorMessage(message, manage)) === manage) {
+			const auth = error instanceof HttpError && (error.status === 401 || error.status === 403);
+			const choice = await vscode.window.showErrorMessage(
+				failureMessage(error, target),
+				...(auth ? [manage] : []),
+				copy
+			);
+			if (choice === copy) await provider.copyDiagnosticReport(report);
+			if (choice === manage) {
 				await vscode.commands.executeCommand(
 					model.deploymentId ? "genstudio.manageDeployments" : "genstudio.openManageModels"
 				);
 			}
 		}
 	} catch (error) {
-		// Transport errors can contain credentials, custom URLs or raw provider responses.
-		if (error instanceof ToolProbeError) {
-			await vscode.window.showErrorMessage(
-				error.failure === "signature"
-					? vscode.l10n.t("The test tool call is missing a required Gemini thought signature. No tool result was sent.")
-					: error.failure === "call"
-						? vscode.l10n.t(
-								"The model did not return a complete, valid test tool call. Check that the model and protocol support tool calling."
-							)
-						: vscode.l10n.t(
-								"The model did not return the expected test result. Check that the provider accepts tool results and completes the reply."
-							)
-			);
-		} else if (error instanceof RequestTimeoutError) {
-			await vscode.window.showErrorMessage(
-				vscode.l10n.t(
-					"The test timed out after {0} seconds. No request was retried. Try again later.",
-					error.timeoutMs / 1000
-				)
-			);
-		} else if (error instanceof StreamParseError) {
-			await vscode.window.showErrorMessage(
-				vscode.l10n.t(
-					"Gemini did not return a complete text reply. Check that the endpoint supports streamGenerateContent with alt=sse."
-				)
-			);
-		} else if (!(error instanceof vscode.CancellationError)) {
+		if (!(error instanceof vscode.CancellationError)) {
 			await vscode.window.showErrorMessage(
 				vscode.l10n.t("Could not test the connection. Check the provider address, network and proxy settings.")
 			);

@@ -832,20 +832,23 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	/** Return undefined if discovery or settings changed while the user was confirming the test. */
 	async testRoute(
 		target: Pick<GenStudioModelDescription, "connectionId" | "group" | "id" | "transport">,
-		token: CancellationToken
+		token: CancellationToken,
+		run = new RequestRun(target.id, "connection_test")
 	) {
-		return this.testConnection(target, token, false);
+		return this.testConnection(target, token, false, run);
 	}
 	async testToolRoute(
 		target: Pick<GenStudioModelDescription, "connectionId" | "group" | "id" | "transport">,
-		token: CancellationToken
+		token: CancellationToken,
+		run = new RequestRun(target.id, "tool_test")
 	) {
-		return this.testConnection(target, token, true);
+		return this.testConnection(target, token, true, run);
 	}
 	private async testConnection(
 		target: Pick<GenStudioModelDescription, "connectionId" | "group" | "id" | "transport">,
 		token: CancellationToken,
-		tools: boolean
+		tools: boolean,
+		run: RequestRun
 	): Promise<number | undefined> {
 		for (const group of this._providerGroups.values()) {
 			const entry = this._lastGoodCacheByKey.get(group.cacheKey);
@@ -859,18 +862,23 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				resolveModelRoute(this.toModelInfo(info, model), this.getRouteConfigs(group.profile), group.profile);
 			if (route.transport !== target.transport) return;
 
+			run.route(info.id, route.transport);
+			const url = this.requestUrl(route, info.id);
+			const headers = this.requestHeaders(route, group.apiKey);
 			if (tools) {
 				const policy = entry.policies?.get(info.id);
 				if (!policy?.tools.enabled) return;
-				return runToolProbe(policy, this.requestUrl(route, info.id), this.requestHeaders(route, group.apiKey), token);
+				return runToolProbe(policy, url, headers, token, run);
 			}
 			// One approved request, without retries, conversation state or logging of response data.
+			if (token.isCancellationRequested) throw new vscode.CancellationError();
+			run.begin("connection_test");
 			return fetchWithCancellationAndTimeout(
-				this.requestUrl(route, info.id),
+				url,
 				{
 					method: "POST",
 					redirect: "error",
-					headers: this.requestHeaders(route, group.apiKey),
+					headers,
 					body: JSON.stringify(
 						this.createTestRequestBody(info.id, route.transport, entry.policies?.get(info.id)?.reasoningSupported)
 					),
@@ -879,13 +887,19 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				30_000,
 				async (response) => {
 					try {
+						const metrics = run.headers(response.status, response.headers);
 						if (route.transport === "vertex" && response.ok) {
 							// An endpoint can return HTTP 200 with an empty body or a
 							// JSON array. Require the same valid SSE reply as a chat.
 							const stream = response.body;
 							if (!stream) throw new StreamParseError("Missing Gemini stream.");
+							if (metrics) observeSse(stream, metrics);
 							const api = new VertexApi();
-							await api.processStreamingResponse(response.body, { report() {} }, token);
+							try {
+								await api.processStreamingResponse(stream, { report() {} }, token);
+							} finally {
+								run.parsedGemini(api.output);
+							}
 							// The parser requires visible text or a tool call. This probe
 							// has no tools and must not accept a truncated answer.
 							if (!api.responseComplete || api.output.some(({ part }) => "functionCall" in part))

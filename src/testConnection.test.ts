@@ -1,5 +1,6 @@
 import assert from "assert/strict";
 import { makeProfile, type ProviderProfile } from "./providerProfile";
+import type { RequestSummary } from "./requestDiagnostics";
 import type { ModelTransport } from "./types";
 
 const Module = require("module") as any;
@@ -21,6 +22,8 @@ describe("Test Model Connection", () => {
 	function fixture() {
 		const settings: Record<string, unknown> = { gatewayUrl: "https://example.test/maas" };
 		const sent: { url: string; headers: Headers; body: any; redirect?: RequestRedirect }[] = [];
+		const logs: string[] = [];
+		const copied: RequestSummary[] = [];
 		const ui = {
 			picks: [] as { label: string; description: string }[],
 			pickIndex: 0,
@@ -30,6 +33,8 @@ describe("Test Model Connection", () => {
 			modals: [] as string[],
 			warnings: [] as string[],
 			errors: [] as string[],
+			errorActions: [] as string[][],
+			onError: async (actions: string[]) => actions.find((action) => action.startsWith("Manage")),
 			info: [] as string[],
 			commands: [] as string[],
 			progress: [] as { cancellable: boolean }[],
@@ -80,9 +85,10 @@ describe("Test Model Connection", () => {
 					ui.progress.push(options);
 					return task({}, token);
 				},
-				showErrorMessage: (message: string, action?: string) => {
+				showErrorMessage: (message: string, ...actions: string[]) => {
 					ui.errors.push(message);
-					return action;
+					ui.errorActions.push(actions);
+					return ui.onError(actions);
 				},
 				showInformationMessage: (message: string) => ui.info.push(message),
 			},
@@ -110,7 +116,16 @@ describe("Test Model Connection", () => {
 		}
 		const { GenStudioChatModelProvider } = require("./provider") as typeof import("./provider");
 		const { testModelConnection } = require("./testConnection") as typeof import("./testConnection");
-		const provider = new GenStudioChatModelProvider("test", {} as any, { appendLine() {} } as any);
+		const provider = new GenStudioChatModelProvider(
+			"test",
+			{} as any,
+			{
+				appendLine: (line: string) => logs.push(line),
+			} as any
+		);
+		provider.copyDiagnosticReport = async (report) => {
+			copied.push(report);
+		};
 		// Populate the normal discovery and policy caches without requesting credentials or calling any service.
 		const internals = provider as any;
 		function add(apiKey: string, apiMode: ModelTransport = "openai", profile?: ProviderProfile, toolModel?: string) {
@@ -137,6 +152,9 @@ describe("Test Model Connection", () => {
 		};
 		return {
 			ui,
+			copied,
+			logs,
+			history: () => provider.getRecentRequests(),
 			settings,
 			add,
 			sent,
@@ -174,7 +192,22 @@ describe("Test Model Connection", () => {
 			max_output_tokens: 128,
 		});
 		assert.match(f.ui.info[0], /HTTP 200/);
-		assert.doesNotMatch(JSON.stringify(f.ui), /sk-first|sk-second|private response|connectionId/);
+		const { recent, failures } = f.history();
+		assert.equal(recent.length, 1);
+		assert.deepEqual(failures, []);
+		const [report] = recent;
+		assert.equal(report.kind, "connection_test");
+		assert.equal(report.protocol, "responses");
+		assert.equal(report.outcome, "completed");
+		assert.equal(report.attempts.length, 1);
+		assert.equal(report.attempts[0].trigger, "connection_test");
+		assert.equal(report.attempts[0].httpStatus, 200);
+		assert.equal(report.attempts[0].stream, undefined);
+		assert.equal(report.usage.retries.requests, 0);
+		assert.doesNotMatch(
+			JSON.stringify([f.ui, f.logs, report]),
+			/sk-first|sk-second|private response|connectionId|Reply with OK/
+		);
 	});
 
 	it("verifies a complete native Gemini SSE reply using a single request with no chat history or tools", async () => {
@@ -188,7 +221,7 @@ describe("Test Model Connection", () => {
 					'data: {"candidates":[{"finishReason":"STOP"}]}',
 					'data: {"usageMetadata":{"totalTokenCount":20}}',
 				].join("\n\n"),
-				{ headers: { "Content-Type": "text/event-stream" } }
+				{ headers: { "Content-Type": "text/event-stream", "x-request-id": "req_abcdef0123456789" } }
 			);
 		await f.run();
 		assert.equal(f.sent.length, 1);
@@ -200,7 +233,12 @@ describe("Test Model Connection", () => {
 		});
 		assert.match(f.ui.info[0], /Gemini GenerateContent.*HTTP 200/);
 		assert.deepEqual(f.ui.errors, []);
-		assert.doesNotMatch(JSON.stringify(f.ui), /sk-test|private reply/);
+		const [attempt] = f.history().recent[0].attempts;
+		assert.equal(attempt.trace, "x-request-id=req_abcdef0123456789");
+		assert.equal(attempt.stream?.events, 3);
+		assert.equal(attempt.stream?.terminal, "STOP");
+		assert.equal(attempt.parsedGemini?.calls, 0);
+		assert.doesNotMatch(JSON.stringify([f.ui, f.logs, f.history()]), /sk-test|private reply/);
 	});
 
 	it("rejects empty, non-streaming, unfinished, hidden-only, or tool-bearing Gemini responses even on HTTP 200", async () => {
@@ -224,7 +262,10 @@ describe("Test Model Connection", () => {
 		assert.equal(f.ui.errors.length, cases.length);
 		assert.equal(f.sent.length, cases.length);
 		assert.deepEqual(f.ui.info, []);
-		assert.doesNotMatch(JSON.stringify(f.ui), /sk-test|private/);
+		assert.equal(f.history().failures.length, cases.length);
+		assert.ok(f.history().failures.every((report) => report.attempts[0].httpStatus === 200));
+		assert.ok(f.ui.errorActions.every((actions) => actions.includes("Copy Diagnostic Report")));
+		assert.doesNotMatch(JSON.stringify([f.ui, f.logs, f.history()]), /sk-test|private/);
 		f.server.reply = () => new Response("private error", { status: 403 });
 		await f.run();
 		assert.match(f.ui.errors.at(-1)!, /HTTP 403.*permissions/);
@@ -263,6 +304,11 @@ describe("Test Model Connection", () => {
 		assert.equal(listeners.size, 0);
 		assert.equal(f.sent.length, 1);
 		assert.deepEqual([f.ui.info, f.ui.errors], [[], []]);
+		const { recent, failures } = f.history();
+		assert.deepEqual(failures, []);
+		assert.equal(recent[0].outcome, "cancelled");
+		assert.equal(recent[0].attempts[0].httpStatus, 200);
+		assert.equal(recent[0].attempts[0].errorCode, "CANCELLED");
 	});
 
 	it("tests an explicitly selected hidden tree model using its deployment and ignores caller-supplied overrides", async () => {
@@ -316,6 +362,7 @@ describe("Test Model Connection", () => {
 		assert.equal(f.ui.modals.length, 1);
 		assert.equal(f.ui.warnings.length, 6);
 		assert.deepEqual(f.sent, []);
+		assert.deepEqual(f.history().recent, []);
 	});
 
 	it("never sends a request on picker dismissal, declined consent or cancellation", async () => {
@@ -334,6 +381,10 @@ describe("Test Model Connection", () => {
 		assert.equal(f.ui.modals.length, 2);
 		assert.equal(f.ui.progress.length, 1);
 		assert.deepEqual([f.sent, f.ui.info, f.ui.errors], [[], [], []]);
+		const { recent } = f.history();
+		assert.equal(recent.length, 1);
+		assert.equal(recent[0].errorCode, "CANCELLED");
+		assert.deepEqual(recent[0].attempts, []);
 	});
 
 	it("aborts an in-flight test without surfacing a misleading connection failure", async () => {
@@ -356,6 +407,7 @@ describe("Test Model Connection", () => {
 		await f.run();
 		assert.equal(aborted, true);
 		assert.deepEqual([f.ui.info, f.ui.errors], [[], []]);
+		assert.equal(f.history().recent[0].attempts[0].outcome, "cancelled");
 	});
 
 	it("reports actionable HTTP status codes without retrying, disclosing bodies, or exposing network error details", async () => {
@@ -375,6 +427,9 @@ describe("Test Model Connection", () => {
 			await f.run();
 			const error = f.ui.errors.at(-1)!;
 			assert.ok(error.includes("HTTP " + status) && error.includes(hint));
+			const [report] = f.history().failures;
+			assert.equal(report.errorCode, "HTTP");
+			assert.equal(report.attempts[0].httpStatus, status);
 		}
 		f.server.reply = () => {
 			throw new Error("https://private.test/?key=sk-first");
@@ -385,7 +440,35 @@ describe("Test Model Connection", () => {
 		assert.equal(f.sent.length, cases.length + 1);
 		assert.equal(f.sent[0].url, "https://example.test/maas/v1/chat/completions");
 		assert.deepEqual(f.sent[0].body.messages, [{ role: "user", content: "Reply with OK." }]);
-		assert.doesNotMatch(JSON.stringify(f.ui), /sk-first|private.test|sensitive raw body/);
+		assert.equal(f.history().failures[0].errorCode, "NETWORK");
+		assert.ok(f.ui.errorActions.every((actions) => actions.includes("Copy Diagnostic Report")));
+		assert.doesNotMatch(JSON.stringify([f.ui, f.logs, f.history()]), /sk-first|private.test|sensitive raw body/);
+	});
+
+	it("copies the failed test selected in its notification even when a newer request has completed", async () => {
+		const f = fixture();
+		f.add("sk-first");
+		f.server.reply = () =>
+			new Response("private response", {
+				status: 403,
+				headers: { "x-request-id": "req_abcdef0123456789", "x-maas-request-id": "sk-invalid-trace" },
+			});
+		f.ui.onError = async (actions) => {
+			f.server.reply = () => new Response(null, { status: 204 });
+			await f.run();
+			return actions.find((action) => action === "Copy Diagnostic Report");
+		};
+		await f.run();
+		assert.deepEqual(f.ui.errorActions, [["Manage Models", "Copy Diagnostic Report"]]);
+		assert.deepEqual(f.ui.commands, []);
+		assert.equal(f.sent.length, 2);
+		const { recent, failures } = f.history();
+		assert.equal(recent.length, 2);
+		assert.equal(recent[0].attempts[0].httpStatus, 204);
+		assert.equal(failures[0].attempts[0].trace, "x-request-id=req_abcdef0123456789");
+		assert.equal(f.copied.length, 1);
+		assert.equal(f.copied[0], failures[0]);
+		assert.doesNotMatch(JSON.stringify([f.copied, f.logs]), /sk-|private response|example.test/);
 	});
 	function sse(...events: unknown[]) {
 		return new Response(events.map((event) => "data: " + JSON.stringify(event) + "\n\n").join(""), {
@@ -476,7 +559,11 @@ describe("Test Model Connection", () => {
 		it("verifies one simulated " + transport + " tool call, replay and exact result with two requests", async () => {
 			const f = toolTest(transport);
 			const probe = probes[transport];
-			f.server.reply = () => (f.sent.length === 1 ? probe.first() : probe.reply(probe.result(f.sent[1].body)));
+			f.server.reply = () => {
+				const response = f.sent.length === 1 ? probe.first() : probe.reply(probe.result(f.sent[1].body));
+				response.headers.set("x-request-id", f.sent.length === 1 ? "req_aaaaaaaaaaaaaaaa" : "req_bbbbbbbbbbbbbbbb");
+				return response;
+			};
 			await f.run();
 			assert.match(f.ui.modals[0], /Test Tool Calling.*up to two requests.*charges.*No tools will run/);
 			assert.deepEqual(f.ui.errors, []);
@@ -496,8 +583,28 @@ describe("Test Model Connection", () => {
 			probe.verify(second.body);
 			assert.match(f.ui.info[0], /Tool calling succeeded/);
 			assert.deepEqual(f.ui.commands, []);
-			assert.doesNotMatch(JSON.stringify(f.ui), /private-|sk-test/);
-			assert.ok(!JSON.stringify(f.ui).includes(code));
+			const { recent, failures } = f.history();
+			assert.deepEqual(failures, []);
+			assert.equal(recent.length, 1);
+			const [report] = recent;
+			assert.equal(report.kind, "tool_test");
+			assert.equal(report.protocol, transport);
+			assert.equal(report.outcome, "completed");
+			assert.equal(report.usage.all.requests, 2);
+			assert.equal(report.usage.retries.requests, 0);
+			assert.equal(report.delivery.toolsSubmitted, 0);
+			assert.deepEqual(
+				report.attempts.map((a) => [a.trigger, a.httpStatus, a.trace, a.stream?.calls]),
+				[
+					["tool_call", 200, "x-request-id=req_aaaaaaaaaaaaaaaa", 1],
+					["tool_result", 200, "x-request-id=req_bbbbbbbbbbbbbbbb", 0],
+				]
+			);
+			assert.equal(report.attempts[1].stream?.textBytes, code.length);
+			if (transport === "vertex") assert.equal(report.attempts[0].parsedGemini?.firstCallSigned, true);
+			const serialized = JSON.stringify([f.ui, f.logs, report]);
+			assert.doesNotMatch(serialized, /private-|sk-test|genstudio_probe|tool_1/);
+			assert.ok(!serialized.includes(code));
 		});
 		it("rejects incomplete " + transport + " calls and results without retries", async () => {
 			const f = toolTest(transport);
@@ -510,6 +617,11 @@ describe("Test Model Connection", () => {
 			assert.equal(f.sent.length, 3);
 			assert.match(f.ui.errors[1], /expected test result/);
 			assert.deepEqual(f.ui.info, []);
+			assert.ok(f.ui.errorActions.every((actions) => actions.includes("Copy Diagnostic Report")));
+			assert.deepEqual(
+				f.history().failures.map((r) => r.attempts.at(-1)?.trigger),
+				["tool_result", "tool_call"]
+			);
 		});
 	}
 
@@ -553,11 +665,16 @@ describe("Test Model Connection", () => {
 		assert.deepEqual(f.ui.info, []);
 		assert.deepEqual(f.ui.commands, []);
 		for (const message of f.ui.errors.slice(-2)) assert.match(message, /Gemini thought signature/);
-		assert.doesNotMatch(JSON.stringify(f.ui), /private-|sk-test/);
+		const [misplaced, missing] = f.history().failures;
+		assert.equal(misplaced.errorCode, "GEMINI_SIGNATURE_ON_OTHER_PART");
+		assert.equal(missing.errorCode, "GEMINI_SIGNATURE_MISSING");
+		assert.equal(misplaced.attempts[0].stream?.signatureElsewhere, true);
+		assert.doesNotMatch(JSON.stringify([f.ui, f.logs, f.history()]), /private-|sk-test|read_file/);
 	});
 
 	it("refuses a wrong result, a second tool call, or HTTP rejection and never sends a third request", async () => {
 		const f = toolTest("responses");
+		f.ui.onError = async (actions) => actions.find((action) => action === "Copy Diagnostic Report");
 		for (const reply of [
 			() => probes.responses.reply("private-wrong-code"),
 			probes.responses.first,
@@ -572,7 +689,18 @@ describe("Test Model Connection", () => {
 		assert.match(f.ui.errors[0], /expected test result/);
 		assert.match(f.ui.errors[1], /expected test result/);
 		assert.match(f.ui.errors[2], /HTTP 400/);
-		assert.doesNotMatch(JSON.stringify(f.ui), /private-|sk-test/);
+		assert.deepEqual(
+			f.copied.map((r) => [r.errorCode, r.attempts[1].httpStatus, r.attempts[1].outcome]),
+			[
+				["TEST_TOOL_RESULT_INVALID", 200, "failed"],
+				["TEST_TOOL_RESULT_INVALID", 200, "failed"],
+				["HTTP", 400, "failed"],
+			]
+		);
+		assert.equal(f.copied[0].attempts[0].outcome, "completed");
+		assert.equal(f.copied[0].attempts[1].stream?.terminal, "response.completed");
+		assert.equal(f.copied[2].attempts[1].stream, undefined);
+		assert.doesNotMatch(JSON.stringify([f.ui, f.logs, f.copied]), /private-|sk-test|tool_1/);
 	});
 
 	it("rejects synthesized IDs and truncated Messages, even when a stop event follows", async () => {
@@ -585,6 +713,7 @@ describe("Test Model Connection", () => {
 			await f.run();
 			assert.equal(f.sent.length, 1);
 			assert.match(f.ui.errors[0], /valid test tool call/);
+			assert.equal(f.history().failures[0].errorCode, "TEST_TOOL_CALL_INVALID");
 		}
 		const f = toolTest("anthropic");
 		f.server.reply = () =>
@@ -612,6 +741,18 @@ describe("Test Model Connection", () => {
 				globalThis.fetch = async (_, init) => {
 					count++;
 					if (count === 1) return probes[transport].first();
+					// Cover both a stalled stream after headers and a timeout before headers arrive.
+					if (transport === "vertex") {
+						const stream = new ReadableStream({
+							start(controller) {
+								controller.enqueue(new TextEncoder().encode('data: {"usageMetadata":{"promptTokenCount":42}}\n\n'));
+								init?.signal?.addEventListener("abort", () => controller.error(new Error("private-error")), {
+									once: true,
+								});
+							},
+						});
+						return new Response(stream, { headers: { "x-request-id": "req_abcdef0123456789" } });
+					}
 					return new Promise<Response>((_, reject) =>
 						init?.signal?.addEventListener("abort", () => reject(new Error("private-error")), { once: true })
 					);
@@ -623,7 +764,23 @@ describe("Test Model Connection", () => {
 					f.ui.errors[0],
 					transport === "vertex" ? /60 seconds.*No request was retried/ : /30 seconds.*No request was retried/
 				);
-				assert.doesNotMatch(JSON.stringify(f.ui), /private-|sk-test/);
+				const { recent, failures } = f.history();
+				assert.equal(recent.length, 1);
+				assert.equal(failures[0].errorCode, "TIMEOUT");
+				assert.equal(failures[0].usage.retries.requests, 0);
+				assert.deepEqual(
+					failures[0].attempts.map((a) => [a.trigger, a.httpStatus, a.outcome, a.errorCode]),
+					[
+						["tool_call", 200, "completed", undefined],
+						["tool_result", transport === "vertex" ? 200 : undefined, "failed", "TIMEOUT"],
+					]
+				);
+				if (transport === "vertex") {
+					assert.equal(failures[0].attempts[1].trace, "x-request-id=req_abcdef0123456789");
+					assert.equal(failures[0].usage.failed.inputTokens, 42);
+				}
+				assert.deepEqual(f.ui.errorActions, [["Copy Diagnostic Report"]]);
+				assert.doesNotMatch(JSON.stringify([f.ui, f.logs, failures]), /private-|sk-test/);
 			}
 			assert.deepEqual(deadlines, [60_000, 60_000, 30_000, 30_000]);
 		} finally {
@@ -647,5 +804,10 @@ describe("Test Model Connection", () => {
 		assert.equal(f.sent.length, 1);
 		assert.equal(f.ui.warnings.length, 1);
 		assert.deepEqual([f.ui.info, f.ui.errors], [[], []]);
+		const { recent, failures } = f.history();
+		assert.equal(recent.length, 1);
+		assert.equal(recent[0].errorCode, "CANCELLED");
+		assert.equal(recent[0].attempts.length, 1);
+		assert.deepEqual(failures, []);
 	});
 });

@@ -36,6 +36,7 @@ test("native diagnostics and model actions work without a chat participant", asy
 	Object.assign(vscode, {
 		Disposable: { from: (...items) => ({ dispose: () => items.forEach((item) => item.dispose()) }) },
 		StatusBarAlignment: { Right: 2 },
+		ProgressLocation: { Notification: 15 },
 		LanguageStatusSeverity: { Information: 0 },
 		languages: { createLanguageStatusItem: disposable },
 		Uri: { from: ({ scheme, path }) => new URL(scheme + ":" + path), parse: (s) => new URL(s) },
@@ -92,13 +93,15 @@ test("native diagnostics and model actions work without a chat participant", asy
 		},
 	});
 	const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(catalog(["fixture"])));
-	await require("../../out/extension").activate({
+	const extension = require("../../out/extension");
+	const context = {
 		extension: { packageJSON: manifest },
 		globalStorageUri: { fsPath: root },
 		globalState: { get: (_, fallback) => fallback },
 		secrets: { get: async () => Buffer.alloc(32, 7).toString("base64"), onDidChange: disposable },
 		subscriptions,
-	});
+	};
+	await extension.activate(context);
 	for (const { command } of manifest.contributes.commands) assert.ok(commands.has(command), command);
 	for (const event of manifest.activationEvents) {
 		if (event.startsWith("onCommand:")) assert.ok(commands.has(event.slice("onCommand:".length)), event);
@@ -136,4 +139,55 @@ test("native diagnostics and model actions work without a chat participant", asy
 	await commands.get("genstudio.showDiagnostics")();
 	assert.match(displayed, /Cached models: 1/);
 	assert.equal(fetch.mock.callCount(), 1, "only model discovery should have sent a request");
+	assert.deepEqual(provider.getRecentRequests().recent, [], "declining a test must not add a request");
+
+	const copies = [];
+	vscode.env.clipboard = { writeText: async (text) => copies.push(JSON.parse(text)) };
+	Object.assign(vscode.window, {
+		withProgress: (_, work) => work({}, token),
+		showInformationMessage: async () => {},
+		showWarningMessage: async (_, options, action) => options.modal ? action : undefined,
+		showErrorMessage: async (_, ...actions) => actions.find((label) => label === "Copy Diagnostic Report"),
+	});
+	const trace = "00-" + "b".repeat(32) + "-" + "a".repeat(16) + "-01";
+	fetch.mock.mockImplementation(async () =>
+		new Response("sensitive error body", { status: 400, headers: { traceresponse: trace } })
+	);
+	await commands.get("genstudio.testModelConnection")(model);
+	assert.equal(copies.length, 1);
+	const first = copies[0].request;
+	assert.equal(first.kind, "connection_test");
+	assert.equal(first.attempts[0].httpStatus, 400);
+	assert.equal(first.attempts[0].trace, "traceresponse=" + trace);
+	assert.doesNotMatch(JSON.stringify(first), /sensitive|sk-fixture-secret/);
+	fetch.mock.mockImplementation(async () => Response.json({}));
+	await commands.get("genstudio.testModelConnection")(model);
+	assert.equal(provider.getRecentRequests().recent[0].outcome, "completed");
+	const select = async (size) => {
+		vscode.window.showQuickPick = async (choices) => {
+			assert.equal(choices.length, size);
+			assert.match(choices[0].label, /Test Connection/);
+			return choices[0];
+		};
+		await commands.get("genstudio.copyDiagnosticReport")();
+		assert.deepEqual(copies.at(-1), copies[0]);
+	};
+	await select(2);
+	await extension.deactivate();
+	for (const item of subscriptions.splice(0).reverse()) item.dispose();
+	vscode.version = "another-host";
+	await extension.activate({ ...context, extension: { packageJSON: { ...manifest, version: "next" } } });
+	assert.equal(provider.getRecentRequests().recent.length, 0);
+	await commands.get("genstudio.showDiagnostics")();
+	assert.ok(displayed.includes(trace));
+	await select(1);
+	assert.equal(copies.length, 3, "one click, one picker and one restored report");
+	vscode.window.showWarningMessage = async () => undefined;
+	await commands.get("genstudio.clearDiagnosticHistory")();
+	assert.equal((await provider.getRequestHistory()).failures.length, 1);
+	vscode.window.showWarningMessage = async (_, options, action) => options.modal ? action : undefined;
+	await commands.get("genstudio.clearDiagnosticHistory")();
+	assert.deepEqual(await provider.getRequestHistory(), { recent: [], failures: [] });
+	assert.equal(fetch.mock.callCount(), 3, "diagnostics never trigger another API request");
+	await extension.deactivate();
 });
