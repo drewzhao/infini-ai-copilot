@@ -213,11 +213,18 @@ export function resolveModelPolicy(
 				}
 			: dialect;
 	const replay = agent?.replay;
+	// Messages can support full replay even if the catalog prefers Chat Completions.
+	const fullMessagesReplay =
+		cloud &&
+		route.transport === "anthropic" &&
+		profile.replayScope === "all-assistant-messages" &&
+		profile.replayCarrier === "anthropic_thinking_block";
 	const hasReplayProfile =
 		protocol?.toolCalling !== false &&
-		replay?.transport === route.transport &&
-		profile.replayScope === replay.scope &&
-		profile.replayCarrier === replay.carrier;
+		(fullMessagesReplay ||
+			(replay?.transport === route.transport &&
+				profile.replayScope === replay.scope &&
+				profile.replayCarrier === replay.carrier));
 	return {
 		id: model.id,
 		route,

@@ -111,15 +111,24 @@ describe("reasoning dialect profiles", () => {
 		}
 	});
 
-	it("enables whole-history Messages replay only on the verified GLM models", () => {
-		for (const modelId of ["glm-5.3", "glm-5.4"]) {
+	it("enables whole-history Messages replay only on verified compatible variants", () => {
+		for (const modelId of ["glm-5.3", "glm-5.4", "kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"]) {
 			const profile = resolveReasoningDialectProfile({ modelId, transport: "anthropic" });
 			assert.equal(profile.replayCarrier, "anthropic_thinking_block");
 			assert.equal(profile.replayScope, "all-assistant-messages");
 			assert.equal(profile.replayRisk, "reasoning-content-required-after-tool-call");
 			assert.equal(profile.allowsMissingReplayPayload, false);
 		}
-		for (const modelId of ["glm-5.2", "glm-5.3-flash", "glm-5.4-test", "kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
+		for (const modelId of [
+			"glm-5.2",
+			"glm-5.3-flash",
+			"glm-5.4-test",
+			"kimi-k3.1-pro-highspeed",
+			"kimi-k3-preview",
+			"minimax-m4-preview",
+			"minimax-m2.7-highspeed",
+			"deepseek-v4.1-flash-1214",
+		]) {
 			const profile = resolveReasoningDialectProfile({ modelId, transport: "anthropic" });
 			assert.equal(profile.replayScope, "tool-call-assistant-messages", modelId);
 		}

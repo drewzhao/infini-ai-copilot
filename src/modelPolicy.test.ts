@@ -34,11 +34,25 @@ const responses: ModelRoute = { ...chat, transport: "responses", endpointKind: "
 const routeFor = { anthropic: messages, openai: chat, responses };
 
 describe("Model policy", () => {
+	it("recognizes full Messages replay independently of the preferred transport", () => {
+		for (const id of ["kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"]) {
+			const m = raw(id);
+			const p = resolveModelPolicy(m, m, messages, settings);
+			assert.equal(p.hasReplayProfile, true, id);
+			assert.equal(resolveReplayControls(p).enabled, true, id);
+			assert.equal(resolveModelPolicy(m, m, messages, settings, false).hasReplayProfile, false);
+			assert.equal(
+				resolveModelPolicy({ ...m, protocolCapabilities: { anthropic: { reasoning: false } } }, m, messages, settings)
+					.hasReplayProfile,
+				false
+			);
+		}
+	});
 	for (const [id, { replay }] of Object.entries(policies)) {
 		if (!replay) continue;
 		const { transport } = replay;
 		assert(transport !== "vertex");
-		it(id + " advertises only the accepted pair and honors explicit choices", () => {
+		it(id + " advertises the accepted pair and honors explicit choices", () => {
 			const m = raw(id),
 				route = routeFor[transport];
 			const policy = resolveModelPolicy(m, enrichModelWithBuiltInMetadata(m), route, settings);
@@ -61,7 +75,10 @@ describe("Model policy", () => {
 			);
 			assert.equal(custom.hasReplayProfile, false);
 			assert.equal(custom.protocolSource, "user");
-			assert.equal(resolveModelPolicy(m, m, route === messages ? chat : messages, settings).hasReplayProfile, false);
+			assert.equal(
+				resolveModelPolicy(m, m, route === messages ? chat : messages, settings).hasReplayProfile,
+				id === "kimi-k3" || id === "kimi-k3.1-pro"
+			);
 			assert.equal(resolveModelPolicy(m, { ...m, id: id + "-new" }, route, settings).hasReplayProfile, false);
 		});
 	}

@@ -1,4 +1,3 @@
-import { replayProtocol } from "../verifiedReplay";
 import { isClaudeModel } from "./promptCaching";
 import { messagesUsage } from "../usageMetrics";
 import * as vscode from "vscode";
@@ -238,7 +237,7 @@ export class AnthropicApi extends CommonApi {
 		const reasoningProfile = resolveReasoningDialectProfile({ modelId, transport: "anthropic" });
 
 		// Add tools configuration
-		const stableDefinitions = isClaudeModel(modelId) || replayProtocol(modelId) === "anthropic";
+		const stableDefinitions = isClaudeModel(modelId) || reasoningProfile.replayScope === "all-assistant-messages";
 		const toolConfig = convertToolsToOpenAI(options, undefined, stableDefinitions);
 		if (toolConfig.tools) {
 			const tools = reasoningProfile.family === "kimi" ? sanitizeKimiOpenAITools(toolConfig.tools) : toolConfig.tools;
