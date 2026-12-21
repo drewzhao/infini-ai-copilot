@@ -167,15 +167,25 @@ describe("gateway trace context", () => {
 		const utils = loadUtils({});
 		const trace = "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01";
 		const headers = new Headers({
-			"x-maas-request-id": "example-request",
+			"x-maas-request-id": "0cc175b9c0f1b6a831c399e269772661",
 			traceresponse: trace,
 		});
 
 		assert.equal(
 			utils.formatGatewayTraceContext(headers),
-			"traceresponse=" + trace + " x-maas-request-id=example-request"
+			"traceresponse=" + trace + " x-maas-request-id=0cc175b9c0f1b6a831c399e269772661"
 		);
 		assert.equal(utils.formatGatewayTraceContext(new Headers()), "");
+		assert.equal(
+			utils.formatGatewayTraceContext(
+				new Headers({
+					"x-request-id": "sensitive-fixture-XYZ",
+					traceresponse: "sk-secret-data",
+					"request-id": "https://example.org/secret",
+				})
+			),
+			""
+		);
 	});
 
 	it("attaches gateway trace context to HTTP errors", async () => {
@@ -183,14 +193,23 @@ describe("gateway trace context", () => {
 		const response = new Response('{"error":{"code":"InvalidParameter"}}', {
 			status: 400,
 			statusText: "Bad Request",
-			headers: { traceresponse: "00-abc-def-01", "x-request-id": "req-1" },
+			headers: {
+				traceresponse: "00-11111111111111111111111111111111-2222222222222222-01",
+				"x-request-id": "req-1111111111111111",
+			},
 		});
 
 		const error = await utils.readHttpErrorResponse(response);
 
 		assert.equal(error.status, 400);
-		assert.equal(error.traceContext, "traceresponse=00-abc-def-01 x-request-id=req-1");
-		assert.match(error.message, /\[traceresponse=00-abc-def-01 x-request-id=req-1\]$/);
+		assert.equal(
+			error.traceContext,
+			"traceresponse=00-11111111111111111111111111111111-2222222222222222-01 x-request-id=req-1111111111111111"
+		);
+		assert.match(
+			error.message,
+			/\[traceresponse=00-11111111111111111111111111111111-2222222222222222-01 x-request-id=req-1111111111111111\]$/
+		);
 	});
 
 	it("keeps HTTP error messages unchanged when no trace headers exist", async () => {

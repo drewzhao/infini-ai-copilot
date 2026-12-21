@@ -1,3 +1,4 @@
+import { registerRequestReport } from "./requestReport";
 import { Deployments } from "./deployments";
 import { registerDeployments } from "./views/deployments";
 import * as vscode from "vscode";
@@ -69,12 +70,13 @@ export async function activate(context: vscode.ExtensionContext) {
 	let replaySetup = Promise.resolve();
 
 	const deployments = new Deployments(context.secrets);
-	const provider = new GenStudioChatModelProvider(ua, tokenCountStatusBarItem, output, deployments);
+	const provider = new GenStudioChatModelProvider(ua, tokenCountStatusBarItem, output, deployments, extVersion);
 	// Register the GenStudio provider under the vendor id used in package.json
 	context.subscriptions.push(
 		provider,
 		registerDeployments(context.secrets, deployments, () => provider.invalidateDeployments()),
 		vscode.lm.registerLanguageModelChatProvider("infiniai", provider),
+		registerRequestReport(() => provider.getRecentRequests(), extVersion),
 		registerDiagnostics(provider, () => replayStorage.copilot.mode, extVersion),
 		registerGenStudioModelsTreeView(provider, output),
 		registerReplayCacheCommands(

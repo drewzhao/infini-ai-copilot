@@ -1,3 +1,4 @@
+import { RequestRun } from "./requestDiagnostics";
 import assert from "assert/strict";
 import type { AnthropicContentBlock, AnthropicMessage } from "./anthropic/anthropicTypes";
 import { anthropicReplayPrefix } from "./anthropicReplay";
@@ -661,6 +662,7 @@ describe("Anthropic reasoning replay on stable VS Code", () => {
 		provider.fireUsage = () => {};
 		provider.replayStatus = new (require("./replayDiagnostics").ReplayDiagnostics)();
 		provider.postJsonWithRetry = (
+			_run: RequestRun,
 			_url: string,
 			_headers: unknown,
 			body: import("./anthropic/anthropicTypes").AnthropicRequestBody
@@ -694,7 +696,8 @@ describe("Anthropic reasoning replay on stable VS Code", () => {
 					token(),
 					"test-only",
 					model,
-					provider.policyFor(model, model, route)
+					provider.policyFor(model, model, route),
+					new RequestRun(model.id)
 				)
 			);
 		};

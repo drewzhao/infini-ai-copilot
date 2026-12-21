@@ -9,6 +9,14 @@ import { validateGeminiRequest, vertexCodec, vertexContents } from "./codec";
 import { projectGeminiHistory } from "./input";
 import type { VertexOutput, VertexRequestBody, VertexModelPart } from "./vertexTypes";
 
+// Only a completed generation is eligible for the single signature retry.
+export class GeminiSignatureError extends StreamParseError {
+	constructor(readonly elsewhere: boolean) {
+		super("Gemini returned a tool call without its required signature. No tools were run.");
+		this.name = "GeminiSignatureError";
+	}
+}
+
 export class VertexApi extends CommonApi {
 	private systemInstruction?: VertexRequestBody["systemInstruction"];
 	readonly output: VertexOutput[] = [];
@@ -91,13 +99,13 @@ export class VertexApi extends CommonApi {
 				throw new StreamParseError("Empty or invalid Gemini response.");
 			}
 			const firstCall = this.output.find((o) => "functionCall" in o.part);
+			if (firstCall && finish !== "STOP") throw new StreamParseError("Incomplete Gemini tool call.");
 			if (requireSignature && firstCall && !firstCall.part.thoughtSignature)
-				throw new StreamParseError("Gemini returned a tool call without its required signature. No tools were run.");
+				throw new GeminiSignatureError(this.output.some(({ part }) => !!part.thoughtSignature));
 			// Never execute a tool from a truncated, blocked or malformed stream.
 			for (const { part, callId } of this.output) {
 				if (token.isCancellationRequested) throw new vscode.CancellationError();
 				if ("functionCall" in part && callId) {
-					if (finish !== "STOP") throw new StreamParseError("Incomplete Gemini tool call.");
 					progress.report(
 						new vscode.LanguageModelToolCallPart(callId, part.functionCall.name, part.functionCall.args ?? {})
 					);

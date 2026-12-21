@@ -6,7 +6,7 @@ const { join } = require("node:path");
 const host = require("./provider.cjs");
 
 async function invoke({ workspace, servingWindow, key, apiKey, id, history, steps, session, live }) {
-	const config = { retry: { enabled: true, max_attempts: 1 } };
+	const config = { retry: { enabled: true, max_attempts: live ? 1 : 2 } };
 	if (!live) {
 		config.modelRoutes = [{ pattern: id, transport: "vertex" }];
 		config.toolCallingModels = [id];

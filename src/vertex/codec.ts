@@ -51,6 +51,13 @@ export function validateGeminiRequest(body: VertexRequestBody): void {
 	}
 }
 
+export class GeminiHistorySignatureError extends Error {
+	constructor() {
+		super("Missing Gemini tool call signature. Start a new chat and run the tool again.");
+		this.name = "GeminiHistorySignatureError";
+	}
+}
+
 // Limit history to the model parts this adapter understands. Never attach a
 // signature to another part, including the other calls in a parallel group.
 export function isModelPart(part: unknown): part is VertexModelPart {
@@ -233,7 +240,7 @@ export function vertexContents(messages: readonly OpenAIChatMessage[], lookup?: 
 		if (!calls.length) continue;
 		const originals = parts.filter((part) => "functionCall" in part);
 		if (requireSignatures && index > lastUser && !originals[0]?.thoughtSignature) {
-			throw new Error("Missing Gemini tool call signature. Start a new chat and run the tool again.");
+			throw new GeminiHistorySignatureError();
 		}
 		const responses: VertexPart[] = [];
 		for (const [position, call] of calls.entries()) {

@@ -109,6 +109,7 @@ test("native diagnostics and model actions work without a chat participant", asy
 	const actions = (await children("actions-root")).map((item) => tree.getTreeItem(item).command.command);
 	assert.deepEqual(actions, [
 		"genstudio.showDiagnostics",
+		"genstudio.copyDiagnosticReport",
 		"genstudio.testModelConnection",
 		"genstudio.refreshModels",
 		"genstudio.manageThinkingReplayCache",

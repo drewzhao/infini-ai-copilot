@@ -290,6 +290,12 @@ export class GenStudioModelsTreeProvider implements vscode.TreeDataProvider<Infi
 				vscode.l10n.t("Check provider and reasoning replay status without sending a request.")
 			),
 			action(
+				"genstudio.copyDiagnosticReport",
+				"copy",
+				vscode.l10n.t("Copy Diagnostic Report"),
+				vscode.l10n.t("Choose one request and copy its diagnostics without chat content.")
+			),
+			action(
 				"genstudio.testModelConnection",
 				"plug",
 				vscode.l10n.t("Test Model Connection"),

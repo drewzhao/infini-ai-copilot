@@ -1,3 +1,4 @@
+import { requestLines } from "./requestReport";
 import * as vscode from "vscode";
 import type { ErrorCategory } from "./errorActions";
 import type { GenStudioChatModelProvider } from "./provider";
@@ -172,6 +173,7 @@ export function buildDiagnosticsReport(
 		vscode.l10n.t("Route overrides") + ": " + snapshot.routeConfigCount,
 		vscode.l10n.t("Exact model route overrides") + ": " + snapshot.exactModelRouteOverrideCount
 	);
+	if (snapshot.requests?.recent.length) lines.push(...requestLines(snapshot.requests));
 	if (latest) {
 		lines.push(
 			"",

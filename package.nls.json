@@ -1,4 +1,5 @@
 {
+	"command.copyDiagnosticReport.title": "Copy Diagnostic Report",
 	"configuration.gemini.longDecodeMaxTokens.description": "Total thinking and output tokens for long Gemini 4 responses. Leave at 0 for a single request. Larger limits can trigger multiple billable requests and leave less room for input. Requires a compatible endpoint and the Model default output setting.",
 	"extension.displayName": "GenStudio Provider for Copilot",
 	"extension.description": "Use GenStudio models in VS Code Chat and Agents. Resume conversations with reasoning history on supported models.",

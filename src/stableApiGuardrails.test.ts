@@ -73,9 +73,9 @@ describe("GenStudio upgrade compatibility", () => {
 		}
 	});
 
-	it("exposes both native commands in the Models view and tests visible and hidden models", () => {
+	it("exposes native commands in the Models view and tests visible and hidden models", () => {
 		const { commands, menus } = readPackageJson().contributes;
-		for (const id of ["showDiagnostics", "testModelConnection"]) {
+		for (const id of ["showDiagnostics", "copyDiagnosticReport", "testModelConnection"]) {
 			const command = "genstudio." + id;
 			const title = "command." + id + ".title";
 			const entries = commands.filter((item: { command: string }) => item.command === command);
@@ -108,7 +108,11 @@ describe("GenStudio upgrade compatibility", () => {
 		for (const { command, category } of contributes.commands) {
 			assert.match(command, /^genstudio\./);
 			assert.equal(category, "GenStudio");
-			const isNew = ["genstudio.showDiagnostics", "genstudio.testModelConnection"].includes(command);
+			const isNew = [
+				"genstudio.showDiagnostics",
+				"genstudio.copyDiagnosticReport",
+				"genstudio.testModelConnection",
+			].includes(command);
 			assert.equal(
 				activationEvents.includes("onCommand:" + command.replace(/^genstudio\./, "infiniai.")),
 				!isNew,

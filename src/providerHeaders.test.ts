@@ -193,7 +193,7 @@ async function policyFixture(id: string, apiMode?: string, settings: Record<stri
 	async function send({ maxOutputTokens, toolMode, rejectStatus }: RequestOptions = {}) {
 		let sent: { url: string; body: any } | undefined;
 		const intercepted = new vscodeMock.CancellationError();
-		(provider as any).postJsonWithRetry = async (url: string, _headers: unknown, body: unknown) => {
+		(provider as any).postJsonWithRetry = async (_run: unknown, url: string, _headers: unknown, body: unknown) => {
 			assert.equal(sent, undefined, "Do not retry with another protocol");
 			sent = { url, body };
 			if (rejectStatus) throw new (require("./utils").HttpError)(rejectStatus, "Bad Request", "");
