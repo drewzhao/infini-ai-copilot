@@ -1,4 +1,8 @@
 {
+	"command.copyDiagnosticReport.title": "复制排障信息",
+	"command.clearDiagnosticHistory.title": "清除排障记录",
+	"configuration.gemini.signatureRetry.description": "Gemini 工具调用缺少签名时最多重试一次。safe 仅在尚未输出内容时重试。matchPrefix 还允许在已显示少量文字时重试，要求开头完全一致，最多比对 4 KiB。off 关闭签名重试。需开启重试且仍有剩余次数，额外请求可能产生费用。",
+	"configuration.gemini.toolBufferMs.description": "实验功能。等待检查 Gemini 工具签名时，暂存开头最多 4 KiB 的内容。按毫秒设置最长等待时间，默认 0 表示立即显示。仅在允许签名重试时生效。",
 	"configuration.gemini.longDecodeMaxTokens.description": "Gemini 4 长回复的推理和输出总额度。保留 0 时只生成一次。提高额度可能产生多次计费请求，也会减少可用的输入空间。需要接口支持续传，且模型的最大输出长度设为默认值。",
 	"extension.displayName": "GenStudio Provider for Copilot",
 	"extension.description": "在 VS Code 的 Chat 和 Agent 中使用 GenStudio 模型。重启后继续对话时，可向支持的模型回传历史推理内容。",

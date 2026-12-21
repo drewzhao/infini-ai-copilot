@@ -4,7 +4,7 @@ import type { VertexOutput, VertexRequestBody } from "./vertex/vertexTypes";
 import { vertexCodec, vertexContents, vertexHistory } from "./vertex/codec";
 import { nativeReplay } from "./nativeReplay";
 import { ThinkingReplayStore } from "./thinkingReplayStore";
-import { retryWithoutEmptyTextSignatures } from "./vertex/retry";
+import { RejectedEmptySignatures, retryWithoutEmptyTextSignatures } from "./vertex/retry";
 
 const first = { name: "read", args: { file: "a" }, id: "upstream-a" };
 const second = { name: "read", args: { file: "b" } };
@@ -148,6 +148,80 @@ describe("Gemini native replay", () => {
 			assert.equal(retryWithoutEmptyTextSignatures(body, 400, message, snapshot), undefined);
 		}
 		assert.equal(retryWithoutEmptyTextSignatures(body, 503, error, snapshot), undefined);
+	});
+});
+
+describe("Gemini rejected empty text history", () => {
+	const scope = "memory:chat-a";
+	const text = { text: "OK" };
+	const a = { text: "", thoughtSignature: "optional-a" };
+	const b = { text: "", thoughtSignature: "optional-b" };
+	const thought = { text: "", thought: true, thoughtSignature: "signed-thought" };
+	const body = (question = "go"): VertexRequestBody => ({
+		contents: [
+			{ role: "user", parts: [{ text: question }] },
+			{ role: "model", parts: [text, a, b, thought] },
+			{ role: "user", parts: [{ text: "again" }] },
+		],
+	});
+	const snapshot = {
+		...replay(new ThinkingReplayStore(), []).snapshot(),
+		ordinary: { eligible: 1, included: 1 },
+		coverage: "complete" as const,
+	};
+	const error = "contents[1].parts[1].data: required oneof field";
+
+	it("maps a second rejection at the same wire index to its original part without changing stored history", () => {
+		const memory = new RejectedEmptySignatures();
+		const original = body();
+		for (const remaining of [
+			[text, a, b, thought],
+			[text, b, thought],
+		]) {
+			const sent = memory.prepare(scope, structuredClone(original), snapshot);
+			assert.deepEqual(sent.body.contents[1].parts, remaining);
+			const retry = retryWithoutEmptyTextSignatures(sent.body, 400, error, sent.snapshot)!;
+			assert.deepEqual(retry.body.contents[1].parts, [text, thought]);
+			assert.equal(memory.prepare(scope, original, snapshot).body.contents[1].parts.length, remaining.length);
+			sent.confirm!(retry.rejected);
+		}
+		const next = memory.prepare(scope, original, snapshot);
+		assert.deepEqual(next.body.contents[1].parts, [text, thought]);
+		assert.equal(next.snapshot.skippedRejectedSignatures, 2);
+		assert.equal(next.snapshot.omittedEmptySignatures, undefined);
+		assert.equal(next.snapshot.ordinary?.included, 1);
+		assert.deepEqual(original, body());
+		assert.doesNotMatch(JSON.stringify(next.snapshot), /optional-a|optional-b|chat-a/);
+	});
+
+	it("limits omissions to the same scope, unchanged history and matching signature", () => {
+		const memory = new RejectedEmptySignatures();
+		const original = body();
+		memory.prepare(scope, original, snapshot).confirm!({ message: 1, part: 1 });
+		const extended = body();
+		extended.contents.push({ role: "model", parts: [text, a, b, thought] });
+		const sent = memory.prepare(scope, extended, snapshot);
+		assert.deepEqual(sent.body.contents[1].parts, [text, b, thought]);
+		assert.deepEqual(sent.body.contents[3].parts, [text, a, b, thought]);
+		const changed = body();
+		changed.contents[1].parts[1] = { text: "", thoughtSignature: "replacement" };
+		assert.equal(memory.prepare(scope, changed, snapshot).body, changed);
+		assert.equal(memory.prepare(scope, body("new branch"), snapshot).snapshot, snapshot);
+		assert.equal(memory.prepare("memory:chat-b", original, snapshot).body, original);
+		assert.equal(memory.prepare(undefined, original, snapshot).confirm, undefined);
+		assert.equal(memory.prepare(scope, original, { ...snapshot, identified: false }).confirm, undefined);
+		memory.clear();
+		assert.equal(memory.prepare(scope, original, snapshot).body, original);
+	});
+
+	it("forgets the oldest rejection when the provider reaches its memory limit", () => {
+		const memory = new RejectedEmptySignatures();
+		for (let i = 0; i <= 256; i++) {
+			memory.prepare(scope, body(String(i)), snapshot).confirm!({ message: 1, part: 1 });
+		}
+		assert.equal(memory.prepare(scope, body("0"), snapshot).snapshot, snapshot);
+		assert.equal(memory.prepare(scope, body("1"), snapshot).snapshot.skippedRejectedSignatures, 1);
+		assert.equal(memory.prepare(scope, body("256"), snapshot).snapshot.skippedRejectedSignatures, 1);
 	});
 });
 

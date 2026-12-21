@@ -173,6 +173,11 @@ test("Gemini 4 REST continuation through the provider", async (t) => {
 		assert.equal(usage[0].outputTokens, 15);
 		assert.equal(usage[0].inputTokens, 210);
 		assert.equal(usage[0].cachedTokens, 170);
+		const run = provider.getRecentRequests().recent[0];
+		assert.equal(run.attempts[0].outcome, "failed");
+		assert.equal(run.attempts[0].errorCode, "NETWORK");
+		assert.equal(run.attempts[1].trigger, "resume");
+		assert.doesNotMatch(JSON.stringify(run), /checkpoint|discard|continuationToken/);
 	});
 	await t.test("cancelling a stalled continuation neither retries nor releases pending tools", async () => {
 		const listeners = new Set();

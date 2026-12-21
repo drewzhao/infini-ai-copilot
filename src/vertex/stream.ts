@@ -11,7 +11,7 @@ export interface LongDecode {
 	maxOutputTokens: number;
 	retries: number;
 	// An absent token restarts a stream interrupted before its first checkpoint.
-	resume: (continuationToken?: string) => Promise<ReadableStream<Uint8Array>>;
+	resume: (continuationToken?: string, interrupted?: boolean) => Promise<ReadableStream<Uint8Array>>;
 }
 
 // Within one REST stream counters are cumulative. Different requests are
@@ -148,6 +148,6 @@ export async function readVertexStream(
 			throw new StreamParseError("Gemini stream ended without a successful finish reason.");
 		}
 		if (token.isCancellationRequested) throw new vscode.CancellationError();
-		body = await long.resume(checkpoint);
+		body = await long.resume(checkpoint, finish !== "CONTINUATION");
 	}
 }

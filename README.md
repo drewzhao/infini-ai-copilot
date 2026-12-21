@@ -1,12 +1,18 @@
 # GenStudio Provider for Copilot
 
-[简体中文](README.zh.md) · [What’s new in 0.7.1](CHANGELOG.md) · 2026-12-19
+[简体中文](README.zh.md) · [What’s new in 0.7.2](CHANGELOG.md) · 2026-12-21
 
 Use your GenStudio API key to chat with a model in VS Code or ask an Agent to work with your project files.
 For [supported models](#thinking-mode), the extension can restore reasoning from replies and tool calls when
 you reopen the same chat after restarting VS Code. No system environment variables are required.
 
-**Upgrading to 0.7.1?** Keep your provider groups and saved API keys. See [what changes for existing chats and commands](#upgrade-from-an-older-version).
+**New in 0.7.2** · If a reply stops or a connection test fails, select **Copy Diagnostic Report**
+in the notification. You can also [find the failed request after restarting VS Code](#investigate-an-interrupted-reply).
+
+After a successful retry, the extension skips the rejected empty text block in the same Gemini chat
+to avoid repeated HTTP 400 errors. Claude requests keep tool definitions in a consistent order
+to help the service [reuse the prompt cache](#review-or-remove-local-usage-records).
+See [upgrade instructions](#upgrade-from-an-older-version) for existing installations.
 
 ## Documentation
 
@@ -19,6 +25,7 @@ you reopen the same chat after restarting VS Code. No system environment variabl
 - [Routing and protocol switching](#routing-and-protocol-switching)
 - [Thinking and replay](#thinking-mode)
 - [Common procedures](#common-procedures)
+- [Investigate an interrupted reply](#investigate-an-interrupted-reply)
 - [Manage local reasoning history](#manage-local-reasoning-history)
 - [Review or remove local usage records](#review-or-remove-local-usage-records)
 - [Command reference](#command-reference)
@@ -379,10 +386,13 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
   Seeing `encrypted_content` in the request confirms client replay. It cannot tell you whether the server used it.
 - **Gemini GenerateContent** returns parallel tool results together in the original call order. The extension
   matches each result with the original function name and ID, when present. On models with image input,
-  tools can also return PNG, JPEG and WebP images. If the required tool signature
-  is missing, start a new chat. When GenStudio Cloud explicitly rejects an empty text part in an ordinary
-  reply and retries are enabled, the extension retries once without those empty text signatures. It keeps
-  all tool signatures and the original local history. **Show Diagnostics** reports any omissions.
+  tools can also return PNG, JPEG and WebP images. If a previous tool signature is missing from history,
+  check what ran before starting a new chat.
+  If GenStudio Cloud rejects a signed empty text block in a regular reply and retries are enabled,
+  the extension retries once without such blocks. After a successful retry, it skips only the block
+  identified in the error on later requests in the same chat. The extension remembers up to 256
+  rejected blocks by fingerprint in memory and forgets them on reload. Tool signatures and the
+  original local history stay intact.
 
 ## Common procedures
 
@@ -400,12 +410,70 @@ Agent eligibility, image input and token limits.
 
 **Test a connection.** Right-click a model in **Models** and select **Test Model Connection**.
 Alternatively, run **GenStudio: Test Model Connection** and choose a visible model. Check the group and protocol
-before confirming. The test sends a short request without chat history or files. It may incur charges.
+before confirming. Choose **Test Connection** for a short request. For models with tools enabled,
+choose **Test Tool Calling** to check whether the model requests a simulated tool and repeats its
+random result. This sends up to two requests. Neither test runs real tools or sends your files or
+chat history. Both may incur charges.
+
 VS Code keeps the names of its provider groups private. The extension shows numbered labels such as
 **Provider configuration 1** in the Models view and the confirmation dialog. For multiple accounts,
 start the test from the model row for the intended group.
 
-A successful test means the endpoint accepted the request. Gemini also checks for a complete streamed text reply. To check tool use, ask Agent to read a file.
+**Test Connection** checks HTTP acceptance. For Gemini it also checks for a complete streamed text reply.
+A tool test checks one round trip. It cannot confirm that Agent has permission to run a particular tool.
+
+### Investigate an interrupted reply
+
+Select **Copy Diagnostic Report** in the failure notification to copy that request's JSON report.
+If you dismissed it, run **GenStudio: Copy Diagnostic Report** and select the request by time, model
+and type. Check the model and request IDs before sharing. Nothing is uploaded automatically.
+
+**Show Diagnostics** lists the last 50 requests in this window, including background chats, connection
+tests and tool tests. A tool test groups the call and the result under one ID so you can see which step failed.
+
+After a restart, run **GenStudio: Copy Diagnostic Report** in the same VS Code profile.
+The extension keeps encrypted summaries of up to 10 failed or incomplete requests from the past
+seven days on this device. It removes expired entries on activation, read or write.
+If secure storage is unavailable, copy the report before reloading the window.
+
+**GenStudio: Clear Diagnostic History** clears this window's history and the saved failures.
+It leaves other open windows' in-memory lists, output logs, chats and reasoning history intact.
+
+The GenStudio output log also records request summaries. Each report links the local request ID to its HTTP attempts,
+gateway trace IDs when available, stream events, finish reason, tool handoffs and retry decisions.
+HTTP 200 alone cannot confirm completion. A submitted tool call means Copilot received a request to
+run a tool. Check the chat for its actual result before repeating an operation.
+
+Check `request.outcome` for the overall result. For example, a Gemini request can return HTTP 400
+and then succeed on an `empty_text_retry`. The retry omits signed empty text blocks from earlier
+replies and keeps the tool call signatures. If the outcome is `completed`, the request succeeded
+and stays out of the saved failure list. `replay.omittedEmptySignatures` counts blocks omitted on this
+retry. `replay.skippedRejectedSignatures` counts blocks skipped before sending because of earlier
+rejections in this chat.
+
+Token counts come from the service. Missing counters are marked separately. A failed retry appears in
+both categories. Use `usage.all` for the combined observed counts. These figures can include discarded
+output and do not determine your bill. Reports omit prompts, tool arguments, results and signature values.
+
+### Recover from a missing Gemini tool signature
+
+The extension checks the first function call in each Gemini reply before submitting any calls.
+If its required signature is missing, the default `safe` policy permits one new generation after
+a complete `STOP` and only before any output reaches Copilot. It keeps signatures on their original parts
+and discards the rejected reply. No signature retry runs during long decode, after cancellation, after
+a tool handoff or when delivery is uncertain. The retry uses the remaining `genstudio.retry.max_attempts`
+budget and may incur charges. Set `genstudio.gemini.signatureRetry` to `off` to disable it.
+
+If the retry fails, follow the notification for the final error. **Copy Diagnostic Report**
+includes both attempts so you can see what triggered the retry and why it failed.
+
+Two experimental user settings can help when a model writes a short introduction before calling tools.
+
+- `genstudio.gemini.toolBufferMs` defaults to `0`. Choose `1000` or `2000` to hold up to 4 KiB of initial
+  output while checking the reply. This can delay the first visible text even on successful requests.
+- `genstudio.gemini.signatureRetry` set to `matchPrefix` also allows one retry after up to 4 KiB of plain
+  text. The new reply must begin with exactly the same text. The extension skips the repeated prefix.
+  If the text differs, ends early or exceeds the comparison buffer, it stops before submitting any tools.
 
 ### Include, exclude, or restore models
 
@@ -466,6 +534,11 @@ In **GenStudio** > **Usage**, expand a model and protocol to review cache reads,
 requests with complete cache counts. **Cache coverage** shows how many requests qualified. A dash means the
 data was unavailable. Gemini reports cache reads through `cachedContentTokenCount` when available. These figures do not measure local reasoning recovery.
 
+For Claude over Anthropic Messages, the extension sorts tool definitions by name. If VS Code lists
+the same tools in a different order after a reload, the request still starts with the same definitions.
+The extension marks tools, system instructions and up to two recent user messages or tool results
+for prompt caching. You can check **Cache read share** to see how much input the service reused.
+
 When VS Code supplies a conversation ID, the extension sends an opaque `session-id` with Chat Completions,
 Messages, Responses and Gemini requests, including requests to custom gateways. Supported GPT models on GenStudio
 Cloud also receive a separate `prompt_cache_key` over Responses. Both values stay stable across restarts,
@@ -482,7 +555,9 @@ Open the Command Palette and type `GenStudio:` to find every extension command:
 | --------------------------------------------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | **GenStudio: Refresh Models**                             | `genstudio.refreshModels`             | Cancels active model discovery and explicitly retries all resolved provider groups with cancellable progress.                             |
 | **GenStudio: Show Diagnostics** | `genstudio.showDiagnostics` | Open a read-only report of the local setup, discovery and latest request. |
-| **GenStudio: Test Model Connection** | `genstudio.testModelConnection` | Confirm a short, potentially billable request to the selected model. |
+| **GenStudio: Copy Diagnostic Report** | `genstudio.copyDiagnosticReport` | Choose one request and copy its diagnostic summary. |
+| **GenStudio: Clear Diagnostic History** | `genstudio.clearDiagnosticHistory` | Clear recent requests in this window and saved failures for this profile. |
+| **GenStudio: Test Model Connection** | `genstudio.testModelConnection` | Confirm a connection test or simulated tool call. Both may incur charges. |
 | **GenStudio: Exclude GenStudio Model from Provider List** | `genstudio.hideModel`                 | Prompts for an included model, or acts on the selected Models-tree row, and excludes that ID before models are returned to VS Code.       |
 | **GenStudio: Include GenStudio Model in Provider List**   | `genstudio.showModel`                 | Prompts for an excluded model, or acts on the selected Models-tree row, and force-includes that ID even when a hidden pattern matches it. |
 | **GenStudio: Reset GenStudio Provider Model Filters**     | `genstudio.showAllModels`             | Clears `hiddenModels`, `hiddenModelPatterns`, and `visibleModels`, making every discovered model provider-visible.                        |

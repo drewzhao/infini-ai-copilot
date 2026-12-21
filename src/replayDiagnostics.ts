@@ -19,9 +19,23 @@ export interface ReplaySnapshot {
 	readonly tools: Readonly<Counts>;
 	/** Messages only. Count thinking blocks with both text and a signature, independent of turn counts. */
 	readonly signedThinkingBlocks?: Readonly<Counts>;
+	/** Gemini empty text signatures omitted on retry after a new HTTP 400. */
 	readonly omittedEmptySignatures?: number;
+	/** Gemini empty text signatures skipped before sending due to a prior rejection in this chat. */
+	readonly skippedRejectedSignatures?: number;
 	readonly empty: number;
 	readonly identified: boolean;
+}
+
+export function signatureOmissionCounts(
+	snapshot: Pick<ReplaySnapshot, "omittedEmptySignatures" | "skippedRejectedSignatures">
+) {
+	const count = (value?: number) =>
+		value !== undefined && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+	return {
+		omittedEmptySignatures: count(snapshot.omittedEmptySignatures),
+		skippedRejectedSignatures: count(snapshot.skippedRejectedSignatures),
+	};
 }
 
 function object(value: unknown): Record<string, unknown> {

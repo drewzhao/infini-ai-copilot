@@ -1,5 +1,7 @@
+import { RequestRun } from "./requestDiagnostics";
 import assert from "assert/strict";
-import type { AnthropicContentBlock, AnthropicMessage } from "./anthropic/anthropicTypes";
+import type { AnthropicContentBlock, AnthropicMessage, AnthropicRequestBody } from "./anthropic/anthropicTypes";
+import { withPromptCaching } from "./anthropic/promptCaching";
 import { anthropicReplayPrefix } from "./anthropicReplay";
 import { applyAnthropicThinkingReplay } from "./thinkingReplay";
 import { resolveReasoningDialectProfile } from "./reasoningDialect";
@@ -97,6 +99,98 @@ function token() {
 		onCancellationRequested: () => ({ dispose() {} }),
 	};
 }
+
+describe("Anthropic Messages prompt caching", () => {
+	const user = (text: string): AnthropicMessage => ({ role: "user", content: [{ type: "text", text }] });
+	const marker = { type: "ephemeral" };
+
+	it("keeps independent system instructions scoped to one conversion", () => {
+		const { anthropic, TextPart } = loadAnthropicApi();
+		const api = new anthropic.AnthropicApi();
+		const options = { includeReasoningInRequest: false, supportParameters: "" };
+		const ask = { role: 1 as const, name: undefined, content: [new TextPart("start")] };
+		// System is not part of the stable TypeScript enum.
+		const system = (...parts: string[]) => ({
+			role: 3 as typeof ask.role,
+			name: undefined,
+			content: parts.map((part) => new TextPart(part)),
+		});
+		const first = api.convertInput([system("one", "two"), system(" "), system("three"), ask], options);
+		assert.deepEqual(api.convertInput([ask], options), { messages: [user("start")] });
+		assert.deepEqual(first, {
+			system: [
+				{ type: "text", text: "one\ntwo" },
+				{ type: "text", text: "three" },
+			],
+			messages: [user("start")],
+		});
+	});
+
+	it("moves Claude breakpoints across short turns and grouped results without changing signed history", () => {
+		const { anthropic } = loadAnthropicApi();
+		const calls = Array.from({ length: 24 }, (_, i) => ({
+			type: "tool_use" as const,
+			id: String(i),
+			name: "read",
+			input: { cache_control: "argument" },
+		}));
+		const messages: AnthropicMessage[] = [
+			user("earlier ".repeat(200)),
+			{ role: "assistant", content: "done" },
+			user("continue"),
+			{
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "reason", signature: "sig" },
+					{ type: "redacted_thinking", data: "opaque" },
+					...calls,
+				],
+			},
+			...calls.map(
+				({ id }): AnthropicMessage => ({
+					role: "user",
+					content: [{ type: "tool_result", tool_use_id: id, content: "result " + id }],
+				})
+			),
+		];
+		const grouped: AnthropicRequestBody = new anthropic.AnthropicApi().prepareRequestBody(
+			{ model: "claude-example", messages },
+			undefined,
+			{ toolMode: 1 }
+		);
+		const before = structuredClone(grouped);
+		const wire = withPromptCaching(grouped);
+		assert.equal(wire.messages.length, 5);
+		assert.deepEqual(wire.messages[0], messages[0]);
+		assert.deepEqual(wire.messages[2].content, [{ type: "text", text: "continue", cache_control: marker }]);
+		assert.deepEqual(wire.messages[3], messages[3]);
+		const results = wire.messages[4].content;
+		assert.ok(Array.isArray(results));
+		assert.deepEqual(
+			results.filter((b) => "cache_control" in b),
+			[{ type: "tool_result", tool_use_id: "23", content: "result 23", cache_control: marker }]
+		);
+		assert.deepEqual(grouped, before);
+		assert.deepEqual(anthropicReplayPrefix(wire.messages), anthropicReplayPrefix(before.messages));
+		assert.deepEqual(withPromptCaching(wire), wire);
+	});
+
+	it("keeps other Messages providers on early or long text and reserves one slot for system", () => {
+		const body: AnthropicRequestBody = {
+			model: "glm-5.4",
+			system: [{ type: "text", text: "instructions" }],
+			tools: [{ name: "lookup", input_schema: {} }],
+			messages: [user("first"), ...Array.from({ length: 4 }, () => user("x".repeat(1025))), user("short")],
+		};
+		const wire = withPromptCaching(body);
+		assert.deepEqual(wire.tools, body.tools);
+		assert.deepEqual(wire.system, [{ type: "text", text: "instructions", cache_control: marker }]);
+		assert.deepEqual(
+			wire.messages.map(({ content }) => Array.isArray(content) && "cache_control" in content[0]),
+			[false, false, true, true, true, false]
+		);
+	});
+});
 
 describe("AnthropicApi.prepareRequestBody MiniMax request controls", () => {
 	it("always sends reasoning_split for MiniMax models", () => {
@@ -661,6 +755,7 @@ describe("Anthropic reasoning replay on stable VS Code", () => {
 		provider.fireUsage = () => {};
 		provider.replayStatus = new (require("./replayDiagnostics").ReplayDiagnostics)();
 		provider.postJsonWithRetry = (
+			_run: RequestRun,
 			_url: string,
 			_headers: unknown,
 			body: import("./anthropic/anthropicTypes").AnthropicRequestBody
@@ -694,7 +789,8 @@ describe("Anthropic reasoning replay on stable VS Code", () => {
 					token(),
 					"test-only",
 					model,
-					provider.policyFor(model, model, route)
+					provider.policyFor(model, model, route),
+					new RequestRun(model.id)
 				)
 			);
 		};

@@ -1,0 +1,158 @@
+import * as vscode from "vscode";
+import type { RequestHistory, RequestSummary } from "./requestDiagnostics";
+import { formatTransport } from "./views/formatTransport";
+
+type History = ReturnType<RequestHistory["snapshot"]>;
+const kindLabel = (r: RequestSummary) =>
+	r.kind === "connection_test"
+		? vscode.l10n.t("Test Connection")
+		: r.kind === "tool_test"
+			? vscode.l10n.t("Test Tool Calling")
+			: vscode.l10n.t("Chat");
+const label = (r: RequestSummary) =>
+	[
+		new Date(r.startedAt).toLocaleString(),
+		kindLabel(r),
+		r.model,
+		r.protocol && formatTransport(r.protocol),
+		r.errorCode ?? r.outcome,
+		r.id.slice(0, 8),
+	]
+		.filter(Boolean)
+		.join(" · ");
+
+function details(r: RequestSummary) {
+	const attempt = r.attempts.at(-1);
+	const count = (u: RequestSummary["usage"]["all"]) =>
+		[u.inputTokens + (u.missingInput ? "+?" : ""), u.outputTokens + (u.missingOutput ? "+?" : "")].join("/");
+	return [
+		attempt?.trigger === "tool_call" && vscode.l10n.t("Requesting the tool call"),
+		attempt?.trigger === "tool_result" && vscode.l10n.t("Returning the tool result"),
+		attempt?.httpStatus && "HTTP " + attempt.httpStatus,
+		attempt?.stream?.terminal,
+		...r.attempts.filter((a) => a.retryDecision).map((a) => [a.errorCode, a.retryDecision].join(" → ")),
+		attempt?.trace,
+		(!r.kind || r.kind === "chat") &&
+			vscode.l10n.t("Tools submitted: {0}/{1}", r.delivery.toolsSubmitted, r.delivery.toolsAttempted),
+		vscode.l10n.t("Failed attempts: {0} · Retries: {1}", count(r.usage.failed), count(r.usage.retries)),
+	]
+		.filter(Boolean)
+		.join(" · ");
+}
+
+export function requestLines(history: History) {
+	const lines = ["", vscode.l10n.t("Recent failures in this VS Code profile")];
+	if (!history.failures.length) lines.push(vscode.l10n.t("none"));
+	for (const item of history.failures) lines.push(label(item), "  " + details(item));
+	lines.push(
+		"",
+		vscode.l10n.t("Recent requests in this window"),
+		vscode.l10n.t(
+			"Token counts show input/output. ? means unavailable. Failed attempts and retries may overlap. Do not add them together."
+		),
+		vscode.l10n.t(
+			"Tools submitted counts handoffs to Copilot, not executions. Use GenStudio: Copy Diagnostic Report for the full attempt history."
+		)
+	);
+	for (const item of history.recent) lines.push(label(item), "  " + details(item));
+	return lines;
+}
+
+export async function copyDiagnosticReport(record: RequestSummary, version: string) {
+	// Preserve the versions that produced the failure even after an update.
+	const { extensionVersion = version, vscodeVersion = vscode.version, ...request } = record;
+	try {
+		await vscode.env.clipboard.writeText(JSON.stringify({ extensionVersion, vscodeVersion, request }, null, 2));
+	} catch {
+		void vscode.window.showErrorMessage(
+			vscode.l10n.t("Could not copy the diagnostic report. Try again from the Command Palette.")
+		);
+		return;
+	}
+	void vscode.window.showInformationMessage(
+		vscode.l10n.t("Diagnostic report copied. Review model and request IDs before sharing.")
+	);
+}
+
+export function registerRequestReport(history: () => History | Promise<History>, version: string) {
+	return vscode.commands.registerCommand("genstudio.copyDiagnosticReport", async () => {
+		const { recent, failures } = await history();
+		if (!recent.length && !failures.length)
+			return vscode.window.showInformationMessage(vscode.l10n.t("No recent requests or saved failures."));
+		const records = [...new Map([...failures, ...recent].map((r) => [r.id, r])).values()];
+		const item = await vscode.window.showQuickPick(
+			records.map((record) => ({ label: label(record), description: details(record), record })),
+			{
+				matchOnDescription: true,
+				placeHolder: vscode.l10n.t(
+					"Choose a request to copy. Recent failures appear first. Includes model and request IDs."
+				),
+			}
+		);
+		if (item) await copyDiagnosticReport(item.record, version);
+	});
+}
+
+export function registerClearDiagnosticHistory(clear: () => Promise<void>) {
+	return vscode.commands.registerCommand("genstudio.clearDiagnosticHistory", async () => {
+		const confirm = vscode.l10n.t("Clear Diagnostic History");
+		const choice = await vscode.window.showWarningMessage(
+			vscode.l10n.t("Clear diagnostic history?"),
+			{
+				modal: true,
+				detail: vscode.l10n.t(
+					"This removes recent requests from this window and saved failures from this VS Code profile. Other open windows, output logs, chats and the reasoning cache are unchanged."
+				),
+			},
+			confirm
+		);
+		if (choice !== confirm) return;
+		try {
+			await clear();
+		} catch {
+			void vscode.window.showErrorMessage(
+				vscode.l10n.t("Could not clear saved failures. Check local storage and try again.")
+			);
+			return;
+		}
+		void vscode.window.showInformationMessage(vscode.l10n.t("Diagnostic history cleared."));
+	});
+}
+
+export async function showRecoveryError(record: RequestSummary, version: string) {
+	const history = record.errorCode === "GEMINI_HISTORY_SIGNATURE_MISSING";
+	const mismatch = record.errorCode === "GEMINI_PREFIX_MISMATCH";
+	const unsigned = record.errorCode?.startsWith("GEMINI_SIGNATURE_");
+	const handoff = record.delivery.toolsAttempted > 0 && record.delivery.uncertain;
+	const incomplete = record.outcome === "incomplete";
+	// A retry can fail for a different reason. Let the final error determine the recovery action.
+	if (!handoff && !history && !mismatch && !unsigned && !incomplete) return false;
+	const retry = record.attempts.at(-1)?.trigger === "signature_retry";
+	const message = incomplete
+		? record.errorCode === "OUTPUT_LIMIT"
+			? vscode.l10n.t("The model reached its output limit. The reply may be incomplete.")
+			: vscode.l10n.t("The response was incomplete. Check the chat before retrying.")
+		: history
+			? vscode.l10n.t(
+					"A previous Gemini tool signature is unavailable. Check earlier tool results before starting a new chat. This request was not sent."
+				)
+			: record.delivery.toolsAttempted
+				? vscode.l10n.t("Tool delivery may have failed. Check which tools ran before trying again.")
+				: mismatch
+					? vscode.l10n.t(
+							"Gemini’s retry differed from the displayed text or exceeded the safe limit. No tool was submitted. Send the message again."
+						)
+					: retry
+						? vscode.l10n.t(
+								"Gemini’s first tool call lacked its signature. One retry failed. No tool was submitted. Send the message again."
+							)
+						: vscode.l10n.t(
+								"Gemini’s first tool call lacked a valid signature. No tool was submitted. Send the message again."
+							);
+	const show = vscode.l10n.t("Show Diagnostics"),
+		report = vscode.l10n.t("Copy Diagnostic Report");
+	const choice = await vscode.window.showWarningMessage(message, show, report);
+	if (choice === report) await copyDiagnosticReport(record, version);
+	if (choice === show) await vscode.commands.executeCommand("genstudio.showDiagnostics");
+	return true;
+}

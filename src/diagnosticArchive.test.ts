@@ -1,0 +1,228 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
+import { DiagnosticArchive } from "./diagnosticArchive";
+import { RequestRun, type RequestSummary } from "./requestDiagnostics";
+
+function failure(startedAt = Date.now()): RequestSummary {
+	const record = new RequestRun("model-a").finish(new Error("private message"));
+	record.startedAt = new Date(startedAt).toISOString();
+	return record;
+}
+
+describe("Local diagnostic archive", () => {
+	let root: string, directory: string, file: string;
+	let stores: number;
+	const keys = new Map<string, string>();
+	const warnings: unknown[][] = [];
+	const secrets = {
+		get: async (name: string) => keys.get(name),
+		store: async (name: string, value: string) => {
+			stores++;
+			keys.set(name, value);
+		},
+	};
+	const warn = (...args: unknown[]) => warnings.push(args);
+	const open = () => new DiagnosticArchive(root, secrets, warn);
+
+	beforeEach(async () => {
+		root = await mkdtemp(join(tmpdir(), "genstudio-diagnostics-"));
+		directory = join(root, "diagnostics");
+		file = join(directory, "failures-v1.bin");
+		keys.clear();
+		stores = 0;
+		warnings.length = 0;
+	});
+	afterEach(async () => {
+		await rm(root, { recursive: true, force: true });
+	});
+
+	it("restores only redacted fields and the original versions after restart, entirely offline", async () => {
+		const run = new RequestRun("model-a", "tool_test");
+		run.route("model-a", "vertex");
+		run.begin("tool_call");
+		const trace = "a".repeat(32);
+		const stream = run.headers(200, new Headers({ "x-request-id": trace, authorization: "private" }))!;
+		const parts = [
+			{ text: "private text", thoughtSignature: "private signature" },
+			{ functionCall: { name: "private function", args: { user: "private input" } } },
+		];
+		stream.observe(
+			JSON.stringify({
+				candidates: [{ content: { parts }, finishReason: "STOP" }],
+				usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 1 },
+			})
+		);
+		run.parsedGemini(parts.map((part) => ({ part })));
+		run.decision("no_budget");
+		const record = run.finish(Object.assign(new Error("private message"), { name: "GeminiSignatureError" }));
+		record.extensionVersion = "0.7.2";
+		record.vscodeVersion = "1.151.0";
+		record.replay = {
+			coverage: "partial",
+			identified: true,
+			ordinary: { eligible: 4, included: 1 },
+			tools: { eligible: 1, included: 1 },
+			omittedEmptySignatures: 1,
+			skippedRejectedSignatures: 2,
+		};
+		const expected = JSON.parse(JSON.stringify(record));
+		Object.assign(record, { prompt: "private prompt", headers: { authorization: "private key" } });
+		Object.assign(record.attempts[0], { model: "private attempt", error: "private error" });
+		Object.assign(record.attempts[0].stream!.parts[0], { text: "private text" });
+		Object.assign(record.delivery, { body: "private body" });
+		Object.assign(record.replay, { rejectedSignatures: ["private signature"] });
+		Object.assign(record.replay.tools, { session: "private session" });
+		Object.assign(record.usage.failed, { id: "private id" });
+
+		const fetch = globalThis.fetch;
+		let calls = 0;
+		globalThis.fetch = async () => {
+			calls++;
+			throw new Error();
+		};
+		try {
+			const write = open().add(record);
+			record.model = "modified-after-queueing";
+			await write;
+			const result = await open().load();
+			assert.deepEqual(result, [expected]);
+			assert.doesNotMatch(JSON.stringify(result), /private/);
+			assert.equal(calls, 0);
+		} finally {
+			globalThis.fetch = fetch;
+		}
+		assert.deepEqual(warnings, []);
+		assert.deepEqual(await readdir(directory), ["failures-v1.bin"]);
+		const encrypted = await readFile(file);
+		const [[name, key]] = keys;
+		assert.match(name, /^genstudio\.diagnostics\./);
+		assert.equal(Buffer.from(key, "base64").length, 32);
+		for (const text of ["private", "model-a", trace, record.id, key]) assert.ok(!encrypted.includes(text));
+	});
+
+	it("keeps the ten newest distinct failures and incomplete requests regardless of completion order", async () => {
+		const archive = open();
+		await archive.add(new RequestRun("success").finish());
+		await archive.add(new RequestRun("cancelled").finish(undefined, true));
+		assert.deepEqual(await archive.load(), []);
+		assert.equal(keys.size, 0);
+		const now = Date.now();
+		const failures = Array.from({ length: 12 }, (_, i) => failure(now - i * 1000));
+		failures[0].outcome = "incomplete";
+		for (const r of failures) await archive.add(r);
+		await archive.add(failures[3]);
+		await archive.add({ ...failures[2], startedAt: failures[11].startedAt });
+		const result = await open().load();
+		assert.deepEqual(
+			result.map((r) => r.id),
+			failures.slice(0, 10).map((r) => r.id)
+		);
+		assert.equal(result[0].outcome, "incomplete");
+	});
+
+	it("prunes at seven days on load and never restores expired records after the clock moves back", async () => {
+		const time = Date.now;
+		const start = time();
+		const week = 7 * 24 * 60 * 60 * 1000;
+		try {
+			Date.now = () => start;
+			await open().add(failure(start - week));
+			assert.equal(keys.size, 0);
+			await open().add(failure(start));
+			Date.now = () => start + week - 1;
+			assert.equal((await open().load()).length, 1);
+			Date.now = () => start + week;
+			assert.deepEqual(await open().load(), []);
+			assert.deepEqual(await readdir(directory), []);
+			Date.now = () => start;
+			assert.deepEqual(await open().load(), []);
+		} finally {
+			Date.now = time;
+		}
+	});
+
+	it("merges concurrent first writes under one key and observes another window's clear", async () => {
+		const a = open(),
+			b = open();
+		const items = Array.from({ length: 8 }, () => failure());
+		await Promise.all(items.map((r, i) => (i % 2 ? a : b).add(r)));
+		assert.equal(stores, 1);
+		assert.deepEqual(new Set((await b.load()).map((r) => r.id)), new Set(items.map((r) => r.id)));
+		await a.clear();
+		assert.deepEqual(await b.load(), []);
+		const after = failure();
+		void b.add(after);
+		await b.flush();
+		assert.deepEqual(
+			(await a.load()).map((r) => r.id),
+			[after.id]
+		);
+		assert.deepEqual(warnings, []);
+	});
+
+	it("orders a clear after pending writes and removes only archive files, even without key access", async () => {
+		const unrelated = join(root, "thinking-replay-v3.jsonl");
+		await writeFile(unrelated, "unrelated");
+		const archive = open();
+		await Promise.all([archive.add(failure()), archive.clear()]);
+		assert.deepEqual(await readdir(directory), []);
+		await archive.add(failure());
+		await writeFile(file + ".tmp", "abandoned");
+		const locked = new DiagnosticArchive(
+			root,
+			{
+				...secrets,
+				get: async () => {
+					throw new Error("private keychain failure");
+				},
+			},
+			warn
+		);
+		assert.deepEqual(await locked.load(), []);
+		await locked.add(failure());
+		assert.deepEqual(warnings, [[]]);
+		await locked.clear();
+		assert.deepEqual(await readdir(directory), []);
+		assert.equal(await readFile(unrelated, "utf8"), "unrelated");
+	});
+
+	it("fails closed on corruption, plaintext replacement or lost keys without overwriting existing data", async () => {
+		await open().add(failure());
+		const bytes = await readFile(file);
+		const tampered = Buffer.from(bytes);
+		tampered[tampered.length - 1] ^= 1;
+		for (const data of [tampered, Buffer.from(JSON.stringify([failure()])), Buffer.alloc(0), bytes]) {
+			if (data === bytes) keys.clear();
+			await writeFile(file, data);
+			const archive = open();
+			assert.deepEqual(await archive.load(), []);
+			await archive.add(failure());
+			assert.deepEqual(await readFile(file), data);
+		}
+		assert.equal(stores, 1);
+		assert.deepEqual(warnings, [[], [], [], []]);
+	});
+
+	it("isolates profiles and rejects copied ciphertext", async () => {
+		const other = join(root, "other");
+		const second = new DiagnosticArchive(other, secrets, warn);
+		await Promise.all([open().add(failure()), second.add(failure())]);
+		assert.equal(new Set(keys.values()).size, 2);
+		await writeFile(join(other, "diagnostics", "failures-v1.bin"), await readFile(file));
+		assert.deepEqual(await second.load(), []);
+		assert.equal((await open().load()).length, 1);
+		assert.deepEqual(warnings, [[]]);
+	});
+
+	it("keeps storage failures out of chat and reports explicit clear failures without local paths", async () => {
+		await writeFile(directory, "unrelated");
+		const archive = open();
+		await archive.add(failure());
+		assert.deepEqual(await archive.load(), []);
+		assert.deepEqual(warnings, [[]]);
+		await assert.rejects(archive.clear(), { message: "Unable to clear diagnostic archive." });
+		assert.equal(await readFile(directory, "utf8"), "unrelated");
+	});
+});

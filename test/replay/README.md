@@ -12,6 +12,15 @@ Use Node 24 or newer and npm from the extension root. The host stub uses Node’
 
 The protocol verifier derives expected history from each original response stream, independently of extension telemetry. It compares the reasoning parts, signature, order, tool IDs, names, arguments and result pairing on subsequent requests. Totals count the reasoning resubmitted on each restart. An already counted part may appear again. Empty turns must remain empty. A failed request, missing history or unexpected injection fails its session. A model needs at least one ordinary and one tool sample with reasoning across the sessions in the report. Messages also needs a signature sample. A missing sample fails coverage even if every observed part matched.
 
+## Gemini signature recovery
+
+After compiling, run `node test/replay/gemini-buffer-benchmark.mjs` for a deterministic simulation
+of 0, 1 and 2 second hold times. It measures delay to first visible text on successful replies and
+injects missing signatures with identical or divergent text on retry. It assumes exact-prefix matching
+is enabled. In default safe mode only replies still fully buffered can be retried. These are synthetic
+timings, not live recovery rates. `gemini-recovery.test.mjs` verifies the provider retry budget, per-attempt
+usage, handoff failures, cancellation and the signed history sent on the following request.
+
 ## Cross-window replay
 
 The Node session runners for Chat Completions, Messages, Responses and Gemini alternate between two simulated serving windows on each provider restart. The first window handles the original request, the second resumes the conversation, and the first resumes it again. Use at least two restarts to exercise both transitions.

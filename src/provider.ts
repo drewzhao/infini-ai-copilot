@@ -17,6 +17,7 @@ import {
 } from "vscode";
 
 import { AnthropicApi } from "./anthropic/anthropicApi";
+import { withPromptCaching } from "./anthropic/promptCaching";
 import type {
 	AnthropicContentBlock,
 	AnthropicMessage,
@@ -74,6 +75,7 @@ import {
 	fetchWithCancellation,
 	fetchWithCancellationAndTimeout,
 	formatGatewayTraceContext,
+	isToolResultPart,
 	HttpError,
 	GenStudioLogger,
 	logDebug,
@@ -84,10 +86,16 @@ import {
 	sanitizeForLog,
 	StreamParseError,
 } from "./utils";
-import { VertexApi } from "./vertex/vertexApi";
+import { runToolProbe } from "./toolProbe";
+import { observeSse, stopSse } from "./sse";
+import { diagnosticModel, RequestHistory, RequestRun, type RequestSummary } from "./requestDiagnostics";
+import { copyDiagnosticReport, showRecoveryError } from "./requestReport";
+import type { DiagnosticArchive } from "./diagnosticArchive";
+import { VertexOutputGate } from "./vertex/outputGate";
+import { GeminiSignatureError, VertexApi } from "./vertex/vertexApi";
 import { nativeReplay } from "./nativeReplay";
 import { isGenStudioCloudRoute } from "./verifiedReplay";
-import { retryWithoutEmptyTextSignatures } from "./vertex/retry";
+import { RejectedEmptySignatures, signatureRetryDecision, retryWithoutEmptyTextSignatures } from "./vertex/retry";
 import { vertexCodec, vertexContents } from "./vertex/codec";
 import {
 	GEMINI_STREAM_LIMIT,
@@ -155,6 +163,7 @@ interface ModelDiscoveryStats {
 }
 
 interface DiagnosticSnapshot {
+	readonly requests?: ReturnType<RequestHistory["snapshot"]>;
 	readonly latestReplay?: ReplaySnapshot;
 	readonly lastHistoryReplay?: ReplaySnapshot;
 	readonly stale: boolean;
@@ -377,6 +386,31 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 
 	private _lastRequestTime: number | null = null;
 	private readonly replayStatus = new ReplayDiagnostics();
+	private readonly rejectedEmptySignatures = new RejectedEmptySignatures();
+	private readonly requests = new RequestHistory();
+	getRecentRequests() {
+		return this.requests.snapshot();
+	}
+	async getRequestHistory() {
+		return this.requests.snapshot(await this.archive?.load());
+	}
+	async clearDiagnosticHistory() {
+		this.requests.clear();
+		await this.archive?.clear();
+	}
+	copyDiagnosticReport(report: RequestSummary) {
+		return copyDiagnosticReport(report, this.extensionVersion);
+	}
+	recordRequest(report: RequestSummary) {
+		report.extensionVersion = this.extensionVersion;
+		report.vscodeVersion = vscode.version;
+		this.requests.add(report);
+		if (report.outcome === "failed" || report.outcome === "incomplete") {
+			void this.archive?.add(report).catch(() => logWarn(this.output, "Could not save the diagnostic report."));
+		}
+		const log = report.outcome === "failed" ? logError : report.outcome === "incomplete" ? logWarn : logInfo;
+		log(this.output, "Request finished " + JSON.stringify(report));
+	}
 	private readonly displayedStale = new WeakSet<ModelCacheEntry>();
 	private readonly _cacheByKey = new Map<string, ModelCacheEntry>();
 	private readonly _lastGoodCacheByKey = new Map<string, ModelCacheEntry>();
@@ -393,7 +427,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		private readonly userAgent: string,
 		private readonly statusBarItem: vscode.StatusBarItem,
 		private readonly output: GenStudioLogger,
-		private readonly deployments?: Deployments
+		private readonly deployments?: Deployments,
+		private readonly extensionVersion = "unknown",
+		private readonly archive?: DiagnosticArchive
 	) {}
 
 	private defaultProfile() {
@@ -410,6 +446,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 
 	dispose(): void {
 		this.cancelAllModelDiscoveries();
+		this.rejectedEmptySignatures.clear();
 		this._onDidChange.dispose();
 		this._onDidConsumeUsage.dispose();
 	}
@@ -576,8 +613,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			);
 		});
 
-		const streamedProgress = this.createTrackingProgress(model, progress);
 		const binding = this._modelCredentials.get(model);
+		const run = new RequestRun(binding?.modelId ?? model.id);
+		const streamedProgress = this.createTrackingProgress(run, progress);
+		let failure: unknown;
 
 		try {
 			await this.applyRequestDelay(token);
@@ -605,6 +644,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				binding.profile
 			);
 			const route = policy.route;
+			run.route(model.id, route.transport);
+			for (const message of messages)
+				for (const part of message.content) if (isToolResultPart(part)) run.delivery.historyToolResults++;
 			// An existing session can still supply tools after a settings or protocol change.
 			if (!policy.tools.enabled && options.tools?.length) {
 				if (options.toolMode === vscode.LanguageModelChatToolMode.Required) {
@@ -621,11 +663,11 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 
 			logInfo(
 				this.output,
-				`Starting request model=${model.id} transport=${route.transport} endpoint=${safeEndpointLabel(route.baseUrl)}`
+				`Starting request id=${run.id} model=${diagnosticModel(model.id)} transport=${route.transport} endpoint=${safeEndpointLabel(route.baseUrl)}`
 			);
 
 			if (route.transport === "responses") {
-				await this.runResponsesRequest(model, messages, options, streamedProgress, token, apiKey, policy);
+				await this.runResponsesRequest(model, messages, options, streamedProgress, token, apiKey, policy, run);
 			} else if (route.transport === "anthropic") {
 				await this.runAnthropicRequest(
 					model,
@@ -635,27 +677,56 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					token,
 					apiKey,
 					genStudioModel,
-					policy
+					policy,
+					run
 				);
 			} else if (route.transport === "vertex") {
-				await this.runVertexRequest(model, messages, options, streamedProgress, token, apiKey, genStudioModel, policy);
+				await this.runVertexRequest(
+					model,
+					messages,
+					options,
+					streamedProgress,
+					token,
+					apiKey,
+					genStudioModel,
+					policy,
+					run
+				);
 			} else {
-				await this.runOpenAIRequest(model, messages, options, streamedProgress, token, apiKey, genStudioModel, policy);
+				await this.runOpenAIRequest(
+					model,
+					messages,
+					options,
+					streamedProgress,
+					token,
+					apiKey,
+					genStudioModel,
+					policy,
+					run
+				);
 			}
 		} catch (err) {
-			if (!(err instanceof vscode.CancellationError)) {
-				const message = err instanceof HttpError ? "HTTP " + err.status : "request failed";
-				logError(this.output, `Chat request failed model=${model.id} error=${sanitizeForLog(message)}`);
-				void surfaceActionableError(err, {
-					modelId: model.id,
-					providerGroup: binding?.name,
-					dashboardUrl: binding?.profile?.dashboard ?? this.dashboardUrl,
-					managed: !!binding?.profile,
-				});
-			}
+			failure = err ?? new Error();
 			throw err;
 		} finally {
 			this._lastRequestTime = Date.now();
+			const cancelled = token.isCancellationRequested || failure instanceof vscode.CancellationError;
+			const report = run.finish(failure, cancelled);
+			this.recordRequest(report);
+			if (report.outcome === "failed" || report.outcome === "incomplete") {
+				void showRecoveryError(report, this.extensionVersion)
+					.then((shown) => {
+						if (!shown)
+							return surfaceActionableError(failure, {
+								copyDiagnosticReport: () => this.copyDiagnosticReport(report),
+								modelId: model.id,
+								providerGroup: binding?.name,
+								dashboardUrl: binding?.profile?.dashboard ?? this.dashboardUrl,
+								managed: !!binding?.profile,
+							});
+					})
+					.catch(() => logWarn(this.output, "Could not display request diagnostics."));
+			}
 		}
 	}
 
@@ -684,6 +755,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			.find((failure) => failure !== undefined);
 		return {
 			vscodeVersion: vscode.version,
+			requests: await this.getRequestHistory(),
 			latestReplay: this.replayStatus.latest,
 			lastHistoryReplay: this.replayStatus.lastHistory,
 			stale: caches.some((entry) => this.staleModelInformation(entry)),
@@ -763,7 +835,23 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	/** Return undefined if discovery or settings changed while the user was confirming the test. */
 	async testRoute(
 		target: Pick<GenStudioModelDescription, "connectionId" | "group" | "id" | "transport">,
-		token: CancellationToken
+		token: CancellationToken,
+		run = new RequestRun(target.id, "connection_test")
+	) {
+		return this.testConnection(target, token, false, run);
+	}
+	async testToolRoute(
+		target: Pick<GenStudioModelDescription, "connectionId" | "group" | "id" | "transport">,
+		token: CancellationToken,
+		run = new RequestRun(target.id, "tool_test")
+	) {
+		return this.testConnection(target, token, true, run);
+	}
+	private async testConnection(
+		target: Pick<GenStudioModelDescription, "connectionId" | "group" | "id" | "transport">,
+		token: CancellationToken,
+		tools: boolean,
+		run: RequestRun
 	): Promise<number | undefined> {
 		for (const group of this._providerGroups.values()) {
 			const entry = this._lastGoodCacheByKey.get(group.cacheKey);
@@ -777,13 +865,23 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				resolveModelRoute(this.toModelInfo(info, model), this.getRouteConfigs(group.profile), group.profile);
 			if (route.transport !== target.transport) return;
 
+			run.route(info.id, route.transport);
+			const url = this.requestUrl(route, info.id);
+			const headers = this.requestHeaders(route, group.apiKey);
+			if (tools) {
+				const policy = entry.policies?.get(info.id);
+				if (!policy?.tools.enabled) return;
+				return runToolProbe(policy, url, headers, token, run);
+			}
 			// One approved request, without retries, conversation state or logging of response data.
+			if (token.isCancellationRequested) throw new vscode.CancellationError();
+			run.begin("connection_test");
 			return fetchWithCancellationAndTimeout(
-				this.requestUrl(route, info.id),
+				url,
 				{
 					method: "POST",
 					redirect: "error",
-					headers: this.requestHeaders(route, group.apiKey),
+					headers,
 					body: JSON.stringify(
 						this.createTestRequestBody(info.id, route.transport, entry.policies?.get(info.id)?.reasoningSupported)
 					),
@@ -792,12 +890,19 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				30_000,
 				async (response) => {
 					try {
+						const metrics = run.headers(response.status, response.headers);
 						if (route.transport === "vertex" && response.ok) {
 							// An endpoint can return HTTP 200 with an empty body or a
 							// JSON array. Require the same valid SSE reply as a chat.
-							if (!response.body) throw new StreamParseError("Missing Gemini stream.");
+							const stream = response.body;
+							if (!stream) throw new StreamParseError("Missing Gemini stream.");
+							if (metrics) observeSse(stream, metrics);
 							const api = new VertexApi();
-							await api.processStreamingResponse(response.body, { report() {} }, token);
+							try {
+								await api.processStreamingResponse(stream, { report() {} }, token);
+							} finally {
+								run.parsedGemini(api.output);
+							}
 							// The parser requires visible text or a tool call. This probe
 							// has no tools and must not accept a truncated answer.
 							if (!api.responseComplete || api.output.some(({ part }) => "functionCall" in part))
@@ -813,19 +918,25 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	}
 
 	private createTrackingProgress(
-		model: LanguageModelChatInformation,
+		run: RequestRun,
 		progress: Progress<vscode.LanguageModelResponsePart>
 	): Progress<vscode.LanguageModelResponsePart> {
 		return {
-			report: (part) => {
+			report(part) {
+				const delivery = run.delivery;
+				const tool = part instanceof vscode.LanguageModelToolCallPart;
+				if (tool) delivery.toolsAttempted++;
 				try {
 					progress.report(part);
-				} catch (err) {
-					logWarn(
-						this.output,
-						`Progress.report failed model=${model.id} error=${sanitizeForLog(err instanceof Error ? err.message : String(err))}`
-					);
+				} catch {
+					delivery.uncertain = true;
+					// Copilot may already have accepted the part. Never retry this handoff.
+					throw new Error("Unable to confirm delivery to Copilot.");
 				}
+				run.output();
+				if (tool) delivery.toolsSubmitted++;
+				else if (part instanceof vscode.LanguageModelTextPart) delivery.textBytes += Buffer.byteLength(part.value);
+				else delivery.otherParts++;
 			},
 		};
 	}
@@ -1229,7 +1340,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		progress: Progress<vscode.LanguageModelResponsePart>,
 		token: CancellationToken,
 		apiKey: string,
-		policy: ResolvedModelPolicy
+		policy: ResolvedModelPolicy,
+		run: RequestRun
 	): Promise<void> {
 		const { route, profile } = policy;
 		const {
@@ -1263,9 +1375,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				promptCacheKey,
 				reasoningSupported: policy.reasoningSupported,
 			});
-			finish = this.replayStatus.record(replay.snapshot());
+			finish = this.replayStatus.record(run.replay(replay.snapshot()));
 			const started = performance.now();
-			const response = await this.postJsonWithRetry(endpoint, headers, body, token);
+			const response = await this.postJsonWithRetry(run, endpoint, headers, body, token);
 			if (!response.body) throw new Error("Missing Responses stream.");
 			const result = await processResponsesStream(response.body, progress, token, body, started);
 			if (token.isCancellationRequested) throw new vscode.CancellationError();
@@ -1288,7 +1400,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		token: CancellationToken,
 		apiKey: string,
 		genStudioModel: GenStudioModelInfo | undefined,
-		policy: ResolvedModelPolicy
+		policy: ResolvedModelPolicy,
+		run: RequestRun
 	): Promise<void> {
 		const {
 			route,
@@ -1352,7 +1465,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		});
 		const snapshot = (messages: unknown, body?: unknown) =>
 			this.replayStatus.record(
-				replaySnapshot(policy, replayPreflight, replayDecision, !!conversationId, messages, body)
+				run.replay(replaySnapshot(policy, replayPreflight, replayDecision, !!conversationId, messages, body))
 			);
 		if (replayDecision.failLocalReason) {
 			snapshot(replayPreflight.messages);
@@ -1481,7 +1594,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			try {
 				finish = snapshot(requestBody.messages, requestBody);
 				openaiApi.startTiming();
-				response = await this.postJsonWithRetry(endpoint, headers, requestBody, token);
+				response = await this.postJsonWithRetry(run, endpoint, headers, requestBody, token);
 			} catch (err) {
 				if (err instanceof HttpError) {
 					logWarn(
@@ -1497,6 +1610,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				throw new Error("No response body from GenStudio API");
 			}
 			await openaiApi.processStreamingResponse(response.body, progress, token);
+			if (!openaiApi.responseComplete) run.incomplete();
 			finish(token.isCancellationRequested ? "cancelled" : openaiApi.responseComplete ? "completed" : "incomplete");
 		} catch (error) {
 			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
@@ -1523,7 +1637,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		token: CancellationToken,
 		apiKey: string,
 		genStudioModel: GenStudioModelInfo | undefined,
-		policy: ResolvedModelPolicy
+		policy: ResolvedModelPolicy,
+		run: RequestRun
 	): Promise<void> {
 		const {
 			route,
@@ -1531,7 +1646,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			settings: { disabled: disableThinkingPatterns, enabledReplay: roundTripPatterns },
 		} = policy;
 		const converter = new AnthropicApi();
-		const anthropicMessages = converter.convertMessages(messages, {
+		const { messages: anthropicMessages, system } = converter.convertInput(messages, {
 			includeReasoningInRequest: false,
 			supportParameters: "",
 			joinAssistantFragments: reasoningProfile.replayScope === "all-assistant-messages",
@@ -1585,7 +1700,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		});
 		const snapshot = (messages: unknown, body?: unknown) =>
 			this.replayStatus.record(
-				replaySnapshot(policy, replayPreflight, replayDecision, !!conversationId, messages, body)
+				run.replay(replaySnapshot(policy, replayPreflight, replayDecision, !!conversationId, messages, body))
 			);
 		if (replayDecision.failLocalReason) {
 			snapshot(replayPreflight.messages);
@@ -1617,6 +1732,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			});
 			let requestBody: AnthropicRequestBody = {
 				model: model.id,
+				...(system && { system }),
 				messages: requestMessages,
 				stream: true,
 				max_tokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
@@ -1627,6 +1743,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				options,
 				policy.providerMaxOutput ?? model.maxOutputTokens
 			);
+			// Place breakpoints on the final wire layout, after replay and parallel result grouping.
+			requestBody = withPromptCaching(requestBody);
 			if (suppressResponseThinking) {
 				applyReasoningRequestControls(requestBody as unknown as Record<string, unknown>, reasoningProfile, {
 					thinkingMode: "disabled",
@@ -1686,11 +1804,12 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			);
 			finish = snapshot(requestBody.messages, requestBody);
 			anthropicApi.startTiming();
-			const response = await this.postJsonWithRetry(endpoint, headers, requestBody, token);
+			const response = await this.postJsonWithRetry(run, endpoint, headers, requestBody, token);
 			if (!response.body) {
 				throw new Error("No response body from Anthropic API");
 			}
 			await anthropicApi.processStreamingResponse(response.body, progress, token);
+			if (!anthropicApi.responseComplete) run.incomplete();
 			finish(token.isCancellationRequested ? "cancelled" : anthropicApi.responseComplete ? "completed" : "incomplete");
 		} catch (error) {
 			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
@@ -1715,7 +1834,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		token: CancellationToken,
 		apiKey: string,
 		genStudioModel: GenStudioModelInfo | undefined,
-		policy: ResolvedModelPolicy
+		policy: ResolvedModelPolicy,
+		run: RequestRun
 	): Promise<void> {
 		const { route, profile } = policy;
 		const {
@@ -1725,7 +1845,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			replayScopeKey,
 			conversationId,
 		} = this.requestContext(policy, apiKey, options);
-		const api = new VertexApi();
+		let api = new VertexApi();
 		const visible = api.visibleHistory(messages, policy.imageInput);
 		const enabled = policy.reasoningSupported !== false && profile.replayCarrier === "vertex_parts";
 		await thinkingReplayStore.prune();
@@ -1742,36 +1862,44 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		try {
 			const requireSignature = enabled && isNativeGeminiModel(model.id);
 			const native = vertexContents(visible, replay.lookup, requireSignature);
-			let body = api.prepareRequestBody(
+			const original = api.prepareRequestBody(
 				{ ...native, generationConfig: { maxOutputTokens: policy.budget.maxOutputTokens } },
 				genStudioModel,
 				options,
 				policy.providerMaxOutput ?? resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
 				policy.reasoningSupported === false ? "" : model.id
 			);
-			const snapshot = replay.snapshot();
-			finish = this.replayStatus.record(snapshot);
+			const config = createRetryConfig();
+			const budget = config.enabled ? (config.max_attempts ?? 1) : 1;
+			// WORKAROUND(gemini-empty-text): Keep the retry and any later skips
+			// scoped to GenStudio Cloud. See retryWithoutEmptyTextSignatures.
+			const cloudRetry = isGenStudioCloudRoute(route) && budget > 1;
+			const prepared = this.rejectedEmptySignatures.prepare(
+				cloudRetry && enabled && conversationId ? replayScopeKey : undefined,
+				original,
+				replay.snapshot()
+			);
+			const { snapshot } = prepared;
+			let body = prepared.body;
+			let rejected: { message: number; part: number } | undefined;
+			finish = this.replayStatus.record(run.replay(snapshot));
 			api.startTiming();
 			let response: Response;
 			try {
-				response = await this.postJsonWithRetry(endpoint, headers, body, token);
+				response = await this.postJsonWithRetry(run, endpoint, headers, body, token);
 			} catch (error) {
-				if (
-					!(error instanceof HttpError) ||
-					!isGenStudioCloudRoute(route) ||
-					token.isCancellationRequested ||
-					!createRetryConfig().enabled
-				)
+				if (!(error instanceof HttpError) || !cloudRetry || token.isCancellationRequested || run.attemptCount >= budget)
 					throw error;
 				const retry = retryWithoutEmptyTextSignatures(body, error.status, error.body, snapshot);
 				if (!retry) throw error;
 				logWarn(this.output, "Gemini rejected empty text. Retrying without optional empty text signatures.");
 				finish("failed");
-				finish = this.replayStatus.record(retry.snapshot);
+				finish = this.replayStatus.record(run.replay(retry.snapshot));
 				body = retry.body;
-				response = await this.postJsonWithRetry(endpoint, headers, body, token);
+				rejected = retry.rejected;
+				response = await this.postJsonWithRetry(run, endpoint, headers, body, token, "empty_text_retry");
 			}
-			if (!response.body) throw new Error("Missing Gemini stream.");
+
 			const maxOutputTokens = body.generationConfig?.maxOutputTokens ?? 0;
 			let long: LongDecode | undefined;
 			if (
@@ -1784,21 +1912,86 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				long = {
 					maxOutputTokens,
 					retries: config.enabled && Number.isSafeInteger(attempts) ? Math.min(2, Math.max(0, attempts - 1)) : 0,
-					resume: async (continuationToken) => {
+					resume: async (continuationToken, interrupted) => {
+						if (interrupted) run.failedAttempt(new StreamParseError("Interrupted Gemini stream."));
 						// Preserve the accepted request, including any empty-text workaround.
 						// A continuation token is opaque and must never enter replay storage.
 						const next = continuationToken ? { ...body, continuationToken } : body;
-						const reply = await this.postJsonWithRetry(endpoint, headers, next, token, !!continuationToken);
+						const reply = await this.postJsonWithRetry(
+							run,
+							endpoint,
+							headers,
+							next,
+							token,
+							interrupted ? "resume" : "continuation"
+						);
 						if (!reply.body) throw new StreamParseError("Missing Gemini continuation stream.");
 						return reply.body;
 					},
 				};
 			}
-			await api.processStreamingResponse(response.body, progress, token, requireSignature, long);
+			const settings = getGenStudioConfiguration(vscode.workspace);
+			const mode = settings.get<string>("gemini.signatureRetry", "safe");
+			const delay = settings.get<number>("gemini.toolBufferMs", 0);
+			const eligible = !!body.tools?.length && requireSignature;
+			let prefix: string | undefined;
+			for (;;) {
+				const stream = response.body;
+				if (!stream) throw new StreamParseError("Missing Gemini stream.");
+				const gate = new VertexOutputGate(progress, token, {
+					bufferMs:
+						eligible &&
+						!long &&
+						!run.signatureRetried &&
+						mode !== "off" &&
+						run.attemptCount < budget &&
+						[1000, 2000].includes(delay)
+							? delay
+							: 0,
+					replayPrefix: prefix,
+					onFlushError: () => stopSse(stream),
+				});
+				try {
+					await api.processStreamingResponse(stream, gate, token, requireSignature, long);
+					run.parsedGemini(api.output);
+					if (run.signatureRetried && !api.responseComplete) throw new StreamParseError("Incomplete Gemini retry.");
+					gate.complete();
+					break;
+				} catch (error) {
+					run.parsedGemini(api.output);
+					if (!(error instanceof GeminiSignatureError)) throw error;
+					const wire = run.wire;
+					const sent = gate.retryPrefix();
+					const reason = signatureRetryDecision({
+						run,
+						wire,
+						prefix: sent,
+						eligible,
+						long: !!long,
+						cancelled: token.isCancellationRequested,
+						enabled: !!config.enabled,
+						mode,
+						budget,
+					});
+					run.decision(reason);
+					if (reason !== "retry" && reason !== "retry_matching_prefix") throw error;
+					prefix = sent;
+					run.failedAttempt(error);
+				} finally {
+					gate.dispose();
+				}
+				if (token.isCancellationRequested) throw new vscode.CancellationError();
+				api = new VertexApi();
+				api.startTiming();
+				response = await this.postJsonWithRetry(run, endpoint, headers, body, token, "signature_retry");
+			}
+			if (!api.responseComplete) run.incomplete();
 			if (token.isCancellationRequested) throw new vscode.CancellationError();
 			// Without a host session ID only randomly keyed tool calls are safe
 			// to match. Their scope is process-local and never written to disk.
 			if (api.responseComplete && (conversationId || api.output.some((o) => o.callId))) await replay.commit(api.output);
+			// HTTP 200 alone is insufficient. A cancelled or truncated retry must not change future requests.
+			if (rejected && api.responseComplete && !token.isCancellationRequested) prepared.confirm?.(rejected);
 			this.fireUsage(model, route, api.lastUsage);
 			finish(api.responseComplete ? "completed" : "incomplete");
 		} catch (error) {
@@ -1861,41 +2054,54 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	}
 
 	private async postJsonWithRetry(
+		run: RequestRun,
 		url: string,
 		headers: Record<string, string>,
 		body: unknown,
 		token: CancellationToken,
-		omitErrorBody = false
+		trigger: "initial" | "signature_retry" | "empty_text_retry" | "continuation" | "resume" = "initial"
 	): Promise<Response> {
+		const retry = createRetryConfig();
+		if (trigger === "signature_retry") retry.enabled = false;
+		if (trigger === "empty_text_retry") retry.max_attempts = Math.max(1, (retry.max_attempts ?? 1) - run.attemptCount);
 		return executeWithRetry(
 			async (attempt) => {
-				const started = Date.now();
-				logDebug(this.output, `POST ${safeEndpointLabel(url)} attempt=${attempt}`);
-				const response = await fetchWithCancellation(
-					url,
-					{
-						method: "POST",
-						redirect: "error",
-						headers,
-						body: JSON.stringify(body),
-					},
-					token
-				);
-				// Info level so users can always self-serve the gateway trace id
-				// (returned on every response via the traceresponse header).
-				const traceContext = formatGatewayTraceContext(response.headers);
-				logInfo(
-					this.output,
-					`POST ${safeEndpointLabel(url)} status=${response.status} elapsedMs=${Date.now() - started}` +
-						(traceContext ? ` ${traceContext}` : "")
-				);
-				if (!response.ok) {
-					// A continuation error can echo the opaque token.
-					throw await readHttpErrorResponse(response, omitErrorBody);
+				if (token.isCancellationRequested) throw new vscode.CancellationError();
+				run.begin(attempt > 1 ? "transport_retry" : trigger);
+				try {
+					const started = Date.now();
+					logDebug(this.output, `POST ${safeEndpointLabel(url)} attempt=${attempt}`);
+					const response = await fetchWithCancellation(
+						url,
+						{
+							method: "POST",
+							redirect: "error",
+							headers,
+							body: JSON.stringify(body),
+						},
+						token
+					);
+					// Info level so users can always self-serve the gateway trace id
+					// (returned on every response via the traceresponse header).
+					const traceContext = formatGatewayTraceContext(response.headers);
+					const stream = run.headers(response.status, response.headers);
+					if (stream && response.body) observeSse(response.body, stream);
+					logInfo(
+						this.output,
+						`POST ${safeEndpointLabel(url)} id=${run.id} attempt=${run.attemptCount} status=${response.status} elapsedMs=${Date.now() - started}` +
+							(traceContext ? ` ${traceContext}` : "")
+					);
+					if (!response.ok) {
+						// A continuation error can echo the opaque token.
+						throw await readHttpErrorResponse(response, trigger === "continuation" || trigger === "resume");
+					}
+					return response;
+				} catch (error) {
+					run.failedAttempt(error, token.isCancellationRequested || error instanceof vscode.CancellationError);
+					throw error;
 				}
-				return response;
 			},
-			createRetryConfig(),
+			retry,
 			token,
 			this.output
 		);

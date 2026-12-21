@@ -1,3 +1,5 @@
+import { formatGatewayTraceContext } from "./gatewayTrace";
+export { formatGatewayTraceContext };
 import { defaultProfile } from "./providerProfile";
 import { getGenStudioConfiguration } from "./brandConfiguration";
 import * as vscode from "vscode";
@@ -128,28 +130,6 @@ function endpointForLog(url: string): string {
 	} catch {
 		return sanitizeForLog(url, 160);
 	}
-}
-
-/**
- * Gateway trace identifiers, most useful first. The GenStudio gateway returns
- * `traceresponse` (W3C Trace Context) on every response, success or failure;
- * the request-id variants differ per route.
- */
-const GATEWAY_TRACE_HEADER_NAMES = ["traceresponse", "x-maas-request-id", "x-request-id", "request-id"] as const;
-
-/**
- * Formats gateway trace identifiers from response headers so users can quote
- * them when reporting issues. Returns an empty string when none are present.
- */
-export function formatGatewayTraceContext(headers: Headers): string {
-	const parts: string[] = [];
-	for (const name of GATEWAY_TRACE_HEADER_NAMES) {
-		const value = headers.get(name);
-		if (value) {
-			parts.push(`${name}=${value}`);
-		}
-	}
-	return parts.join(" ");
 }
 
 export async function readHttpErrorResponse(response: Response, omitBody = false): Promise<HttpError> {

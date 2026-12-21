@@ -1,8 +1,9 @@
+import { requestLines } from "./requestReport";
 import * as vscode from "vscode";
 import type { ErrorCategory } from "./errorActions";
 import type { GenStudioChatModelProvider } from "./provider";
 import { CLOUD_GATEWAY } from "./providerProfile";
-import type { ReplaySnapshot } from "./replayDiagnostics";
+import { signatureOmissionCounts, type ReplaySnapshot } from "./replayDiagnostics";
 import type { ThinkingReplayStoreMode } from "./thinkingMode";
 import { copilotReplayStore } from "./windowReplay";
 import type { ThinkingReplayStats } from "./thinkingReplayStore";
@@ -85,11 +86,20 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 	);
 	if (snapshot.ordinary) lines.push("  " + vscode.l10n.t("Replies without tools: {0}", count(snapshot.ordinary)));
 	lines.push("  " + vscode.l10n.t("Tool turns: {0}", count(snapshot.tools)));
-	if (snapshot.omittedEmptySignatures) {
+	const { skippedRejectedSignatures, omittedEmptySignatures } = signatureOmissionCounts(snapshot);
+	if (skippedRejectedSignatures) {
+		lines.push(
+			vscode.l10n.t(
+				"Empty text signatures skipped after an earlier rejection in this chat ({0})",
+				skippedRejectedSignatures
+			)
+		);
+	}
+	if (omittedEmptySignatures) {
 		lines.push(
 			vscode.l10n.t(
 				"The service rejected empty text. The retry omitted {0} empty text signatures and kept all tool signatures.",
-				snapshot.omittedEmptySignatures
+				omittedEmptySignatures
 			)
 		);
 	}
@@ -172,6 +182,8 @@ export function buildDiagnosticsReport(
 		vscode.l10n.t("Route overrides") + ": " + snapshot.routeConfigCount,
 		vscode.l10n.t("Exact model route overrides") + ": " + snapshot.exactModelRouteOverrideCount
 	);
+	if (snapshot.requests && (snapshot.requests.recent.length || snapshot.requests.failures.length))
+		lines.push(...requestLines(snapshot.requests));
 	if (latest) {
 		lines.push(
 			"",

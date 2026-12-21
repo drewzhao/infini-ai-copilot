@@ -1,0 +1,280 @@
+import assert from "node:assert/strict";
+import { RequestHistory, RequestRun, type RequestSummary } from "./requestDiagnostics";
+
+function setup() {
+	const writes: string[] = [];
+	const notices: string[] = [];
+	let command: () => Promise<void>;
+	let choice: string | undefined;
+	let picked = 0;
+	let count = 0;
+	const mock = {
+		version: "1.151.0",
+		l10n: { t: (s: string, ...args: string[]) => s.replace(/\{(\d+)\}/g, (_, n) => args[n]) },
+		env: { clipboard: { writeText: async (text: string) => writes.push(text) } },
+		commands: {
+			registerCommand: (name: string, fn: () => Promise<void>) => {
+				assert.equal(name, "genstudio.copyDiagnosticReport");
+				command = fn;
+			},
+			executeCommand: async (name: string) => notices.push(name),
+		},
+		window: {
+			showWarningMessage: async (s: string) => {
+				notices.push(s);
+				return choice;
+			},
+			showInformationMessage: async (s: string) => notices.push(s),
+			showQuickPick: async (items: unknown[]) => {
+				count = items.length;
+				return items[picked];
+			},
+		},
+	};
+	const Module = require("module");
+	const original = Module._load;
+	const paths = ["./requestReport", "./views/formatTransport"].map((id) => require.resolve(id));
+	const previous = paths.map((path) => require.cache[path]);
+	paths.forEach((path) => delete require.cache[path]);
+	Module._load = (id: string, ...args: unknown[]) => (id === "vscode" ? mock : original(id, ...args));
+	try {
+		const report = require("./requestReport") as typeof import("./requestReport");
+		const history = new RequestHistory();
+		report.registerRequestReport(() => history.snapshot(), "0.7.2");
+		return {
+			writes,
+			notices,
+			history,
+			report,
+			select: async (index: number) => {
+				picked = index;
+				await command();
+				return count;
+			},
+			alert: (item: RequestSummary, answer?: string) => {
+				choice = answer;
+				return report.showRecoveryError(item, "0.7.2");
+			},
+		};
+	} finally {
+		Module._load = original;
+		paths.forEach((path, i) => {
+			if (previous[i]) require.cache[path] = previous[i];
+			else delete require.cache[path];
+		});
+	}
+}
+
+function failure() {
+	const run = new RequestRun("sk-do-not-copy");
+	run.route("https://example.invalid/do-not-copy", "vertex");
+	run.begin("initial");
+	const stream = run.headers(
+		200,
+		new Headers({ "x-request-id": "do-not-copy", traceresponse: "00-" + "a".repeat(32) + "-" + "b".repeat(16) + "-01" })
+	)!;
+	stream.observe(
+		JSON.stringify({
+			candidates: [
+				{
+					content: {
+						parts: [
+							{ text: "do-not-copy" },
+							{ functionCall: { name: "do-not-copy", args: { value: "do-not-copy" } } },
+							{ thoughtSignature: "do-not-copy" },
+						],
+					},
+					finishReason: "STOP",
+				},
+			],
+		})
+	);
+	run.decision("output_delivered");
+	return run.finish(Object.assign(new Error("do-not-copy"), { name: "GeminiSignatureError" }));
+}
+
+describe("Window request diagnostics", () => {
+	it("excludes deployment ids when a stale picker entry fails before routing", () => {
+		const run = new RequestRun("gs-12345678-1234-1234-1234-123456789012/test-model");
+		assert.equal(run.finish(new Error()).model, "test-model");
+	});
+	it("copies Gemini skip and retry counts separately without signature values", async () => {
+		const { history, writes, select } = setup();
+		const run = new RequestRun("gemini");
+		run.route("gemini", "vertex");
+		const snapshot = run.replay({
+			model: "gemini",
+			protocol: "Gemini",
+			createdAt: Date.now(),
+			delivery: "sending",
+			thinking: "automatic",
+			coverage: "partial",
+			ordinary: { eligible: 3, included: 1 },
+			tools: { eligible: 1, included: 1 },
+			empty: 0,
+			identified: true,
+			skippedRejectedSignatures: 2,
+		});
+		const retry = {
+			...snapshot,
+			ordinary: { eligible: 3, included: 0 },
+			omittedEmptySignatures: 1,
+			rejectedSignatures: ["private signature"],
+		};
+		run.replay(retry);
+		history.add(run.finish());
+		await select(0);
+		const { replay } = JSON.parse(writes[0]).request;
+		assert.equal(replay.skippedRejectedSignatures, 2);
+		assert.equal(replay.omittedEmptySignatures, 1);
+		assert.doesNotMatch(writes[0], /private signature/);
+
+		const invalid = new RequestRun("gemini");
+		Object.assign(retry, { skippedRejectedSignatures: "private signature", omittedEmptySignatures: -1 });
+		invalid.replay(retry);
+		assert.doesNotMatch(
+			JSON.stringify(invalid.finish()),
+			/private signature|skippedRejectedSignatures|omittedEmptySignatures/
+		);
+	});
+	it("distinguishes a provider stream error from a model returning the wrong simulated tool", () => {
+		const run = new RequestRun("model", "tool_test");
+		run.route("model", "vertex");
+		run.begin("tool_call");
+		run.headers(200, new Headers())!.observe(JSON.stringify({ error: { message: "private" } }));
+		const report = run.finish(Object.assign(new Error(), { name: "ToolProbeError", failure: "call" }));
+		assert.equal(report.errorCode, "PROVIDER_ERROR");
+	});
+	it("combines the saved and recent failures by request id and clears the local copies", () => {
+		const history = new RequestHistory();
+		const current = failure();
+		history.add(current);
+		const saved = Array.from({ length: 10 }, () => ({ ...failure(), startedAt: "2026-01-01T00:00:00.000Z" }));
+		current.startedAt = "2026-01-02T00:00:00.000Z";
+		const merged = history.snapshot([...saved, { ...current }]);
+		assert.deepEqual(merged.failures, [current, ...saved.slice(0, 9)]);
+		assert.deepEqual(merged.recent, [current]);
+		history.clear();
+		assert.deepEqual(history.snapshot(), { failures: [], recent: [] });
+	});
+	it("lets the user copy the incomplete reply and identifies a generation limit", async () => {
+		const { alert, notices, writes } = setup();
+		const run = new RequestRun("model");
+		run.route("model", "vertex");
+		run.begin("initial");
+		run.headers(200, new Headers())!.observe(JSON.stringify({ candidates: [{ finishReason: "MAX_TOKENS" }] }));
+		run.incomplete();
+		const item = run.finish();
+		assert.equal(item.outcome, "incomplete");
+		assert.equal(await alert(item, "Copy Diagnostic Report"), true);
+		assert.match(notices[0], /output limit/);
+		assert.equal(JSON.parse(writes[0]).request.id, item.id);
+	});
+	it("groups both tool probe steps without counting a retry or a real tool handoff", () => {
+		const { report } = setup();
+		const run = new RequestRun("model", "tool_test");
+		run.route("model", "vertex");
+		run.begin("tool_call");
+		run.headers(200, new Headers());
+		run.begin("tool_result");
+		run.headers(429, new Headers());
+		const result = run.finish(Object.assign(new Error(), { name: "HttpError" }));
+		const label = report.requestLines({ recent: [result], failures: [] }).join("\n");
+		assert.match(label, /Test Tool Calling/);
+		assert.match(label, /Returning the tool result · HTTP 429/);
+		assert.doesNotMatch(label, /Tools submitted: [0-9]/);
+		assert.equal(result.usage.all.requests, 2);
+		assert.equal(result.usage.retries.requests, 0);
+	});
+	it("retains the last ten failures independently of fifty recent requests and ignores cancellations", () => {
+		const history = new RequestHistory();
+		const failed = Array.from({ length: 11 }, failure);
+		failed.forEach((item) => history.add(item));
+		for (let i = 0; i < 52; i++) history.add(new RequestRun("other").finish());
+		history.add(new RequestRun("cancel").finish(undefined, true));
+		const { recent, failures } = history.snapshot();
+		assert.equal(recent.length, 50);
+		assert.equal(recent[0].outcome, "cancelled");
+		assert.deepEqual(failures, failed.slice(1).reverse());
+		assert.ok(recent.every((r) => !failures.includes(r)));
+		assert.equal(new RequestHistory().snapshot().recent.length, 0);
+	});
+	it("copies only the selected record with bounded trace and structure fields", async () => {
+		const { history, writes, report, select } = setup();
+		await select(0);
+		assert.equal(writes.length, 0);
+		const bad = failure();
+		history.add(bad);
+		history.add(new RequestRun("successful-model").finish());
+		assert.equal(await select(-1), 2);
+		assert.equal(writes.length, 0);
+		assert.equal(await select(0), 2);
+		const copy = JSON.parse(writes[0]);
+		assert.equal(copy.extensionVersion, "0.7.2");
+		assert.equal(copy.request.id, bad.id);
+		assert.equal(copy.request.errorCode, "GEMINI_SIGNATURE_ON_OTHER_PART");
+		assert.match(copy.request.attempts[0].trace, /^traceresponse=00-/);
+		assert.doesNotMatch(writes[0], /do-not-copy|successful-model|example.invalid/);
+		const text = report.requestLines(history.snapshot()).join("\n");
+		assert.match(text, /GEMINI_SIGNATURE_ON_OTHER_PART/);
+		assert.doesNotMatch(text, /do-not-copy/);
+	});
+	it("prompts only for relevant failures and can copy the exact error after subsequent requests", async () => {
+		const { history, alert, writes, notices } = setup();
+		const bad = failure();
+		history.add(new RequestRun("unrelated").finish());
+		assert.equal(await alert(bad), true);
+		assert.equal(writes.length, 0);
+		await alert(bad, "Copy Diagnostic Report");
+		assert.equal(JSON.parse(writes[0]).request.id, bad.id);
+		await alert(bad, "Show Diagnostics");
+		assert.ok(notices.includes("genstudio.showDiagnostics"));
+		assert.equal(await alert(new RequestRun("other").finish(new Error())), false);
+		const uncertain = new RequestRun("other");
+		uncertain.delivery.toolsAttempted = 1;
+		uncertain.delivery.uncertain = true;
+		await alert(uncertain.finish(new Error()));
+		assert.match(notices.at(-1)!, /Check which tools ran/);
+	});
+	it("separates historical signature failures, invalid data, provider rejections and output limits", () => {
+		const history = new RequestRun("gemini").finish(
+			Object.assign(new Error(), { name: "GeminiHistorySignatureError" })
+		);
+		assert.equal(history.errorCode, "GEMINI_HISTORY_SIGNATURE_MISSING");
+		assert.equal(history.attempts.length, 0);
+		for (const [type, expected] of [
+			["response.incomplete", "OUTPUT_LIMIT"],
+			["response.failed", "PROVIDER_ERROR"],
+			["response.cancelled", "STREAM_INCOMPLETE"],
+		]) {
+			const run = new RequestRun("model");
+			run.route("model", "responses");
+			run.begin("initial");
+			const stream = run.headers(200, new Headers())!;
+			stream.observe(
+				JSON.stringify({
+					type,
+					response: type === "response.incomplete" ? { incomplete_details: { reason: "max_output_tokens" } } : {},
+				})
+			);
+			assert.equal(run.finish(new Error()).errorCode, expected);
+		}
+	});
+	it("caps per-request details without losing aggregate usage or unknown counts", () => {
+		const run = new RequestRun("model");
+		run.route("model", "openai");
+		for (let i = 0; i < 35; i++) {
+			run.begin(i === 0 ? "initial" : "transport_retry");
+			run.headers(200, new Headers())!.observe('{"usage":{"prompt_tokens":42}}');
+			run.failedAttempt(new Error("raw"));
+		}
+		const record = run.finish(new Error());
+		assert.equal(record.omittedAttempts, 3);
+		assert.equal(record.attempts.length, 32);
+		assert.equal(record.attempts[0].attempt, 4);
+		assert.equal(record.usage.all.inputTokens, 35 * 42);
+		assert.equal(record.usage.failed.missingOutput, 35);
+		assert.equal(record.usage.retries.requests, 34);
+		assert.doesNotMatch(JSON.stringify(record), /raw/);
+	});
+});
