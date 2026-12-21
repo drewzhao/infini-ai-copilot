@@ -1,17 +1,16 @@
 # GenStudio Provider for Copilot
 
-[简体中文](README.zh.md) · [What’s new in 0.7.2](CHANGELOG.md) · 2026-12-21
+[简体中文](README.zh.md) · [What’s new in 0.7.3](CHANGELOG.md) · 2026-12-21
 
 Use your GenStudio API key to chat with a model in VS Code or ask an Agent to work with your project files.
 For [supported models](#thinking-mode), the extension can restore reasoning from replies and tool calls when
 you reopen the same chat after restarting VS Code. No system environment variables are required.
 
-**New in 0.7.2** · If a reply stops or a connection test fails, select **Copy Diagnostic Report**
-in the notification. You can also [find the failed request after restarting VS Code](#investigate-an-interrupted-reply).
+**New in 0.7.3** · When you resume a Claude Opus 5.5 or Sonnet 5.5 chat over Anthropic Messages,
+the extension can restore [signed thinking blocks](#replay-fields-by-protocol) from earlier replies
+and tool calls. If the service reports zero cache reads, use **GenStudio: Show Diagnostics** to
+[check what changed between requests](#review-or-remove-local-usage-records).
 
-After a successful retry, the extension skips the rejected empty text block in the same Gemini chat
-to avoid repeated HTTP 400 errors. Claude requests keep tool definitions in a consistent order
-to help the service [reuse the prompt cache](#review-or-remove-local-usage-records).
 See [upgrade instructions](#upgrade-from-an-older-version) for existing installations.
 
 ## Documentation
@@ -190,6 +189,7 @@ selection rules. To use multiple gateways, [add a deployment](#add-a-deployment-
   `kimi-k2-thinking`, `kimi-k2.5`, `kimi-k2.6`, `kimi-k2.7-code`, `kimi-k2.7-code-highspeed`, `kimi-k3`,
   `kimi-k3.1-pro`, `deepseek-v4-pro`, `deepseek-v4-flash`, `deepseek-v4.1-flash-1214`, `deepseek-r1`,
   `deepseek-v3.2-thinking`, `mimo-v2*`, `glm-5*`, `glm-4.7*`, and `minimax*`.
+  With the default GenStudio endpoints, the extension also replays signed thinking blocks for Claude Opus 5.5 and Sonnet 5.5 over Messages.
 - `genstudio.thinkingReplayStore` controls local reasoning history. The default `"localEncrypted"` encrypts each record in `thinking-replay-v3.jsonl` with AES-256-GCM using a key derived from a secret in VS Code SecretStorage. If key storage is unavailable, the extension uses memory only. Each cache retains up to 2,000 entries or 16 MB for up to seven days. On upgrade, the extension removes old unencrypted caches in the active storage directory. Previous `"localPlaintext"` settings use encrypted storage.
 - `genstudio.retry`: Retry policy for retryable network and HTTP failures.
 
@@ -336,6 +336,7 @@ back in the format the model expects. The following replay settings apply to the
 | --- | --- | --- |
 | `kimi-k3`, `kimi-k3.1-pro`, `deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` for ordinary replies and tool calls |
 | `glm-5.3`, `glm-5.4` | Anthropic Messages | Ordered `thinking` blocks and their signatures, when present, for ordinary replies and tool calls |
+| Claude Opus 5.5 and Sonnet 5.5 | Anthropic Messages | Signed thinking blocks, including those with empty text, and redacted blocks |
 | GPT models that default to Responses | OpenAI Responses | Original output items, including `encrypted_content` when returned with a reply or tool call |
 | Supported Gemini models | Gemini GenerateContent | `thoughtSignature` on the original text or function call part |
 
@@ -378,7 +379,10 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
   omit `thinking.keep`.
 - MiniMax split profiles use `reasoning_split: true` and replay `assistant.reasoning_details`.
 - Anthropic Messages uses the original thinking blocks and any matching signatures. The extension restores
-  ordinary replies on the two GLM models in the table. Other supported Messages profiles use tool call IDs.
+  ordinary replies and tool calls on the GLM and Claude models in the table. For Claude, the extension needs
+  a conversation ID and matching system instructions, tool definitions, tool choice and earlier messages.
+  Editing an earlier message prevents reuse of signatures for replies that followed it. The extension leaves
+  the model's thinking mode unchanged. Other supported Messages profiles use tool call IDs.
 - **Responses** sends the conversation history with `store: false` and no `previous_response_id`. When reasoning replay
   is enabled, the extension saves matching output items from `response.completed` for ordinary replies and tool
   calls, including parallel calls. It resends the original items with their IDs, summaries and
@@ -436,7 +440,7 @@ The extension keeps encrypted summaries of up to 10 failed or incomplete request
 seven days on this device. It removes expired entries on activation, read or write.
 If secure storage is unavailable, copy the report before reloading the window.
 
-**GenStudio: Clear Diagnostic History** clears this window's history and the saved failures.
+**GenStudio: Clear Diagnostic History** clears this window's recent requests, saved failures and saved prompt comparisons.
 It leaves other open windows' in-memory lists, output logs, chats and reasoning history intact.
 
 The GenStudio output log also records request summaries. Each report links the local request ID to its HTTP attempts,
@@ -524,7 +528,7 @@ Run **GenStudio: Show Diagnostics** to check reasoning replay for ordinary repli
 and protocol first. The latest request in this window can come from another chat or a background task.
 If the report shows **Latest request with assistant history**, check that entry for replay. For example,
 **Tool turns: 2/3** means the extension sent reasoning for two of the three eligible tool turns.
-Messages also reports how many thinking blocks included both text and a signature. Responses counts
+Messages counts blocks with both text and a signature separately from signed blocks with empty text. Responses counts
 turns with `encrypted_content`. A response can complete even when replay is partial.
 
 ### Review or remove local usage records
@@ -538,6 +542,17 @@ For Claude over Anthropic Messages, the extension sorts tool definitions by name
 the same tools in a different order after a reload, the request still starts with the same definitions.
 The extension marks tools, system instructions and up to two recent user messages or tool results
 for prompt caching. You can check **Cache read share** to see how much input the service reused.
+
+If Claude reports zero cache reads, open **GenStudio: Show Diagnostics** and find the request.
+The extension compares it with the last completed request in the same chat. Check for changes to tools,
+system instructions, reasoning settings or earlier messages. A gap of five minutes or more suggests possible
+expiry. A question mark means a count was unavailable. For example, if the extension only appended messages and
+the cache read dropped to zero within seconds, the cause is still unknown. Use **GenStudio: Copy Diagnostic Report**
+to share the comparison and available trace IDs with support.
+
+For comparisons across reloads, the extension encrypts fingerprints, timestamps and message counts locally
+for up to 50 sessions. It discards records aged 24 hours or more on activation, read or write. These records
+contain no prompt text or signatures. In memory-only mode, comparisons stay in the current window.
 
 When VS Code supplies a conversation ID, the extension sends an opaque `session-id` with Chat Completions,
 Messages, Responses and Gemini requests, including requests to custom gateways. Supported GPT models on GenStudio
@@ -556,7 +571,7 @@ Open the Command Palette and type `GenStudio:` to find every extension command:
 | **GenStudio: Refresh Models**                             | `genstudio.refreshModels`             | Cancels active model discovery and explicitly retries all resolved provider groups with cancellable progress.                             |
 | **GenStudio: Show Diagnostics** | `genstudio.showDiagnostics` | Open a read-only report of the local setup, discovery and latest request. |
 | **GenStudio: Copy Diagnostic Report** | `genstudio.copyDiagnosticReport` | Choose one request and copy its diagnostic summary. |
-| **GenStudio: Clear Diagnostic History** | `genstudio.clearDiagnosticHistory` | Clear recent requests in this window and saved failures for this profile. |
+| **GenStudio: Clear Diagnostic History** | `genstudio.clearDiagnosticHistory` | Clear recent requests in this window and saved failures and prompt comparisons for this profile. |
 | **GenStudio: Test Model Connection** | `genstudio.testModelConnection` | Confirm a connection test or simulated tool call. Both may incur charges. |
 | **GenStudio: Exclude GenStudio Model from Provider List** | `genstudio.hideModel`                 | Prompts for an included model, or acts on the selected Models-tree row, and excludes that ID before models are returned to VS Code.       |
 | **GenStudio: Include GenStudio Model in Provider List**   | `genstudio.showModel`                 | Prompts for an excluded model, or acts on the selected Models-tree row, and force-includes that ID even when a hidden pattern matches it. |
@@ -603,6 +618,9 @@ A guarded runtime detector for `LanguageModelThinkingPart` remains for developme
 Run **Developer: Reload Window** in each open VS Code window after updating. Your existing chats, provider
 groups and saved API keys stay in place. A group named `InfiniAI` can keep its name.
 
+- **Resuming a Claude chat after upgrading from 0.7.2.** Keep your current chat. The extension can
+  replay signed blocks from new replies. It cannot reconstruct signatures that earlier versions did
+  not save. The first completed request establishes a baseline for cache comparisons.
 - **Continuing a chat.** With [local encrypted storage](#manage-local-reasoning-history), new reasoning
   records for identified Copilot sessions are available across windows in the same VS Code profile.
   Version 0.7.1 leaves the encrypted records from 0.7.0 in their original workspace. It does not copy

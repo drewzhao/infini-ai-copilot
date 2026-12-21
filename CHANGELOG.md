@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-21
+
+**Upgrading from 0.7.2?** Run **Developer: Reload Window** in each open VS Code window.
+You can keep your chats, provider groups and API keys. Claude replay starts with replies
+saved by 0.7.3. The extension cannot recover signatures that earlier versions did not save.
+
+### Added
+
+- Resume Claude Opus 5.5 and Sonnet 5.5 chats over Anthropic Messages on the default GenStudio
+  endpoints. For matching replies and tool calls, the extension restores signed thinking blocks
+  and redacted blocks in their original positions. Editing a message prevents reuse of signatures
+  for later replies. Changing the system instructions, tool definitions or tool choice also
+  prevents reuse.
+- Use **GenStudio: Show Diagnostics** to check Claude cache reads and writes, the time between
+  requests and what changed in the same conversation. A zero read alone cannot establish why
+  the service missed the cache. **GenStudio: Copy Diagnostic Report** includes the comparison.
+- Compare requests across reloads using locally encrypted fingerprints, timestamps and message
+  counts. The extension keeps up to 50 sessions and prunes entries at 24 hours. Memory-only mode
+  limits comparisons to the current window. **GenStudio: Clear Diagnostic History** removes saved
+  comparisons.
+
+### Fixed
+
+- Messages diagnostics distinguish signed thinking blocks with empty text from blocks with
+  both text and a signature. An empty signed block counts toward Claude replay coverage.
+- **Test Tool Calling** uses the same signature checks as chat for these Claude models.
+  It skips unsigned thinking and preserves signed blocks even when their text is empty.
+
 ## [0.7.2] - 2026-12-21
 
 **Upgrading from 0.7.1?** Run **Developer: Reload Window** in each open VS Code window.

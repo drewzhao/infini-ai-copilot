@@ -1,14 +1,14 @@
 # GenStudio Provider for Copilot
 
-[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.2 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md) · 2026-12-21
+[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.3 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md) · 2026-12-21
 
 在 VS Code 中添加 GenStudio API Key 后，您可以在 Chat 中向模型提问，也可以让 Agent 读取和修改项目文件。
 
 重启 VS Code 后，您可以打开原来的对话继续工作。使用[支持推理回传的模型](#为思考模型避免-http-400)时，扩展会把与此前回复和工具调用相匹配的推理内容发回模型，无需设置系统环境变量。
 
-**0.7.2 更新**　回复中断或连接测试失败时，可以直接在通知中点击**复制排障信息**。重启 VS Code 后，仍可[查找失败的请求](#排查回复中断)。
+**0.7.3 更新**　通过 Anthropic Messages 使用 Claude Opus 5.5 或 Sonnet 5.5 时，重启 VS Code 后继续原来的对话，扩展可以回传此前回复和工具调用中[带签名的推理块](#各协议使用的推理字段)。
 
-Gemini 请求重试成功后，扩展会在同一对话中跳过此前被拒绝的空文本块，避免重复触发 HTTP 400。使用 Claude 时，扩展会保持工具定义的顺序一致，方便服务端[复用提示缓存](#查看本地用量)。已安装旧版的用户请参见[从旧版本升级](#从旧版本升级)。
+如果缓存读取量为 0，请运行 **GenStudio: 查看诊断信息**，[查看两次请求之间有哪些变化](#查看本地用量)。已安装旧版的用户请参见[从旧版本升级](#从旧版本升级)。
 
 ## 文档导航
 
@@ -147,6 +147,7 @@ npm run build
   `kimi-k2-thinking`、`kimi-k2.5`、`kimi-k2.6`、`kimi-k2.7-code`、`kimi-k2.7-code-highspeed`、`kimi-k3`、
   `kimi-k3.1-pro`、`deepseek-v4-pro`、`deepseek-v4-flash`、`deepseek-v4.1-flash-1214`、`deepseek-r1`、
   `deepseek-v3.2-thinking`、`mimo-v2*`、`glm-5*`、`glm-4.7*` 和 `minimax*`。
+  使用 GenStudio 默认服务地址和 Messages 协议时，扩展也会为 Claude Opus 5.5 和 Sonnet 5.5 自动回传匹配的推理块。
 - `genstudio.thinkingReplayStore` 控制推理历史的保存方式。默认值为 `"localEncrypted"`。扩展使用 VS Code SecretStorage 中的密钥派生加密密钥，按条目使用 AES-256-GCM 加密后写入 `thinking-replay-v3.jsonl`。密钥存储不可用时，扩展仅在内存中保存推理历史。每份缓存最多保留 7 天，上限为 2,000 条或 16 MB。升级后，扩展会删除当前存储目录中旧版未加密的缓存。原来选择了 `"localPlaintext"` 的用户会改用加密存储。
 - `genstudio.retry`: 可重试网络错误和 HTTP 错误的重试策略。
 
@@ -237,6 +238,7 @@ VS Code 在模型发现返回配置 schema 后渲染这些控制项。修改后�
 | --- | --- | --- |
 | `kimi-k3`、`kimi-k3.1-pro`、`deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` 中的推理正文 |
 | `glm-5.3`、`glm-5.4` | Anthropic Messages | 按原顺序排列的 `thinking` 内容块，以及模型返回的签名 |
+| Claude Opus 5.5 和 Sonnet 5.5 | Anthropic Messages | 带签名的推理块（包括正文为空的块）和模型隐藏的推理块 |
 | 默认使用 Responses 的 GPT 模型 | OpenAI Responses | 模型返回的原始输出项，包括其中的加密推理内容（如有） |
 | 支持原生协议的 Gemini 模型 | Gemini GenerateContent | 普通回复或工具调用中原位置上的推理签名 `thoughtSignature` |
 
@@ -268,13 +270,13 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 
 要检查普通回复或工具调用的推理回传情况，请运行 **GenStudio: 查看诊断信息**。当前窗口的最近一次请求可能来自其他对话或后台任务。如果报告单独列出了最近一次包含助手历史消息的请求，请先查看这条记录，核对模型和协议。
 
-例如，“工具调用 2/3 轮”表示本次请求需要带回 3 轮工具调用的推理内容，实际带回了 2 轮。使用 Messages 时，报告会单独统计同时包含正文和签名的推理块。使用 Responses 时，报告统计的是带有 `encrypted_content` 的轮次。收到完整回复也可能只回传了部分推理内容。
+例如，“工具调用 2/3 轮”表示本次请求需要带回 3 轮工具调用的推理内容，实际带回了 2 轮。使用 Messages 时，报告会分别统计同时包含正文和签名的推理块，以及带签名但正文为空的推理块。使用 Responses 时，报告统计的是带有 `encrypted_content` 的轮次。收到完整回复也可能只回传了部分推理内容。
 
 ### 各协议使用的推理字段
 
 - 通过 Chat Completions 接入支持回传的 MiMo、DeepSeek、GLM、Kimi 和 Qwen 模型时，扩展会回传 `assistant.reasoning_content`。部分模型还需要单独设置保留推理历史的参数，例如 GLM 的 `thinking.clear_thinking: false`、Kimi K2.6 的 `thinking.keep: "all"` 和 Qwen 的 `preserve_thinking: true`。使用 `kimi-k3` 和 `kimi-k3.1-pro` 时，扩展会省略 `thinking.keep`。
 - 使用 MiniMax 的分离推理模式时，扩展会发送 `reasoning_split: true`，并回传 `assistant.reasoning_details`。
-- 通过 Anthropic Messages 接入时，扩展会回传原有的推理内容块和对应的签名。上表中的两款 GLM 模型还支持回传普通回复的推理内容。其他支持回传的 Messages 模型按工具调用 ID 恢复推理内容。
+- 通过 Anthropic Messages 接入时，扩展会回传原有的推理内容块和对应的签名。上表中的 GLM 和 Claude 模型支持回传普通回复和工具调用的推理内容。对 Claude，扩展需要先识别会话，再核对系统指令、工具定义、工具选择方式和此前的消息。例如，修改一条旧消息后，扩展会跳过这条消息之后的旧签名。这项功能不会改变模型的思考模式。其他支持回传的 Messages 模型按工具调用 ID 恢复推理内容。
 - 通过 Responses 接入时，扩展设置 `store: false`，每次请求都带上会话历史，省略 `previous_response_id`。启用推理回传后，扩展会从 `response.completed` 保存普通回复和工具调用的原始输出项，包括并行工具调用。匹配成功时，扩展会原样发回这些输出项，保留其中的 ID、摘要和 `encrypted_content`。对于没有匹配记录的那一轮，扩展只发送可见的历史消息和工具数据。请求中带有 `encrypted_content` 只能证明扩展已回传该字段，服务端是否用它恢复推理仍需单独确认。
 - 通过 Gemini GenerateContent 接入时，扩展会按原调用顺序一起提交并行工具的结果，保留每个工具的名称和模型返回的调用 ID（如有）。对于支持图片输入的模型，工具还可以返回 PNG、JPEG 和 WebP 图片。如果历史记录中缺少必要的工具签名，请先检查之前的工具执行结果，再新建对话。
 
@@ -305,7 +307,7 @@ VS Code 不会把您填写的分组名称传给扩展。模型视图和确认窗
 
 重启 VS Code 后，使用原来的 VS Code 配置文件运行 **GenStudio: 复制排障信息**，仍可找到近 7 天内最近 10 条失败或未完成的请求。扩展会在本机加密保存这些请求的摘要，在启动扩展、读取或写入记录时清理过期条目。安全存储不可用时，请在重载窗口前复制排障信息。
 
-运行 **GenStudio: 清除排障记录** 可以清除当前窗口的最近请求和本机为当前配置文件保存的失败记录。其他已打开窗口中的临时记录、GenStudio 输出日志、对话和推理历史不受影响。
+运行 **GenStudio: 清除排障记录** 可以清除当前窗口的最近请求和本机为当前配置文件保存的失败记录和提示词比对记录。其他已打开窗口中的临时记录、GenStudio 输出日志、对话和推理历史不受影响。
 
 每条记录使用一个本地请求 ID，列出各次尝试的 HTTP 状态、服务端返回的 Trace ID（如有）、流结束原因、工具提交情况和重试原因。即使 HTTP 状态是 200，回复也可能中断。工具调用已提交只表示扩展已将调用交给 Copilot。重复操作前，请先在对话中检查执行结果。
 
@@ -347,6 +349,12 @@ Token 数量来自服务端返回的用量。缺失的数据会单独标记。�
 
 通过 Anthropic Messages 使用 Claude 时，扩展会按名称排列工具。即使重载窗口后 VS Code 列出工具的顺序变了，扩展仍会按相同顺序发送这些工具的定义。扩展还会为工具定义、系统指令和最近两条符合条件的用户消息（包括工具结果）添加缓存标记。您可以通过**缓存读取比例**查看服务端实际复用了多少输入内容。
 
+如果 Claude 的缓存读取量为 0，请运行 **GenStudio: 查看诊断信息**，找到对应的请求。查看与同一会话中上次完成的请求相比，工具定义、工具选择方式、系统指令、推理设置或历史消息是否有变化。两次请求间隔达到 5 分钟时，缓存可能已经过期。问号表示服务端未提供可用的计数。
+
+例如，两次请求只隔了几秒，扩展仅追加了新消息，缓存读取量却降到 0。此时单凭客户端记录还无法确定原因。运行 **GenStudio: 复制排障信息**，可以将比对结果和服务端返回的 Trace ID（如有）一起提供给技术支持。
+
+为方便重载窗口后继续比对，扩展会在本机加密保存最多 50 个会话的请求指纹、时间和消息条数。比对记录不含提示词原文或签名。扩展在启动、读取或写入时清理满 24 小时的记录。选择仅在内存中保存推理历史后，扩展只在当前窗口内比对。
+
 当 VS Code 提供会话 ID 时，扩展会生成匿名标识，随 Chat Completions、Messages、Responses 和 Gemini 请求发送给网关，包括自定义网关。请求头 `session-id` 使用这个标识。通过 Responses 调用 GenStudio 公有云中适用的 GPT 模型时，扩展还会发送独立的 `prompt_cache_key`。
 
 即使选择仅在内存中保存推理历史，重启后继续原会话时，这两个标识也会保持不变。对于扩展能识别的 Copilot 会话，改由另一个窗口处理请求也不会改变标识。更换 API Key、部署、模型、协议或服务地址后，标识会随之改变。扩展不会发送原始会话 ID。能否命中缓存还取决于服务端和请求开头有多少内容保持一致。
@@ -360,7 +368,7 @@ Token 数量来自服务端返回的用量。缺失的数据会单独标记。�
 | **GenStudio: 刷新模型列表** | `genstudio.refreshModels` | 取消当前模型发现，并以可取消进度显式重试所有已解析分组。 |
 | **GenStudio: 查看诊断信息** | `genstudio.showDiagnostics` | 打开只读报告，查看本机配置、模型列表的获取情况和最近一次请求的摘要。 |
 | **GenStudio: 复制排障信息** | `genstudio.copyDiagnosticReport` | 选择一条请求，将排障信息复制到剪贴板。 |
-| **GenStudio: 清除排障记录** | `genstudio.clearDiagnosticHistory` | 清除当前窗口的最近请求和当前配置文件中保存的失败记录。 |
+| **GenStudio: 清除排障记录** | `genstudio.clearDiagnosticHistory` | 清除当前窗口的最近请求，以及当前配置文件中保存的失败记录和提示词比对记录。 |
 | **GenStudio: 测试模型连接** | `genstudio.testModelConnection` | 测试连接或模拟工具调用，两种测试都可能产生费用。 |
 | **GenStudio: 从 GenStudio 提供方列表中排除模型** | `genstudio.hideModel` | 在扩展返回模型给 VS Code 前排除所选模型 ID。 |
 | **GenStudio: 在 GenStudio 提供方列表中包含模型** | `genstudio.showModel` | 包含所选模型 ID，并覆盖匹配的隐藏模式。 |
@@ -405,6 +413,7 @@ Marketplace 清单不声明任何 `enabledApiProposals`，也不包含 proposed 
 
 更新后，请在每个已打开的 VS Code 窗口中运行 **Developer: Reload Window**。原有对话、分组和 API Key 都会保留。原来的 `InfiniAI` 分组无需改名。
 
+- **从 0.7.2 升级后继续使用 Claude**。您可以保留原来的对话。扩展从升级后的新回复开始保存推理块，无法补回旧版未保存的签名。第一次完成请求后，扩展才有记录可供下次比对。
 - **继续旧对话**。保留默认的[本机加密保存](#管理本地推理历史)设置后，即使 VS Code 改由同一配置文件下的另一个窗口处理请求，扩展也能为可识别的 Copilot 会话找回升级后保存的推理记录。0.7.0 保存的加密记录仍留在原工作区，不会自动迁入新缓存。如果模型提示缺少此前工具调用的推理内容，请新建对话。
 - **检查连接**。0.7.1 已移除聊天参与者（Chat Participant）。请在命令面板中运行 **GenStudio: 查看诊断信息** 或 **GenStudio: 测试模型连接**。您也可以在**模型**视图中[刷新模型列表并测试连接](#检查配置和测试模型连接)。
 - **从 0.7.0 之前的版本升级**。打开工作区时，扩展会清除该工作区中旧版的明文推理缓存。原有快捷键仍然有效，添加快捷键时请使用 [GenStudio 命令 ID](#命令参考)。
