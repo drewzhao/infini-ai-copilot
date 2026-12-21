@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.2] - 2026-12-21
+
+### Added
+
+- Inspect recent requests and failures in **Show Diagnostics**. **Copy Diagnostic Report** copies
+  one redacted record with per-attempt trace IDs, stream completion, tool handoffs, retry decisions
+  and reported token counts across Chat Completions, Responses, Messages and Gemini.
+- Choose **Test Tool Calling** in **Test Model Connection** to check a simulated round trip on
+  eligible models. The test can issue two billable requests and runs no real tools.
+- Opt in to short buffering or exact text matching for Gemini tool calls. Neither is enabled by default.
+
+### Changed
+
+- A complete Gemini reply missing its first required tool signature can be retried once before
+  any output is delivered, within the retry limit. Failed responses stay out of replay history.
+  The extension distinguishes missing historical signatures from invalid incoming calls and
+  offers diagnostic actions. It never moves signatures between parts.
+- Stop when delivery to Copilot cannot be confirmed. Check the chat before repeating a tool action.
+
 ## [0.7.1] - 2026-12-19
 
 **Upgrading from 0.7.0?** Reload each open VS Code window. Your provider groups, API keys and chats

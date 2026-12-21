@@ -36,8 +36,8 @@ Primary runtime surfaces:
 - `src/windowReplay.ts` selects the Copilot profile cache or the workspace cache. `src/replayIdentity.ts`, `src/replayFingerprint.ts`, `src/replayEncryption.ts` and `src/thinkingReplayStore.ts` bind reasoning to the matching conversation and protect persisted records.
 - `src/agentEligibility.ts`: pure exact-ID Agent eligibility override handling used by the Models view.
 - `src/grayLanguageModelMetadata.ts`: centralized Stable-runtime metadata bridge for picker controls and Agents/BYOK.
-- `src/diagnostics.ts` renders a read-only report from local state.
-- `src/testConnection.ts` confirms and tests the selected model through its configured protocol and provider group.
+- `src/diagnostics.ts` renders a read-only report from local state. `src/streamDiagnostics.ts` observes the incoming stream, `src/requestDiagnostics.ts` tracks attempts and delivery, and `src/requestReport.ts` formats the selected record.
+- `src/testConnection.ts` confirms and tests the selected model through its configured protocol and provider group. `src/toolProbe.ts` simulates a tool round trip.
 - `src/route.ts` resolves the protocol and endpoint for each model. `src/providerProfile.ts` derives service URLs and `src/deployments.ts` manages additional accounts and their route preferences.
 - `src/sse.ts`: shared cancellation-aware SSE reader.
 - `src/openai`, `src/responses`, `src/anthropic` and `src/vertex` convert messages and process streamed responses.
@@ -45,15 +45,17 @@ Primary runtime surfaces:
 The extension provides six ways to work with GenStudio in VS Code.
 
 1. The GenStudio language model provider registered under the existing vendor ID `infiniai` to preserve VS Code provider groups and their stored credentials.
-2. **GenStudio: Show Diagnostics** and **GenStudio: Test Model Connection** in the Command Palette and Models view.
+2. **GenStudio: Show Diagnostics**, **GenStudio: Copy Diagnostic Report** and **GenStudio: Test Model Connection** in the Command Palette and Models view.
 3. A GenStudio Models tree for discovery status, provider visibility, Agent eligibility, and route controls.
 4. A local usage dashboard with token-weighted prompt cache metrics, CSV export and confirmed reset.
 5. **GenStudio: Manage Thinking Replay Cache** for storage details, storage mode and scoped cleanup.
 6. **GenStudio: Manage Deployments and Accounts** for adding gateways, replacing keys and removing deployments.
 
 Keep diagnostics offline. Use cached discovery results for the report. Ask for confirmation before each connection
-test, including tests from the model context menu. Use a fixed prompt without chat history or tools and keep
-the selected provider group, protocol and credentials together.
+test, including tests from the model context menu. Keep the selected provider group, protocol and credentials
+together. The basic test sends a fixed prompt without tools. The separate tool test may send two billable
+requests using a synthetic tool and a random result. Never execute a real tool or send user files or chat
+history in either test.
 
 ## Stable API Guardrails
 
@@ -115,6 +117,7 @@ Use the shared log helpers from `src/utils.ts`. Logs must not include:
 - API keys
 - auth headers
 - prompts
+- reasoning, signatures, tool arguments or buffered text
 - tool results
 - image data URLs
 - full request or response bodies
@@ -125,12 +128,18 @@ Prefer structured operational details: request id, model id, transport, endpoint
 
 All provider network calls must accept a VS Code `CancellationToken` and pass it through an `AbortController`.
 
-Retry only:
+Allow transport retries only for these failures.
 
 - network failures before streaming starts
 - HTTP `408`, `429`, `500`, `502`, `503`, `504`
 
-Do not retry after any response part has streamed. Respect `Retry-After` when present. Treat `max_attempts` as the total number of attempts, not the number of retries.
+Stop transport retries once streaming starts. Respect `Retry-After` when present. Count each attempt against `max_attempts`.
+
+For Gemini, `src/vertex/retry.ts` separately permits one regeneration when a complete `STOP` response lacks the
+first required tool signature. The default policy requires that no output has reached Copilot. Only the opt-in
+`matchPrefix` policy may accept previously displayed text, and the replacement must reproduce it exactly.
+Never retry a missing signature after a tool handoff attempt, uncertain delivery, cancellation or during
+long decode. Never move a signature between parts or save a failed reply for replay.
 
 ## Tests
 

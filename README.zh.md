@@ -1,12 +1,12 @@
 # GenStudio Provider for Copilot
 
-[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.1 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md) · 2026-12-19
+[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.2 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md) · 2026-12-21
 
 在 VS Code 中添加 GenStudio API Key 后，您可以在 Chat 中向模型提问，也可以让 Agent 读取和修改项目文件。
 
 重启 VS Code 后，您可以打开原来的对话继续工作。使用[支持推理回传的模型](#为思考模型避免-http-400)时，扩展会把与此前回复和工具调用相匹配的推理内容发回模型，无需设置系统环境变量。
 
-**升级到 0.7.1** 后，原有分组和 API Key 仍然有效。有关继续旧对话和使用新命令的说明，请参见[从旧版本升级](#从旧版本升级)。
+**升级到 0.7.2** 后，原有分组和 API Key 仍然有效。有关继续旧对话和使用新命令的说明，请参见[从旧版本升级](#从旧版本升级)。
 
 ## 文档导航
 
@@ -273,7 +273,7 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 - 使用 MiniMax 的分离推理模式时，扩展会发送 `reasoning_split: true`，并回传 `assistant.reasoning_details`。
 - 通过 Anthropic Messages 接入时，扩展会回传原有的推理内容块和对应的签名。上表中的两款 GLM 模型还支持回传普通回复的推理内容。其他支持回传的 Messages 模型按工具调用 ID 恢复推理内容。
 - 通过 Responses 接入时，扩展设置 `store: false`，每次请求都带上会话历史，省略 `previous_response_id`。启用推理回传后，扩展会从 `response.completed` 保存普通回复和工具调用的原始输出项，包括并行工具调用。匹配成功时，扩展会原样发回这些输出项，保留其中的 ID、摘要和 `encrypted_content`。对于没有匹配记录的那一轮，扩展只发送可见的历史消息和工具数据。请求中带有 `encrypted_content` 只能证明扩展已回传该字段，服务端是否用它恢复推理仍需单独确认。
-- 通过 Gemini GenerateContent 接入时，扩展会按原调用顺序一起提交并行工具的结果，保留每个工具的名称和模型返回的调用 ID（如有）。对于支持图片输入的模型，工具还可以返回 PNG、JPEG 和 WebP 图片。如果缺少必要的工具签名，请新建对话。在 GenStudio 公有云上，如果服务端明确拒绝普通回复中的空文本，且已开启重试，扩展会省略这类空文本及其签名后重试一次。所有工具签名和本地原始历史都会保留。您可以在**查看诊断信息**中检查省略的签名数量。
+- 通过 Gemini GenerateContent 接入时，扩展会按原调用顺序一起提交并行工具的结果，保留每个工具的名称和模型返回的调用 ID（如有）。对于支持图片输入的模型，工具还可以返回 PNG、JPEG 和 WebP 图片。如果历史记录中缺少必要的工具签名，请先检查之前的工具执行结果，再新建对话。在 GenStudio 公有云上，如果服务端明确拒绝普通回复中的空文本，且已开启重试，扩展会省略这类空文本及其签名后重试一次。所有工具签名和本地原始历史都会保留。您可以在**查看诊断信息**中检查省略的签名数量。
 
 ## 检查配置和测试模型连接
 
@@ -286,11 +286,32 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 1. 运行 **GenStudio: 刷新模型列表**，重新获取各分组的模型。如果刷新失败，扩展会保留上次成功获取的列表。您可以从错误提示中打开模型管理窗口或查看日志。
 2. 在**模型**视图中，将鼠标指针移到模型名称上，查看分组、协议、Agent 可用性、图片输入支持情况和输入输出长度限制。
 3. 右键点击目标模型，选择**测试模型连接**。也可以在命令面板中运行 **GenStudio: 测试模型连接**，从列表中选择可见的模型。
-4. 核对分组和协议后确认。扩展会向所选模型发送一条简短的请求，可能产生费用。请求不包含对话历史或文件。
+4. 核对分组和协议后，选择**测试连接**，发送一条简短请求。已启用工具调用的模型还可以选择**测试工具调用**，检查模型能否请求调用模拟工具，并准确复述工具返回的随机值。工具测试最多发送两条请求。两种测试都可能产生费用，不会运行实际工具，也不会发送您的文件或对话历史。
 
 VS Code 不会把您填写的分组名称传给扩展。模型视图和确认窗口可能显示“提供方配置 1”这样的编号。使用多个账号时，请从模型视图中右键点击相应分组的模型，避免选错账号。
 
-测试通过表示接口接受了请求。使用 Gemini 原生协议时，扩展还会确认收到了完整的流式文本回复。要检查工具调用，请让 Agent 读取一个文件。
+**测试连接**通过表示接口接受了请求。使用 Gemini 原生协议时，扩展还会检查是否收到了完整的流式文本回复。**测试工具调用**通过表示模型完成了一次模拟调用，实际运行工具仍需相应权限。
+
+### 排查回复中断
+
+在发生中断的窗口中运行 **GenStudio: 复制排障信息**，根据时间、模型和协议选择请求。扩展只将选中请求的排障信息复制到剪贴板，不会自动上传。分享前，请确认模型和请求 ID 可以公开。
+
+**查看诊断信息**列出当前窗口最近 50 次对话请求（含后台请求），另外保留最近 10 次失败或未完成的请求。重载窗口后，这两份列表会清空。GenStudio 输出日志也会记录请求摘要。
+
+每条记录使用一个本地请求 ID，列出各次尝试的 HTTP 状态、服务端返回的 Trace ID（如有）、流结束原因、工具提交情况和重试原因。即使 HTTP 状态是 200，回复也可能中断。工具调用已提交只表示扩展已将调用交给 Copilot。重复操作前，请先在对话中检查执行结果。
+
+Token 数量来自服务端返回的用量。缺失的数据会单独标记。一次失败的重试会同时出现在失败和重试两项中，查看合计请用 `usage.all`。这份统计可能包含已丢弃的输出，实际费用以账单为准。排障信息不含提示词、工具参数、工具结果或签名原文。
+
+### 处理 Gemini 工具调用缺少签名的问题
+
+每次 Gemini 请求调用工具时，扩展会在提交工具调用前检查首个调用的签名。如果缺少必要的签名，默认的 `safe` 策略仅在收到 `STOP` 且尚未向 Copilot 输出任何内容时自动重试一次。扩展会丢弃失败的回复，保留其他签名的原始位置。生成超长回复、取消请求、已经提交过工具调用或无法确认交付状态时，不会因缺少签名而重试。
+
+自动重试受 `genstudio.retry.max_attempts` 限制，可能产生额外费用。要关闭签名重试，请在用户设置中将 `genstudio.gemini.signatureRetry` 设为 `off`。
+
+模型经常先说一段话再请求调用工具时，可以在用户设置中尝试以下实验功能。
+
+- `genstudio.gemini.toolBufferMs` 默认为 `0`，立即显示回复。设为 `1000` 或 `2000` 时，扩展会暂存开头最多 4 KiB 的内容，最长等待 1 秒或 2 秒。正常回复也可能晚一点显示。
+- 将 `genstudio.gemini.signatureRetry` 设为 `matchPrefix` 后，如果只显示了不超过 4 KiB 的纯文字，扩展也可以重试一次。重试的回复必须以完全相同的文字开头，扩展会跳过已显示的部分。如果开头不同、过早结束或超出比对上限，扩展会停止，不提交本轮工具调用。
 
 ## 管理本地推理历史
 
@@ -321,7 +342,8 @@ VS Code 不会把您填写的分组名称传给扩展。模型视图和确认窗
 | --- | --- | --- |
 | **GenStudio: 刷新模型列表** | `genstudio.refreshModels` | 取消当前模型发现，并以可取消进度显式重试所有已解析分组。 |
 | **GenStudio: 查看诊断信息** | `genstudio.showDiagnostics` | 打开只读报告，查看本机配置、模型列表的获取情况和最近一次请求的摘要。 |
-| **GenStudio: 测试模型连接** | `genstudio.testModelConnection` | 确认后向所选模型发送简短请求，可能产生费用。 |
+| **GenStudio: 复制排障信息** | `genstudio.copyDiagnosticReport` | 选择一条请求，将排障信息复制到剪贴板。 |
+| **GenStudio: 测试模型连接** | `genstudio.testModelConnection` | 测试连接或模拟工具调用，两种测试都可能产生费用。 |
 | **GenStudio: 从 GenStudio 提供方列表中排除模型** | `genstudio.hideModel` | 在扩展返回模型给 VS Code 前排除所选模型 ID。 |
 | **GenStudio: 在 GenStudio 提供方列表中包含模型** | `genstudio.showModel` | 包含所选模型 ID，并覆盖匹配的隐藏模式。 |
 | **GenStudio: 重置 GenStudio 提供方模型筛选** | `genstudio.showAllModels` | 清除显式包含、排除和隐藏模式，使所有已发现模型在提供方层可见。 |
