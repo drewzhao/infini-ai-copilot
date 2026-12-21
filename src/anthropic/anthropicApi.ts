@@ -1,4 +1,5 @@
 import { replayProtocol } from "../verifiedReplay";
+import { isClaudeModel } from "./promptCaching";
 import { messagesUsage } from "../usageMetrics";
 import * as vscode from "vscode";
 import {
@@ -12,6 +13,7 @@ import type { GenStudioModelInfo } from "../types";
 
 import type {
 	AnthropicMessage,
+	SystemBlock,
 	AnthropicRequestBody,
 	AnthropicContentBlock,
 	AnthropicToolUseBlock,
@@ -75,8 +77,13 @@ export interface AnthropicApiOptions {
 	readonly emitThinkingParts?: boolean;
 }
 
+interface MessageConversionOptions {
+	includeReasoningInRequest: boolean;
+	supportParameters: string;
+	joinAssistantFragments?: boolean;
+}
+
 export class AnthropicApi extends CommonApi {
-	private _systemContent: string | undefined;
 	private readonly thinkingReplayStore?: ThinkingReplayStore;
 	private readonly pendingThinkingTurn?: PendingThinkingTurn;
 	private readonly emitThinkingParts: boolean;
@@ -92,16 +99,20 @@ export class AnthropicApi extends CommonApi {
 		this.emitThinkingParts = options.emitThinkingParts ?? true;
 	}
 
-	/**
-	 * Convert VS Code chat messages to Anthropic message format.
-	 * @param messages The VS Code chat messages to convert.
-	 * @param modelConfig model configuration that may affect message conversion.
-	 * @returns Anthropic-compatible messages array.
-	 */
 	convertMessages(
 		messages: readonly LanguageModelChatRequestMessage[],
-		modelConfig: { includeReasoningInRequest: boolean; supportParameters: string; joinAssistantFragments?: boolean }
+		modelConfig: MessageConversionOptions
 	): AnthropicMessage[] {
+		return this.convertInput(messages, modelConfig).messages;
+	}
+
+	// Conversion and streaming use different instances. Keep all instructions
+	// with their request, including when replay replaces the message array.
+	convertInput(
+		messages: readonly LanguageModelChatRequestMessage[],
+		modelConfig: MessageConversionOptions
+	): Pick<AnthropicRequestBody, "system" | "messages"> {
+		const system: SystemBlock[] = [];
 		const out: AnthropicMessage[] = [];
 		const ThinkingPartCtor = modelConfig.includeReasoningInRequest ? getThinkingPartCtor() : undefined;
 
@@ -149,7 +160,7 @@ export class AnthropicApi extends CommonApi {
 			// Handle system messages separately (Anthropic uses top-level system field)
 			if (role === "system") {
 				if (textParts.length > 0) {
-					this._systemContent = textParts.join("\n");
+					system.push({ type: "text", text: textParts.join("\n") });
 				}
 				continue;
 			}
@@ -207,70 +218,7 @@ export class AnthropicApi extends CommonApi {
 			}
 		}
 
-		// 为关键消息添加缓存控制
-		// Anthropic 的缓存策略：在长上下文的末尾标记缓存点。最多支持 4 个缓存点。
-
-		// 1. 识别所有潜在的缓存候选消息
-		const cacheCandidates: number[] = [];
-		for (let i = 0; i < out.length; i++) {
-			const msg = out[i];
-			if (!Array.isArray(msg.content) || msg.content.length === 0) {
-				continue;
-			}
-
-			// 策略1：缓存前几条用户消息（通常包含重要上下文）
-			const shouldCacheEarlyUserMessage = msg.role === "user" && i < 2;
-
-			// 策略2：缓存包含大量文本内容的消息（如代码上下文）
-			const totalTextLength = msg.content
-				.filter((block) => block.type === "text")
-				.reduce((sum, block) => sum + ((block as any).text?.length || 0), 0);
-			const shouldCacheLongContent = totalTextLength > 1024;
-
-			if (shouldCacheEarlyUserMessage || shouldCacheLongContent) {
-				cacheCandidates.push(i);
-			}
-		}
-
-		// 2. 确定可用配额并选择缓存点
-		// System 消息如果在 prepareRequestBody 中被使用了，会占用 1 个配额
-		const systemTakesCache = !!this._systemContent;
-		const maxMessagesWithCache = systemTakesCache ? 3 : 4;
-
-		// 优先保留最后的缓存点以最大化前缀复用
-		const indicesToCache = new Set(cacheCandidates.slice(-maxMessagesWithCache));
-
-		// 3. 应用缓存控制
-		const messagesWithCache = out.map((msg, index) => {
-			if (indicesToCache.has(index) && Array.isArray(msg.content) && msg.content.length > 0) {
-				const contentBlocks = [...msg.content];
-				// 尝试在最后一个支持缓存的 block 上添加标记
-				// 注意：Thinking block 目前可能不支持，所以要找到最后一个支持的类型
-				let targetBlockIndex = -1;
-				for (let i = contentBlocks.length - 1; i >= 0; i--) {
-					const block = contentBlocks[i];
-					if (
-						block.type === "text" ||
-						block.type === "image" ||
-						block.type === "tool_use" ||
-						block.type === "tool_result"
-					) {
-						targetBlockIndex = i;
-						break;
-					}
-				}
-
-				if (targetBlockIndex !== -1) {
-					const targetBlock = contentBlocks[targetBlockIndex];
-					(targetBlock as any).cache_control = { type: "ephemeral" };
-				}
-
-				return { ...msg, content: contentBlocks };
-			}
-			return msg;
-		});
-
-		return messagesWithCache;
+		return system.length ? { system, messages: out } : { messages: out };
 	}
 
 	prepareRequestBody(
@@ -282,46 +230,13 @@ export class AnthropicApi extends CommonApi {
 		const arb = rb as AnthropicRequestBody;
 		// Keep the original VS Code message boundaries for persisted replay keys.
 		arb.messages = groupToolResults(arb.messages);
-		// Set max_tokens (required for Anthropic)
-		// if (um?.max_tokens !== undefined) {
-		// 	arb.max_tokens = um.max_tokens;
-		// }
-
-		// Add system content if we extracted it with cache control
-		if (this._systemContent) {
-			// 使用结构化 system 格式以支持缓存
-			arb.system = [
-				{
-					type: "text",
-					text: this._systemContent,
-					cache_control: { type: "ephemeral" }, // System 消息总是缓存
-				},
-			];
-		}
-
-		// Add temperature
-		// const oTemperature = options.modelOptions?.temperature ?? 0;
-		// const temperature = um?.temperature ?? oTemperature;
-		// arb.temperature = temperature;
-		// if (um && um.temperature === null) {
-		// 	delete arb.temperature;
-		// }
-
-		// // Add top_p if configured
-		// if (um?.top_p !== undefined && um.top_p !== null) {
-		// 	arb.top_p = um.top_p;
-		// }
-
-		// // Add top_k if configured
-		// if (um?.top_k !== undefined) {
-		// 	arb.top_k = um.top_k;
-		// }
 
 		const modelId = um?.id ?? (typeof arb.model === "string" ? arb.model : "");
 		const reasoningProfile = resolveReasoningDialectProfile({ modelId, transport: "anthropic" });
 
 		// Add tools configuration
-		const toolConfig = convertToolsToOpenAI(options, undefined, replayProtocol(modelId) === "anthropic");
+		const stableDefinitions = isClaudeModel(modelId) || replayProtocol(modelId) === "anthropic";
+		const toolConfig = convertToolsToOpenAI(options, undefined, stableDefinitions);
 		if (toolConfig.tools) {
 			const tools = reasoningProfile.family === "kimi" ? sanitizeKimiOpenAITools(toolConfig.tools) : toolConfig.tools;
 			// Convert OpenAI tool definitions to Anthropic format

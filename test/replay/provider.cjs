@@ -34,7 +34,7 @@ const vscode = {
 	CancellationError: class extends Error {},
 	ThemeIcon: class {},
 	ThemeColor: class {},
-	LanguageModelChatMessageRole: { User: 1, Assistant: 2 },
+	LanguageModelChatMessageRole: { User: 1, Assistant: 2, System: 3 },
 	LanguageModelChatToolMode: { Auto: 1, Required: 2 },
 	LanguageModelTextPart: class {
 		constructor(value) {

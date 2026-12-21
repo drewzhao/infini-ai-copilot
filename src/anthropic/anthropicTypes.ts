@@ -97,6 +97,7 @@ export interface AnthropicRequestBody {
 }
 
 export interface AnthropicToolDefinition {
+	cache_control?: CacheControl;
 	name: string;
 	description?: string;
 	input_schema?: object;

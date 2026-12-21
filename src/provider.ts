@@ -17,6 +17,7 @@ import {
 } from "vscode";
 
 import { AnthropicApi } from "./anthropic/anthropicApi";
+import { withPromptCaching } from "./anthropic/promptCaching";
 import type {
 	AnthropicContentBlock,
 	AnthropicMessage,
@@ -1643,7 +1644,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			settings: { disabled: disableThinkingPatterns, enabledReplay: roundTripPatterns },
 		} = policy;
 		const converter = new AnthropicApi();
-		const anthropicMessages = converter.convertMessages(messages, {
+		const { messages: anthropicMessages, system } = converter.convertInput(messages, {
 			includeReasoningInRequest: false,
 			supportParameters: "",
 			joinAssistantFragments: reasoningProfile.replayScope === "all-assistant-messages",
@@ -1729,6 +1730,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			});
 			let requestBody: AnthropicRequestBody = {
 				model: model.id,
+				...(system && { system }),
 				messages: requestMessages,
 				stream: true,
 				max_tokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
@@ -1739,6 +1741,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				options,
 				policy.providerMaxOutput ?? model.maxOutputTokens
 			);
+			// Place breakpoints on the final wire layout, after replay and parallel result grouping.
+			requestBody = withPromptCaching(requestBody);
 			if (suppressResponseThinking) {
 				applyReasoningRequestControls(requestBody as unknown as Record<string, unknown>, reasoningProfile, {
 					thinkingMode: "disabled",

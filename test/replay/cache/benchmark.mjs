@@ -31,7 +31,8 @@ async function trial(model, scenario, run, live) {
 	const transport = model.startsWith("glm-") ? "anthropic" : "openai";
 	const protocol = transport === "anthropic" ? "messages" : "chat";
 	const path = protocol === "chat" ? "/v1/chat/completions" : "/v1/messages";
-	const history = [{ role: 0, content: [new host.LanguageModelTextPart(systemPrompt())] }];
+	const instructions = systemPrompt();
+	const history = [{ role: host.LanguageModelChatMessageRole.System, content: [new host.LanguageModelTextPart(instructions)] }];
 	const ledger = [],
 		rows = [],
 		probes = new Map();
@@ -54,6 +55,9 @@ async function trial(model, scenario, run, live) {
 		if (String(url) !== baseUrl + path || init.method !== "POST") throw Error("route");
 		const body = JSON.parse(init.body);
 		if (body.model !== model || session === undefined) throw Error("model");
+		if (protocol === "messages" && (body.system?.[0]?.text !== instructions || !body.system[0].cache_control)) {
+			throw Error("missing system prefix");
+		}
 		current.replay = verifyHistory(body.messages, protocol, ledger);
 		if (current.replay.turnErrors) throw Error("history");
 		// Negative control is applied only to the outgoing wire copy.
