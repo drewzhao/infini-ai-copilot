@@ -20,9 +20,15 @@ saved by 0.7.3. The extension cannot recover signatures that earlier versions di
   and redacted blocks in their original positions. Editing a message prevents reuse of signatures
   for later replies. Changing the system instructions, tool definitions or tool choice also
   prevents reuse.
-- Use **GenStudio: Show Diagnostics** to check Claude cache reads and writes, the time between
-  requests and what changed in the same conversation. A zero read alone cannot establish why
-  the service missed the cache. **GenStudio: Copy Diagnostic Report** includes the comparison.
+- Restore ordinary replies as well as tool calls over Messages for Kimi K3, K3.1 Pro,
+  MiniMax M4 and M2.7. The extension keeps thinking blocks with or without signatures
+  and sends tool definitions in a consistent order after restart. Older chats can continue
+  with previously saved tool turns. Missing ordinary thinking cannot be reconstructed.
+- Use **GenStudio: Show Diagnostics** to compare requests for any model using Anthropic Messages.
+  Check replay counts separately for ordinary replies and tool calls.
+  Check cache reads and writes, the request interval and changes to the conversation prefix.
+  A zero read alone cannot establish why the service missed the cache.
+  **GenStudio: Copy Diagnostic Report** includes the comparison.
 - Compare requests across reloads using locally encrypted fingerprints, timestamps and message
   counts. The extension keeps up to 50 sessions and prunes entries at 24 hours. Memory-only mode
   limits comparisons to the current window. **GenStudio: Clear Diagnostic History** removes saved

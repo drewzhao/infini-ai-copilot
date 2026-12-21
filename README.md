@@ -8,7 +8,12 @@ you reopen the same chat after restarting VS Code. No system environment variabl
 
 **New in 0.7.3** · When you resume a Claude Opus 5.5 or Sonnet 5.5 chat over Anthropic Messages,
 the extension can restore [signed thinking blocks](#replay-fields-by-protocol) from earlier replies
-and tool calls. If the service reports zero cache reads, use **GenStudio: Show Diagnostics** to
+and tool calls. Kimi K3, K3.1 Pro, MiniMax M4 and M2.7 now also replay ordinary replies over
+Messages, including signatures when available. Earlier versions saved only tool turns for these
+four models, so ordinary reasoning is available starting with new replies.
+
+For any model using Anthropic Messages, use **GenStudio: Show Diagnostics** to check replay
+counts separately for ordinary replies and tool calls and to
 [check what changed between requests](#review-or-remove-local-usage-records).
 
 See [upgrade instructions](#upgrade-from-an-older-version) for existing installations.
@@ -335,7 +340,7 @@ back in the format the model expects. The following replay settings apply to the
 | Model | Protocol | What the extension can replay |
 | --- | --- | --- |
 | `kimi-k3`, `kimi-k3.1-pro`, `deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` for ordinary replies and tool calls |
-| `glm-5.3`, `glm-5.4` | Anthropic Messages | Ordered `thinking` blocks and their signatures, when present, for ordinary replies and tool calls |
+| `glm-5.3`, `glm-5.4`, `kimi-k3`, `kimi-k3.1-pro`, `minimax-m4`, `minimax-m2.7` | Anthropic Messages | Ordered `thinking` blocks and their signatures, when present, for ordinary replies and tool calls |
 | Claude Opus 5.5 and Sonnet 5.5 | Anthropic Messages | Signed thinking blocks, including those with empty text, and redacted blocks |
 | GPT models that default to Responses | OpenAI Responses | Original output items, including `encrypted_content` when returned with a reply or tool call |
 | Supported Gemini models | Gemini GenerateContent | `thoughtSignature` on the original text or function call part |
@@ -379,7 +384,7 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
   omit `thinking.keep`.
 - MiniMax split profiles use `reasoning_split: true` and replay `assistant.reasoning_details`.
 - Anthropic Messages uses the original thinking blocks and any matching signatures. The extension restores
-  ordinary replies and tool calls on the GLM and Claude models in the table. For Claude, the extension needs
+  ordinary replies and tool calls for the Messages entries in the table. For Claude, the extension needs
   a conversation ID and matching system instructions, tool definitions, tool choice and earlier messages.
   Editing an earlier message prevents reuse of signatures for replies that followed it. The extension leaves
   the model's thinking mode unchanged. Other supported Messages profiles use tool call IDs.
@@ -543,12 +548,14 @@ the same tools in a different order after a reload, the request still starts wit
 The extension marks tools, system instructions and up to two recent user messages or tool results
 for prompt caching. You can check **Cache read share** to see how much input the service reused.
 
-If Claude reports zero cache reads, open **GenStudio: Show Diagnostics** and find the request.
-The extension compares it with the last completed request in the same chat. Check for changes to tools,
-system instructions, reasoning settings or earlier messages. A gap of five minutes or more suggests possible
-expiry. A question mark means a count was unavailable. For example, if the extension only appended messages and
-the cache read dropped to zero within seconds, the cause is still unknown. Use **GenStudio: Copy Diagnostic Report**
-to share the comparison and available trace IDs with support.
+For any model using Anthropic Messages, open **GenStudio: Show Diagnostics** to compare a request
+with the last completed request for that model in the same chat. Check for changes to tools, tool choice,
+system instructions, reasoning settings or earlier messages. A question mark means the service did not
+report a usable count. Only Claude requests show a possible expiry after a gap of five minutes or more.
+
+For example, if only new messages were appended and cache reads dropped to zero within seconds, the
+cause is still unknown. Use **GenStudio: Copy Diagnostic Report** to share the comparison and available
+trace IDs with support.
 
 For comparisons across reloads, the extension encrypts fingerprints, timestamps and message counts locally
 for up to 50 sessions. It discards records aged 24 hours or more on activation, read or write. These records
