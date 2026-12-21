@@ -11,8 +11,18 @@ import {
 } from "./replayFingerprint";
 import type { OpenAIChatMessage, ProviderReasoningDetail } from "./openai/openaiTypes";
 import type { ReasoningDialectProfile, ReplayCarrier } from "./reasoningDialect";
-import type { AnthropicContentBlock, AnthropicMessage, AnthropicToolUseBlock } from "./anthropic/anthropicTypes";
-import { anthropicReplayPrefix, restoreAnthropicBlocks, type StoredAnthropicThinkingBlock } from "./anthropicReplay";
+import type {
+	AnthropicContentBlock,
+	AnthropicMessage,
+	AnthropicRequestBody,
+	AnthropicToolUseBlock,
+} from "./anthropic/anthropicTypes";
+import {
+	anthropicReplayPrefix,
+	restoreAnthropicBlocks,
+	signedMessagesPrefix,
+	type StoredAnthropicThinkingBlock,
+} from "./anthropicReplay";
 import type { StoredReplayCarrier, ThinkingReplayEntry, ThinkingReplayStore } from "./thinkingReplayStore";
 import { buildOpenAIAssistantReplayKey, isStoredReplayCarrier } from "./thinkingReplayStore";
 
@@ -406,6 +416,7 @@ function anthropicReplayBlocks(
 }
 
 export function applyAnthropicThinkingReplay(input: {
+	readonly signedContext?: Pick<AnthropicRequestBody, "tools" | "system" | "tool_choice">;
 	readonly modelId: string;
 	readonly profile?: ReasoningDialectProfile;
 	readonly messages: readonly AnthropicMessage[];
@@ -424,15 +435,18 @@ export function applyAnthropicThinkingReplay(input: {
 	const prefixes = new Map<number, ReplayPrefix>();
 	const replayOrdinary =
 		input.allowAssistantLookup !== false && input.profile?.replayScope === "all-assistant-messages";
-	if (replayOrdinary || needsToolHistory(input.replayScopeKey)) {
+	const signed = input.signedContext && signedMessagesPrefix(input.signedContext);
+	if (!signed && (replayOrdinary || needsToolHistory(input.replayScopeKey))) {
 		anthropicReplayPrefix(input.messages, prefixes);
 	}
-	const capturePrefix = restoreSearchPrefixes(
-		input.messages,
-		prefixes,
-		anthropicReplayPrefix,
-		verifySearch(input, "anthropic_thinking_block")
-	);
+	const searchPrefix = signed
+		? undefined
+		: restoreSearchPrefixes(
+				input.messages,
+				prefixes,
+				anthropicReplayPrefix,
+				verifySearch(input, "anthropic_thinking_block")
+			);
 	const lookupScope = {
 		modelId: input.modelId,
 		replayScopeKey: input.replayScopeKey,
@@ -440,7 +454,7 @@ export function applyAnthropicThinkingReplay(input: {
 		carrier: "anthropic_thinking_block" as const,
 	};
 
-	const messages = input.messages.map((message, messageIndex) => {
+	const restore = (message: AnthropicMessage, messageIndex: number): AnthropicMessage => {
 		const clonedContent = Array.isArray(message.content) ? message.content.map(cloneAnthropicBlock) : message.content;
 		const clonedMessage: AnthropicMessage = { ...message, content: clonedContent };
 		if (message.role !== "assistant") {
@@ -527,7 +541,14 @@ export function applyAnthropicThinkingReplay(input: {
 		}
 		replayedCount++;
 		return { ...clonedMessage, content: restored };
+	};
+	const messages = input.messages.map((message, index) => {
+		if (signed && message.role === "assistant") prefixes.set(index, signed.current());
+		const replayed = restore(message, index);
+		signed?.append(replayed);
+		return replayed;
 	});
+	const capturePrefix = signed?.current() ?? searchPrefix;
 
 	return {
 		...(capturePrefix ? { capturePrefix } : {}),

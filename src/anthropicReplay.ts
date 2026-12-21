@@ -1,7 +1,9 @@
+import { createHash } from "crypto";
 import { replayPrefixes, type ReplayPrefix, stableValue } from "./replayFingerprint";
 import type {
 	AnthropicContentBlock,
 	AnthropicMessage,
+	AnthropicRequestBody,
 	AnthropicRedactedThinkingBlock,
 	AnthropicThinkingBlock,
 } from "./anthropic/anthropicTypes";
@@ -82,6 +84,24 @@ export function anthropicReplayPrefix(
 
 export function buildAnthropicReplayHistoryKey(messages: readonly AnthropicMessage[]): string {
 	return anthropicReplayPrefix(messages).historyKey;
+}
+
+// Claude signatures can depend on the entire prompt. Hash the ordered request
+// *before* cache breakpoints move. Include earlier restored blocks, so a missing
+// or ambiguous record cannot authorize a later signature from a different prefix.
+export function signedMessagesPrefix(context: Pick<AnthropicRequestBody, "tools" | "system" | "tool_choice">) {
+	const hash = createHash("sha256")
+		.update("claude-signed-v1")
+		.update(JSON.stringify([context.tools, context.system, context.tool_choice]));
+	return {
+		append(message: AnthropicMessage) {
+			hash.update(JSON.stringify(message));
+		},
+		current(): ReplayPrefix {
+			const historyKey = hash.copy().digest("hex");
+			return { historyKey, toolHistoryKey: historyKey };
+		},
+	};
 }
 
 /** Restore in original order without ever forwarding the local index or copying untrusted extra fields. */

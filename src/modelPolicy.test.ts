@@ -91,6 +91,38 @@ describe("Model policy", () => {
 		}
 	});
 
+	it("restores signed Claude replies only on reviewed cloud Messages routes without forcing thinking", () => {
+		for (const family of ["opus", "sonnet"]) {
+			const m = raw(`claude-${family}-5-5`);
+			const policy = resolveModelPolicy(m, m, messages, settings);
+			assert.equal(policy.hasReplayProfile, true);
+			assert.equal(policy.profile.replayRisk, "anthropic-signed-best-effort");
+			assert.equal(policy.profile.allowsMissingReplayPayload, true);
+			assert.equal(policy.profile.replayScope, "all-assistant-messages");
+			assert.equal(policy.profile.currentTurnControl.kind, "none");
+			assert.equal(policy.profile.canEnableThinking, false);
+			assert.equal(resolveReplayControls(policy).enabled, true);
+			assert.equal(resolveReplayControls(policy, "disabled").enabled, false);
+			assert.equal(
+				resolveReplayControls({ ...policy, settings: { ...settings, enabledReplay: ["*"], explicitDisable: true } })
+					.enabled,
+				false
+			);
+			const denied = { ...m, protocolCapabilities: { anthropic: { reasoning: false } } };
+			for (const other of [
+				resolveModelPolicy(denied, denied, messages, settings),
+				resolveModelPolicy(m, m, messages, settings, false),
+				resolveModelPolicy(m, m, { ...messages, baseUrl: "https://private.invalid" }, settings),
+				resolveModelPolicy(m, raw(m.id + "-test"), messages, settings),
+				resolveModelPolicy(m, raw("claude-example"), messages, settings),
+			]) {
+				assert.equal(other.hasReplayProfile, false);
+				assert.equal(resolveReplayControls(other).enabled, false);
+			}
+			assert.equal(resolveModelPolicy(m, m, chat, settings).hasReplayProfile, false);
+		}
+	});
+
 	it("limits native Gemini tools, images and verified replay to reviewed cloud pairs", () => {
 		const vertex: ModelRoute = {
 			transport: "vertex",

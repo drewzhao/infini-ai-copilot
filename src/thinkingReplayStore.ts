@@ -647,9 +647,16 @@ export class ThinkingReplayStore {
 		pending.redactedThinkingChunks.push(data);
 	}
 
+	discardAnthropicBlocks(turnId: string): void {
+		const pending = this.pending.get(turnId);
+		if (!pending || pending.carrier !== "anthropic_thinking_block") return;
+		pending.anthropicBlocks.length = 0;
+		pending.observedWithoutReplayPayload = true;
+	}
+
 	appendAnthropicBlock(turnId: string, block: StoredAnthropicThinkingBlock): void {
 		const pending = this.pending.get(turnId);
-		if (!pending || pending.invalid) return;
+		if (!pending || pending.invalid || pending.observedWithoutReplayPayload) return;
 		pending.byteLength += byteLength(JSON.stringify(block));
 		if (
 			!isStoredAnthropicThinkingBlock(block) ||

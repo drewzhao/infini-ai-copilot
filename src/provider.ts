@@ -16,7 +16,7 @@ import {
 	Progress,
 } from "vscode";
 
-import { AnthropicApi } from "./anthropic/anthropicApi";
+import { AnthropicApi, groupToolResults } from "./anthropic/anthropicApi";
 import { withPromptCaching } from "./anthropic/promptCaching";
 import type {
 	AnthropicContentBlock,
@@ -1672,10 +1672,26 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		} = this.requestContext(policy, apiKey, options);
 		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
+		// Resolve the actual tools and system before looking up Claude signatures.
+		// Other dialects retain their original ungrouped replay keys.
+		let requestBody: AnthropicRequestBody = converter.prepareRequestBody(
+			{
+				model: model.id,
+				...(system && { system }),
+				messages: anthropicMessages,
+				stream: true,
+				max_tokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
+			},
+			genStudioModel,
+			options,
+			policy.providerMaxOutput ?? model.maxOutputTokens
+		);
+		const signed = reasoningProfile.replayRisk === "anthropic-signed-best-effort";
 		const replayPreflight = applyAnthropicThinkingReplay({
 			modelId: model.id,
 			profile: reasoningProfile,
-			messages: anthropicMessages,
+			messages: signed ? requestBody.messages : anthropicMessages,
+			signedContext: signed ? requestBody : undefined,
 			store: thinkingReplayStore,
 			replayScopeKey,
 			allowAssistantLookup: !!conversationId,
@@ -1709,40 +1725,31 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		}
 		const requestMessages = replayDecision.allowThinkingRoundTrip ? replayPreflight.messages : anthropicMessages;
 		let finish: ReturnType<ReplayDiagnostics["record"]> | undefined;
-		const pendingThinkingTurn = replayDecision.allowThinkingRoundTrip
-			? thinkingReplayStore.beginTurn({
-					modelId: model.id,
-					profileId: reasoningProfile.id,
-					transport: reasoningProfile.transport,
-					replayScopeKey,
-					...(replayPreflight.capturePrefix ?? anthropicReplayPrefix(anthropicMessages)),
-					captureAssistantMessages,
-					carrier: replayCarrier,
-				})
-			: undefined;
+		const pendingThinkingTurn =
+			replayDecision.allowThinkingRoundTrip && (!signed || !!conversationId)
+				? thinkingReplayStore.beginTurn({
+						modelId: model.id,
+						profileId: reasoningProfile.id,
+						transport: reasoningProfile.transport,
+						replayScopeKey,
+						...(replayPreflight.capturePrefix ?? anthropicReplayPrefix(anthropicMessages)),
+						captureAssistantMessages,
+						carrier: replayCarrier,
+					})
+				: undefined;
 		let anthropicApi: AnthropicApi;
 		try {
 			const suppressResponseThinking =
 				(modelConfiguration.thinkingMode === "disabled" && reasoningProfile.canDisableThinking) ||
 				(effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip);
 			anthropicApi = new AnthropicApi({
+				requireSignedThinking: signed,
 				thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
 				pendingThinkingTurn,
 				emitThinkingParts: !suppressResponseThinking,
 			});
-			let requestBody: AnthropicRequestBody = {
-				model: model.id,
-				...(system && { system }),
-				messages: requestMessages,
-				stream: true,
-				max_tokens: model.maxOutputTokens || DEFAULT_MAX_TOKENS,
-			};
-			requestBody = anthropicApi.prepareRequestBody(
-				requestBody,
-				genStudioModel,
-				options,
-				policy.providerMaxOutput ?? model.maxOutputTokens
-			);
+			if (replayDecision.allowThinkingRoundTrip)
+				requestBody.messages = signed ? requestMessages : groupToolResults(requestMessages);
 			// Place breakpoints on the final wire layout, after replay and parallel result grouping.
 			requestBody = withPromptCaching(requestBody);
 			if (suppressResponseThinking) {

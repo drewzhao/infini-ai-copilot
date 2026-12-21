@@ -31,6 +31,7 @@ export type ReplayPreservationControlSpec =
 	| { readonly kind: "qwen-preserve-thinking" };
 
 export type ReplayRisk =
+	| "anthropic-signed-best-effort"
 	| "responses-output-best-effort"
 	| "vertex-thought-signature"
 	| "none"
