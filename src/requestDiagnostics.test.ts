@@ -137,6 +137,41 @@ describe("Window request diagnostics", () => {
 			/private signature|skippedRejectedSignatures|omittedEmptySignatures/
 		);
 	});
+	it("reports zero reads without guessing a cache miss cause or exposing request data", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("claude");
+		run.route("claude", "anthropic");
+		run.begin("initial");
+		const wire = run.headers(200, new Headers())!;
+		wire.observe(
+			JSON.stringify({
+				type: "message_start",
+				message: { usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 40 } },
+			})
+		);
+		wire.observe(JSON.stringify({ type: "message_stop" }));
+		const observation = {
+			read: "zero",
+			comparison: "compared",
+			history: "appended",
+			toolsChanged: false,
+			systemChanged: false,
+			settingsChanged: false,
+			gapMs: 1000,
+			pastDefaultTtl: false,
+		} as const;
+		history.add(run.finish());
+		run.promptCache(observation);
+		const line = () => report.requestLines(history.snapshot()).join("\n");
+		assert.match(line(), /Prompt cache read 0 \/ written 40.*Only new messages appended.*Reason unknown/);
+		await select(0);
+		assert.deepEqual(JSON.parse(writes[0]).request.promptCache, observation);
+		run.promptCache({ ...observation, gapMs: 301000, pastDefaultTtl: true, toolsChanged: true });
+		assert.match(line(), /Tool definitions changed.*301s.*may have expired/);
+		assert.doesNotMatch(line(), /Reason unknown/);
+		run.promptCache({ ...observation, read: "unknown", gapMs: 301000, pastDefaultTtl: true });
+		assert.doesNotMatch(line(), /may have expired|Reason unknown/);
+	});
 	it("distinguishes a provider stream error from a model returning the wrong simulated tool", () => {
 		const run = new RequestRun("model", "tool_test");
 		run.route("model", "vertex");

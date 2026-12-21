@@ -38,6 +38,37 @@ describe("Local diagnostic archive", () => {
 		await rm(root, { recursive: true, force: true });
 	});
 
+	it("isolates encrypted Claude comparisons across windows from the failure archive", async () => {
+		const now = Date.now() - 4000;
+		const sample = (n: number, scope = "a") => ({
+			start: now + n,
+			end: now + n + 10,
+			scopeKey: "v3:" + scope.repeat(64),
+			read: "zero" as const,
+			body: { model: "claude", messages: [{ role: "user" as const, content: "private text" }] },
+		});
+		const first = open(),
+			second = open();
+		assert.equal((await first.prefixes(sample(0)))?.comparison, "no_baseline");
+		assert.equal((await second.prefixes(sample(1000)))?.comparison, "compared");
+		assert.equal((await second.prefixes(sample(1100, "b")))?.comparison, "no_baseline");
+		assert.deepEqual(await first.load(), []);
+		const path = join(directory, "claude-prefixes-v1.bin");
+		assert.doesNotMatch((await readFile(path)).toString(), /private text|v3:|claude/);
+		const record = failure();
+		await first.add(record);
+		assert.equal(stores, 2);
+		await writeFile(path, "corrupt");
+		assert.equal(await second.prefixes(sample(2000)), undefined);
+		assert.equal((await first.load())[0].id, record.id);
+		assert.equal((await readFile(path)).toString(), "corrupt");
+		await second.clearPrefixes();
+		assert.equal((await first.load())[0].id, record.id);
+		assert.equal((await second.prefixes(sample(2100)))?.comparison, "no_baseline");
+		await first.clear();
+		assert.equal((await second.prefixes(sample(2200)))?.comparison, "no_baseline");
+		assert.deepEqual(await first.load(), []);
+	});
 	it("restores only redacted fields and the original versions after restart, entirely offline", async () => {
 		const run = new RequestRun("model-a", "tool_test");
 		run.route("model-a", "vertex");

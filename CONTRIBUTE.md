@@ -38,6 +38,7 @@ Primary runtime surfaces:
 - `src/grayLanguageModelMetadata.ts`: centralized Stable-runtime metadata bridge for picker controls and Agents/BYOK.
 - `src/diagnostics.ts` renders a read-only report from local state. `src/streamDiagnostics.ts` observes the incoming stream, `src/requestDiagnostics.ts` tracks attempts and delivery, and `src/requestReport.ts` formats the selected record.
 - `src/diagnosticArchive.ts` persists a bounded allowlist of failure metadata with its own key. Keep the archive separate from reasoning history and test redaction, reload and clearing together.
+- For Claude Messages, compare the final outgoing request in `src/anthropic/cacheDiagnostics.ts`. Only scoped fingerprints, timestamps and message counts belong in the encrypted comparison file. Never include fingerprints in a report. A zero read with a stable prefix cannot identify a provider or prove eviction.
 - `src/testConnection.ts` confirms and tests the selected model through its configured protocol and provider group. `src/toolProbe.ts` simulates a tool round trip.
 - `src/route.ts` resolves the protocol and endpoint for each model. `src/providerProfile.ts` derives service URLs and `src/deployments.ts` manages additional accounts and their route preferences.
 - `src/sse.ts`: shared cancellation-aware SSE reader.

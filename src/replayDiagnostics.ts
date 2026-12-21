@@ -19,6 +19,8 @@ export interface ReplaySnapshot {
 	readonly tools: Readonly<Counts>;
 	/** Messages only. Count thinking blocks with both text and a signature, independent of turn counts. */
 	readonly signedThinkingBlocks?: Readonly<Counts>;
+	/** A signed block may carry an empty body. Keep these separate from text replay. */
+	readonly signatureOnlyBlocks?: number;
 	/** Gemini empty text signatures omitted on retry after a new HTTP 400. */
 	readonly omittedEmptySignatures?: number;
 	/** Gemini empty text signatures skipped before sending due to a prior rejection in this chat. */
@@ -72,6 +74,8 @@ export function replaySnapshot(
 			: undefined;
 	let assistantIndex = 0;
 	let skipped = 0;
+	let signatureOnlyBlocks = 0;
+	const signed = policy.profile.replayRisk === "anthropic-signed-best-effort";
 	for (const [i, value] of visible.entries()) {
 		const m = object(value);
 		if (m.role !== "assistant") continue;
@@ -83,6 +87,7 @@ export function replaySnapshot(
 				if (block.type !== "thinking") continue;
 				signedThinkingBlocks.eligible++;
 				if (present(block.thinking) && present(block.signature)) signedThinkingBlocks.included++;
+				if (block.thinking === "" && present(block.signature)) signatureOnlyBlocks++;
 			}
 		}
 		const tool = anthropic
@@ -97,7 +102,10 @@ export function replaySnapshot(
 		bucket.eligible++;
 		const included = anthropic
 			? blocks.some(
-					(b) => (b.type === "thinking" && present(b.thinking)) || (b.type === "redacted_thinking" && present(b.data))
+					(b) =>
+						(b.type === "thinking" &&
+							(signed ? typeof b.thinking === "string" && present(b.signature) : present(b.thinking))) ||
+						(b.type === "redacted_thinking" && present(b.data))
 				)
 			: policy.profile.replayCarrier === "reasoning_details"
 				? Array.isArray(m.reasoning_details) && m.reasoning_details.length > 0
@@ -137,6 +145,7 @@ export function replaySnapshot(
 		ordinary,
 		tools,
 		...(signedThinkingBlocks ? { signedThinkingBlocks } : {}),
+		...(signatureOnlyBlocks ? { signatureOnlyBlocks } : {}),
 		empty: skipped,
 		identified,
 	};

@@ -1,3 +1,4 @@
+import type { PromptCacheObservation } from "./anthropic/cacheDiagnostics";
 import { formatGatewayTraceContext } from "./gatewayTrace";
 import { randomUUID } from "crypto";
 import type { ModelTransport } from "./types";
@@ -93,9 +94,17 @@ export interface RequestSummary {
 	errorCode?: Code;
 	attempts: Attempt[];
 	omittedAttempts: number;
+	promptCache?: PromptCacheObservation;
 	replay?: Pick<
 		ReplaySnapshot,
-		"coverage" | "identified" | "ordinary" | "tools" | "omittedEmptySignatures" | "skippedRejectedSignatures"
+		| "coverage"
+		| "identified"
+		| "ordinary"
+		| "tools"
+		| "signedThinkingBlocks"
+		| "signatureOnlyBlocks"
+		| "omittedEmptySignatures"
+		| "skippedRejectedSignatures"
 	>;
 	delivery: {
 		textBytes: number;
@@ -192,8 +201,20 @@ export class RequestRun {
 	get delivery() {
 		return this.summary.delivery;
 	}
+	get attemptStartedAt() {
+		return this.start;
+	}
+	promptCache(observation: PromptCacheObservation) {
+		this.summary.promptCache = observation;
+	}
 	get wire() {
 		return this.metrics?.snapshot();
+	}
+	get outputLimited() {
+		return (
+			this.summary.protocol === "anthropic" &&
+			["max_tokens", "model_context_window_exceeded"].includes(this.wire?.finishReason ?? "")
+		);
 	}
 	get signatureRetried() {
 		return this.summary.attempts.some((a) => a.trigger === "signature_retry");
@@ -207,8 +228,16 @@ export class RequestRun {
 		this.summary.protocol = protocol;
 	}
 	replay(snapshot: ReplaySnapshot) {
-		const { coverage, identified, ordinary, tools } = snapshot;
-		this.summary.replay = { coverage, identified, ordinary, tools, ...signatureOmissionCounts(snapshot) };
+		const { coverage, identified, ordinary, tools, signedThinkingBlocks, signatureOnlyBlocks } = snapshot;
+		this.summary.replay = {
+			coverage,
+			identified,
+			ordinary,
+			tools,
+			...(signedThinkingBlocks && { signedThinkingBlocks }),
+			...(signatureOnlyBlocks && { signatureOnlyBlocks }),
+			...signatureOmissionCounts(snapshot),
+		};
 		if (snapshot.delivery === "blocked") this.summary.errorCode = "HISTORY_BLOCKED";
 		return snapshot;
 	}
@@ -273,12 +302,7 @@ export class RequestRun {
 		if (!a) return;
 		a.durationMs = Date.now() - this.start;
 		a.stream = this.wire;
-		if (
-			a.outcome === "completed" &&
-			this.summary.protocol === "anthropic" &&
-			["max_tokens", "model_context_window_exceeded"].includes(a.stream?.finishReason ?? "")
-		)
-			this.incomplete();
+		if (a.outcome === "completed" && this.outputLimited) this.incomplete();
 		if (a.outcome === "completed" && this.summary.outcome === "incomplete") {
 			a.outcome = "incomplete";
 			a.errorCode = classify(undefined, a.stream);

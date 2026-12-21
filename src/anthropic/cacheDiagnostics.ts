@@ -1,0 +1,133 @@
+import { createHash, createHmac } from "crypto";
+import { isPersistentReplayScope } from "../replayIdentity";
+import type { DiagnosticArchive } from "../diagnosticArchive";
+import type { AnthropicRequestBody } from "./anthropicTypes";
+
+/** Only these observations leave the comparison. They do not identify a cache server or prove eviction. */
+export type PromptCacheObservation = { read: "hit" | "zero" | "unknown" } & (
+	| { comparison: "no_session" | "no_baseline" | "overlap" | "unavailable" }
+	| {
+			comparison: "compared";
+			gapMs: number;
+			pastDefaultTtl: boolean;
+			toolsChanged: boolean;
+			systemChanged: boolean;
+			settingsChanged: boolean;
+			history: "unchanged" | "appended" | "changed" | "shortened";
+	  }
+);
+
+// Keep only the last completed request prefix per session. A previous
+// response need not be reproduced here: it was not in the previous input.
+export interface PrefixRecord {
+	scope: string;
+	start: number;
+	end: number;
+	tools: string;
+	system: string;
+	settings: string;
+	history: string;
+	length: number;
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+
+export function prunePrefixes(items: PrefixRecord[], now: number) {
+	return items.filter((item) => now >= item.end && now - item.end < DAY).slice(0, 50);
+}
+
+export function cacheRead(tokens?: number): PromptCacheObservation["read"] {
+	return tokens === undefined ? "unknown" : tokens > 0 ? "hit" : "zero";
+}
+
+export interface PrefixInput {
+	scopeKey: string;
+	body: AnthropicRequestBody;
+	start: number;
+	end: number;
+	read: PromptCacheObservation["read"];
+}
+
+/** Called under the profile lock, or with a window-local list for memory-only sessions. */
+export function comparePrefix(
+	records: PrefixRecord[],
+	{ scopeKey, body, start, end, read }: PrefixInput
+): PromptCacheObservation {
+	const digest = (section: string, value: unknown) =>
+		createHmac("sha256", scopeKey)
+			.update("genstudio/cache-check/v1/" + section + "\0")
+			.update(JSON.stringify(value ?? null))
+			.digest("hex");
+	const scope = digest("session", null);
+	const previous = records.find((record) => record.scope === scope);
+	if (previous && previous.start >= start) return { read, comparison: "overlap" };
+
+	// Sliding cache markers move on every new turn. Ignore only the marker
+	// on each block, never an identically named argument in a tool payload.
+	// Digest each message once, including long tool results. Keep no plaintext
+	// or per-message digests after comparing the previous boundary.
+	const history = createHash("sha256").update("genstudio/cache-check/v1/history\0");
+	let priorPart: string | undefined;
+	for (const [index, { role, content }] of body.messages.entries()) {
+		const blocks = Array.isArray(content)
+			? content.map((b) => ("cache_control" in b ? { ...b, cache_control: undefined } : b))
+			: content;
+		history.update(JSON.stringify([role, blocks]));
+		if (previous && index + 1 === previous.length && previous.length < body.messages.length) {
+			priorPart = digest("history", history.copy().digest("hex"));
+		}
+	}
+	const current: PrefixRecord = {
+		scope,
+		start,
+		end,
+		tools: digest("tools", body.tools),
+		system: digest("system", body.system),
+		settings: digest("settings", [body.tool_choice, body.thinking, body.output_config]),
+		history: digest("history", history.digest("hex")),
+		length: body.messages.length,
+	};
+	if (previous) records.splice(records.indexOf(previous), 1);
+	records.unshift(current);
+	records.length = Math.min(records.length, 50);
+	if (!previous) return { read, comparison: "no_baseline" };
+	if (previous.end > start) return { read, comparison: "overlap" };
+	const gapMs = start - previous.start;
+	const shorter = current.length < previous.length;
+	priorPart ??= current.history;
+	return {
+		read,
+		comparison: "compared",
+		gapMs,
+		pastDefaultTtl: gapMs >= 300_000,
+		toolsChanged: current.tools !== previous.tools,
+		systemChanged: current.system !== previous.system,
+		settingsChanged: current.settings !== previous.settings,
+		history: shorter
+			? "shortened"
+			: priorPart !== previous.history
+				? "changed"
+				: current.length > previous.length
+					? "appended"
+					: "unchanged",
+	};
+}
+
+export class ClaudeCacheTracker {
+	private windowRecords: PrefixRecord[] = [];
+
+	async observe(input: PrefixInput, archive?: Pick<DiagnosticArchive, "prefixes">): Promise<PromptCacheObservation> {
+		const { scopeKey, read, end } = input;
+		const unavailable: PromptCacheObservation = { read, comparison: "unavailable" };
+		try {
+			if (!scopeKey.startsWith("memory:")) {
+				if (!isPersistentReplayScope(scopeKey)) return { read, comparison: "no_session" };
+				if (archive) return (await archive.prefixes(input)) ?? unavailable;
+			}
+			this.windowRecords = prunePrefixes(this.windowRecords, end);
+			return comparePrefix(this.windowRecords, input);
+		} catch {
+			return unavailable;
+		}
+	}
+}

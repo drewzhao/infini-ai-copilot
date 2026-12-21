@@ -199,8 +199,14 @@ describe("GenStudio diagnostics", () => {
 	});
 	it("separates signed Messages blocks from tool turn coverage", () => {
 		const text = report({
-			latestReplay: { ...last, protocol: "Messages", signedThinkingBlocks: { included: 2, eligible: 3 } },
+			latestReplay: {
+				...last,
+				protocol: "Messages",
+				signatureOnlyBlocks: 1,
+				signedThinkingBlocks: { included: 2, eligible: 3 },
+			},
 		});
+		assert.match(text, /Signed thinking blocks with empty text: 1/);
 		assert.match(text, /Thinking blocks with both text and a signature: 2\/3/);
 		assert.match(text, /Tool turns: 1\/1/);
 		assert.doesNotMatch(text, /encrypted_content/);

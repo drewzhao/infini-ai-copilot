@@ -35,7 +35,9 @@ function category(value?: string): string {
 
 function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 	const coverage = {
-		complete: vscode.l10n.t("All eligible turns in the supplied history include reasoning."),
+		complete: snapshot.signatureOnlyBlocks
+			? vscode.l10n.t("All eligible turns include reasoning blocks or signatures.")
+			: vscode.l10n.t("All eligible turns in the supplied history include reasoning."),
 		partial: vscode.l10n.t("Some turns have no matching reasoning. The original chat is unchanged."),
 		missing: vscode.l10n.t("No matching reasoning was found for these turns."),
 		unknown: vscode.l10n.t("Reasoning replay could not be verified for this model."),
@@ -110,6 +112,9 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 				vscode.l10n.t("Thinking blocks with both text and a signature: {0}", eligible ? included + "/" + eligible : "0")
 		);
 	}
+	if (snapshot.signatureOnlyBlocks) {
+		lines.push("  " + vscode.l10n.t("Signed thinking blocks with empty text: {0}", snapshot.signatureOnlyBlocks));
+	}
 	if (snapshot.empty) {
 		lines.push(
 			"  " +
@@ -117,7 +122,9 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 					? vscode.l10n.t("Turns with no encrypted reasoning in the original response (excluded): {0}", snapshot.empty)
 					: gemini
 						? vscode.l10n.t("Turns without an original signature (excluded): {0}", snapshot.empty)
-						: vscode.l10n.t("Turns with no reasoning in the original response (excluded): {0}", snapshot.empty))
+						: snapshot.protocol === "Messages"
+							? vscode.l10n.t("Turns without a replayable thinking block (excluded): {0}", snapshot.empty)
+							: vscode.l10n.t("Turns with no reasoning in the original response (excluded): {0}", snapshot.empty))
 		);
 	}
 	if (snapshot.identified || snapshot.coverage !== "complete") lines.push(coverage[snapshot.coverage]);

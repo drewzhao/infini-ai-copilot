@@ -17,7 +17,8 @@ import {
 } from "vscode";
 
 import { AnthropicApi, groupToolResults } from "./anthropic/anthropicApi";
-import { withPromptCaching } from "./anthropic/promptCaching";
+import { isClaudeModel, withPromptCaching } from "./anthropic/promptCaching";
+import { cacheRead, ClaudeCacheTracker } from "./anthropic/cacheDiagnostics";
 import type {
 	AnthropicContentBlock,
 	AnthropicMessage,
@@ -64,6 +65,7 @@ import {
 	getEffectiveDisableThinkingPatterns,
 	isThinkingExplicitlyDisabled,
 	getThinkingRoundTripPatterns,
+	getThinkingReplayStoreMode,
 } from "./thinkingMode";
 import { shouldCaptureDisabledThinkingObservation } from "./thinkingPolicy";
 import { GenStudioModelInfo, ModelRoute, ModelRouteConfig } from "./types";
@@ -388,6 +390,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	private readonly replayStatus = new ReplayDiagnostics();
 	private readonly rejectedEmptySignatures = new RejectedEmptySignatures();
 	private readonly requests = new RequestHistory();
+	private claudeCache = new ClaudeCacheTracker();
+	resetCacheComparison() {
+		this.claudeCache = new ClaudeCacheTracker();
+	}
 	getRecentRequests() {
 		return this.requests.snapshot();
 	}
@@ -396,6 +402,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	}
 	async clearDiagnosticHistory() {
 		this.requests.clear();
+		this.resetCacheComparison();
 		await this.archive?.clear();
 	}
 	copyDiagnosticReport(report: RequestSummary) {
@@ -1672,6 +1679,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		} = this.requestContext(policy, apiKey, options);
 		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
+		const cache = this.claudeCache;
 		// Resolve the actual tools and system before looking up Claude signatures.
 		// Other dialects retain their original ungrouped replay keys.
 		let requestBody: AnthropicRequestBody = converter.prepareRequestBody(
@@ -1816,8 +1824,31 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				throw new Error("No response body from Anthropic API");
 			}
 			await anthropicApi.processStreamingResponse(response.body, progress, token);
-			if (!anthropicApi.responseComplete) run.incomplete();
-			finish(token.isCancellationRequested ? "cancelled" : anthropicApi.responseComplete ? "completed" : "incomplete");
+			const complete = anthropicApi.responseComplete && !run.outputLimited;
+			if (!complete) run.incomplete();
+			else if (!token.isCancellationRequested && cache === this.claudeCache && isClaudeModel(model.id)) {
+				// Archive and SecretStorage latency must not delay the next tool call.
+				// The report commands await the archive queue before taking a snapshot.
+				void cache
+					.observe(
+						{
+							scopeKey: replayScopeKey,
+							body: requestBody,
+							start: run.attemptStartedAt,
+							end: Date.now(),
+							read: cacheRead(run.wire?.usage?.cachedTokens),
+						},
+						// A mode change can outrun the async replay-store reconfiguration.
+						getThinkingReplayStoreMode() === "memory" ? undefined : this.archive
+					)
+					.then((observation) => {
+						if (cache !== this.claudeCache) return;
+						run.promptCache(observation);
+						logInfo(this.output, "Prompt cache " + JSON.stringify({ id: run.id, ...observation }));
+					})
+					.catch(() => {});
+			}
+			finish(token.isCancellationRequested ? "cancelled" : complete ? "completed" : "incomplete");
 		} catch (error) {
 			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
 			throw error;

@@ -88,6 +88,7 @@ for (const family of ["opus", "sonnet"])
 				const session = await host.openProvider({
 					baseUrl: "http://127.0.0.1:1",
 					workspace,
+					diagnostics: true,
 					key,
 					apiKey,
 					servingWindow: acrossWindows ? String(sent.length % 2) : undefined,
@@ -107,15 +108,19 @@ for (const family of ["opus", "sonnet"])
 						session.token
 					);
 					assert.equal(sent.length, before + 1);
-					return { body: sent.at(-1), parts };
+					const record = (await session.provider.getRequestHistory()).recent[0];
+					return { body: sent.at(-1), parts, record };
 				} finally {
 					session.dispose();
 				}
 			}
 			const first = await request(messagesFixture({ turn: 1, answer: "Ready." }));
+			assert.equal(first.record.promptCache.comparison, "no_baseline");
 			history.push({ role: Assistant, content: first.parts }, message(User, "Read two markers."));
 			const second = await request(parallelTools(), { inventory: tools.toReversed() });
 			assert.deepEqual(thinking(second.body), signedBlocks(1));
+			assert.equal(second.record.promptCache.toolsChanged, false);
+			assert.equal(second.record.promptCache.history, "appended");
 			const calls = second.parts.filter((p) => p instanceof host.LanguageModelToolCallPart);
 			assert.equal(calls.length, 2);
 			history.push(
@@ -139,7 +144,9 @@ for (const family of ["opus", "sonnet"])
 				{ conversationId: null },
 				{ apiKey: "different-account" },
 			]) {
-				const { body } = await request(plain, changed);
+				const { body, record } = await request(plain, changed);
+				if (changed.inventory) assert.equal(record.promptCache.toolsChanged, true);
+				if (changed.conversationId === null) assert.equal(record.promptCache.comparison, "no_session");
 				assert.deepEqual(thinking(body), [], Object.keys(changed)[0]);
 				assert.equal(body.messages[4].content.filter((c) => c.type === "tool_result").length, 2);
 			}
@@ -166,6 +173,7 @@ for (const family of ["opus", "sonnet"])
 			await request(regenerated, { messages: before });
 			const conflict = await request(plain, { messages: after });
 			assert.deepEqual(thinking(conflict.body), []);
+			assert.equal(conflict.record.replay.coverage, "conflict");
 			// No text delta: the server returned only a signature and a redacted block.
 			const single = { messages: before, inventory: [tools[0]] };
 			const next = { messages: after, inventory: single.inventory };
@@ -175,8 +183,15 @@ for (const family of ["opus", "sonnet"])
 				.join("\n\n");
 			await request(signatureOnly, single);
 			const followUp = await request(plain, next);
+			assert.equal(followUp.record.replay.signatureOnlyBlocks, 1);
+			assert.equal(followUp.record.replay.coverage, "complete");
 			assert.deepEqual(thinking(followUp.body), [{ ...signedBlocks(1)[0], thinking: "" }, signedBlocks(1)[1]]);
 			const required = await request(plain, { ...next, toolMode: host.LanguageModelChatToolMode.Required });
+			assert.equal(required.record.promptCache.toolsChanged, false);
+			assert.equal(required.record.promptCache.settingsChanged, true);
 			assert.deepEqual(thinking(required.body), []);
+			const limited = await request(plain.replace('"end_turn"', '"max_tokens"'));
+			assert.equal(limited.record.outcome, "incomplete");
+			assert.equal(limited.record.promptCache, undefined);
 		}
 	);

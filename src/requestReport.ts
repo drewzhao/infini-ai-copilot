@@ -21,6 +21,49 @@ const label = (r: RequestSummary) =>
 		.filter(Boolean)
 		.join(" · ");
 
+function cacheDetails(r: RequestSummary) {
+	const cache = r.promptCache;
+	if (!cache) return;
+	const usage = r.attempts.at(-1)?.stream?.usage;
+	const tokens = vscode.l10n.t(
+		"Prompt cache read {0} / written {1}",
+		usage?.cachedTokens ?? "?",
+		usage?.cacheWriteTokens ?? "?"
+	);
+	if (cache.comparison !== "compared") {
+		const reason = {
+			no_session: vscode.l10n.t("No session ID"),
+			no_baseline: vscode.l10n.t("No earlier request on record"),
+			overlap: vscode.l10n.t("Requests overlapped"),
+			unavailable: vscode.l10n.t("Comparison unavailable"),
+		}[cache.comparison];
+		return [tokens, reason].join(" · ");
+	}
+	const changes = [
+		cache.toolsChanged && vscode.l10n.t("Tool definitions changed"),
+		cache.systemChanged && vscode.l10n.t("System instructions changed"),
+		cache.settingsChanged && vscode.l10n.t("Tool choice or reasoning settings changed"),
+		cache.history === "changed" && vscode.l10n.t("Earlier messages changed"),
+		cache.history === "shortened" && vscode.l10n.t("Shorter history"),
+	].filter(Boolean);
+	const unchanged = !changes.length;
+	if (unchanged)
+		changes.push(
+			cache.history === "appended"
+				? vscode.l10n.t("Only new messages appended")
+				: vscode.l10n.t("Previous prefix unchanged")
+		);
+	return [
+		tokens,
+		...changes,
+		vscode.l10n.t("Request interval {0}s", Math.floor(cache.gapMs / 1000)),
+		cache.read === "zero" && cache.pastDefaultTtl && vscode.l10n.t("Cache may have expired (5 min default)"),
+		cache.read === "zero" && !cache.pastDefaultTtl && unchanged && vscode.l10n.t("Reason unknown"),
+	]
+		.filter(Boolean)
+		.join(" · ");
+}
+
 function details(r: RequestSummary) {
 	const attempt = r.attempts.at(-1);
 	const count = (u: RequestSummary["usage"]["all"]) =>
@@ -30,6 +73,7 @@ function details(r: RequestSummary) {
 		attempt?.trigger === "tool_result" && vscode.l10n.t("Returning the tool result"),
 		attempt?.httpStatus && "HTTP " + attempt.httpStatus,
 		attempt?.stream?.terminal,
+		cacheDetails(r),
 		...r.attempts.filter((a) => a.retryDecision).map((a) => [a.errorCode, a.retryDecision].join(" → ")),
 		attempt?.trace,
 		(!r.kind || r.kind === "chat") &&
@@ -101,7 +145,7 @@ export function registerClearDiagnosticHistory(clear: () => Promise<void>) {
 			{
 				modal: true,
 				detail: vscode.l10n.t(
-					"This removes recent requests from this window and saved failures from this VS Code profile. Other open windows, output logs, chats and the reasoning cache are unchanged."
+					"This removes recent requests from this window, plus saved failures and prompt comparisons from this VS Code profile. Other windows’ recent requests, output logs, chats and reasoning history are unchanged."
 				),
 			},
 			confirm
@@ -111,7 +155,7 @@ export function registerClearDiagnosticHistory(clear: () => Promise<void>) {
 			await clear();
 		} catch {
 			void vscode.window.showErrorMessage(
-				vscode.l10n.t("Could not clear saved failures. Check local storage and try again.")
+				vscode.l10n.t("Could not clear diagnostic history. Check local storage and try again.")
 			);
 			return;
 		}

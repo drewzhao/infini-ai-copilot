@@ -76,7 +76,10 @@ export async function activate(context: vscode.ExtensionContext) {
 	diagnosticArchive = new DiagnosticArchive(context.globalStorageUri.fsPath, context.secrets, () =>
 		logWarn(output, "Saved failure diagnostics unavailable. Recent requests remain available in this window.")
 	);
-	// Prune expired failures on activation even when the user never opens diagnostics.
+	// Respect memory-only storage even if VS Code changed settings while the extension was inactive.
+	const clearPrefixes = () =>
+		diagnosticArchive?.clearPrefixes().catch(() => logWarn(output, "Could not clear Claude prompt cache comparisons."));
+	if (getThinkingReplayStoreMode() === "memory") void clearPrefixes();
 	void diagnosticArchive.load();
 	const provider = new GenStudioChatModelProvider(
 		ua,
@@ -120,12 +123,15 @@ export async function activate(context: vscode.ExtensionContext) {
 				replaySetup = replaySetup
 					.then(async () => {
 						if (getThinkingReplayStoreMode() === "memory") {
+							provider.resetCacheComparison();
+							await clearPrefixes();
 							// Drain queued writes before the in-memory backend removes the old cache.
 							await Promise.all([thinkingReplayStore.clear(), copilotReplayStore.clear()]).catch(() =>
 								logWarn(output, "Could not clear the previous replay cache.")
 							);
 						}
 						replayStorage = await configureThinkingReplayStore(context, output);
+						provider.resetCacheComparison();
 					})
 					.catch(() => {
 						logWarn(output, "Thinking replay store reconfiguration failed.");

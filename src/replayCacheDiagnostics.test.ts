@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import {
+	cacheRead,
+	ClaudeCacheTracker,
+	comparePrefix,
+	prunePrefixes,
+	type PrefixInput,
+	type PrefixRecord,
+} from "./anthropic/cacheDiagnostics";
+import type { AnthropicRequestBody } from "./anthropic/anthropicTypes";
+
+function input(start: number, scopeKey = "memory:session-one"): PrefixInput {
+	return {
+		start,
+		end: start + 100,
+		scopeKey,
+		read: cacheRead(0),
+		body: {
+			model: "claude",
+			system: "private rules",
+			tools: [{ name: "read", description: "private schema" }],
+			messages: [
+				{ role: "user", content: [{ type: "text", text: "private question" }] },
+				{
+					role: "assistant",
+					content: [
+						{ type: "thinking", thinking: "", signature: "private signature" },
+						{ type: "tool_use", id: "call", name: "read", input: { cache_control: "private argument" } },
+					],
+				},
+				{
+					role: "user",
+					content: [
+						{
+							type: "tool_result",
+							tool_use_id: "call",
+							content: "private result",
+							cache_control: { type: "ephemeral" },
+						},
+					],
+				},
+			],
+		},
+	};
+}
+
+describe("Claude cache diagnostics", () => {
+	it("compares the old boundary and ignores only the moving cache markers", () => {
+		function observe(edit: (b: AnthropicRequestBody) => void, gap = 1000) {
+			const records: PrefixRecord[] = [];
+			assert.equal(comparePrefix(records, input(1)).comparison, "no_baseline");
+			const next = input(1 + gap);
+			edit(next.body);
+			const detail = comparePrefix(records, next);
+			assert.equal(detail.comparison, "compared");
+			assert.doesNotMatch(JSON.stringify(records), /private|session-one/);
+			assert.doesNotMatch(JSON.stringify(detail), /private|session-one|[a-f0-9]{64}/);
+			return detail;
+		}
+		const added = observe((b) => {
+			const blocks = b.messages[2].content;
+			assert.ok(Array.isArray(blocks) && blocks[0].type === "tool_result");
+			delete blocks[0].cache_control;
+			b.messages.push({ role: "assistant", content: "answer" }, { role: "user", content: "next" });
+		});
+		assert.deepEqual(added, {
+			read: "zero",
+			comparison: "compared",
+			gapMs: 1000,
+			pastDefaultTtl: false,
+			toolsChanged: false,
+			systemChanged: false,
+			settingsChanged: false,
+			history: "appended",
+		});
+		assert.equal(observe((b) => b.messages.pop()).history, "shortened");
+		assert.equal(
+			observe((b) => {
+				const blocks = b.messages[1].content;
+				assert.ok(Array.isArray(blocks) && blocks[1].type === "tool_use");
+				blocks[1].input.cache_control = "edited";
+				b.messages.push({ role: "assistant", content: "answer" });
+			}).history,
+			"changed"
+		);
+		assert.equal(
+			observe((b) => {
+				b.messages[0].content = "edited";
+			}).history,
+			"changed"
+		);
+		assert.equal(
+			observe((b) => {
+				b.system = "different";
+			}).systemChanged,
+			true
+		);
+		assert.equal(
+			observe((b) => {
+				b.tools![0].description = "new";
+			}).toolsChanged,
+			true
+		);
+		assert.equal(
+			observe((b) => {
+				b.tool_choice = { type: "any" };
+			}).settingsChanged,
+			true
+		);
+		assert.equal(
+			observe((b) => {
+				b.thinking = { type: "adaptive" };
+			}).settingsChanged,
+			true
+		);
+		assert.equal(observe(() => {}, 299999).pastDefaultTtl, false);
+		assert.equal(observe(() => {}, 300000).pastDefaultTtl, true);
+	});
+	it("avoids stale and overlapping comparisons and bounds retention", () => {
+		const records: PrefixRecord[] = [];
+		comparePrefix(records, input(100));
+		assert.equal(comparePrefix(records, input(150)).comparison, "overlap");
+		assert.equal(comparePrefix(records, { ...input(90), end: 1000 }).comparison, "overlap");
+		assert.equal(records[0].start, 150);
+		for (let i = 0; i < 60; i++) comparePrefix(records, input(150 + i, "memory:session" + i));
+		assert.equal(records.length, 50);
+		assert.equal(prunePrefixes(records, 309 + 86400000).length, 0);
+		assert.equal(prunePrefixes(records, 309 + 86400000 - 1).length, 1);
+	});
+	it("distinguishes missing usage and confines memory and unidentified chats to the window", async () => {
+		assert.deepEqual([cacheRead(), cacheRead(0), cacheRead(1)], ["unknown", "zero", "hit"]);
+		const tracker = new ClaudeCacheTracker();
+		let calls = 0;
+		const archive = {
+			prefixes: async () => {
+				calls++;
+				throw new Error("No key");
+			},
+		};
+		assert.equal((await tracker.observe(input(100), archive)).comparison, "no_baseline");
+		assert.equal((await tracker.observe(input(300), archive)).comparison, "compared");
+		assert.equal((await tracker.observe(input(400, "unidentified:key"), archive)).comparison, "no_session");
+		assert.equal(calls, 0);
+		assert.equal((await tracker.observe(input(500, "v3:" + "a".repeat(64)), archive)).comparison, "unavailable");
+		assert.equal(calls, 1);
+	});
+});
