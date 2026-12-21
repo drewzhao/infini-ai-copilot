@@ -122,6 +122,29 @@ describe("Incoming SSE diagnostics", () => {
 		assert.doesNotMatch(JSON.stringify(stream), /never-copy/);
 	});
 
+	it("uses native Messages counts when a gateway also supplies aggregate prompt tokens", () => {
+		const stream = new StreamDiagnostics("anthropic");
+		const usage = {
+			prompt_tokens: 120,
+			input_tokens: 10,
+			cache_read_input_tokens: 100,
+			cache_creation_input_tokens: 10,
+		};
+		stream.observe(
+			JSON.stringify({ message: { usage: { prompt_tokens: 120, cache_read_input_tokens: 100 } } }),
+			"message_start"
+		);
+		assert.deepEqual(stream.snapshot().usage, { inputTokens: 120, cachedTokens: 100 });
+		stream.observe(JSON.stringify({ usage: { ...usage, output_tokens: 8 } }), "message_delta");
+		stream.observe(JSON.stringify({ usage: { prompt_tokens: 120 } }), "message_delta");
+		assert.deepEqual(stream.snapshot().usage, {
+			inputTokens: 120,
+			cachedTokens: 100,
+			cacheWriteTokens: 10,
+			outputTokens: 8,
+		});
+	});
+
 	it("retains Messages partial usage on failure and tracks stop separately from stop_reason", () => {
 		const stream = new StreamDiagnostics("anthropic");
 		const at = (type: string, value: object) => stream.observe(JSON.stringify(value), type);
