@@ -98,6 +98,45 @@ describe("Window request diagnostics", () => {
 		const run = new RequestRun("gs-12345678-1234-1234-1234-123456789012/test-model");
 		assert.equal(run.finish(new Error()).model, "test-model");
 	});
+	it("copies Gemini skip and retry counts separately without signature values", async () => {
+		const { history, writes, select } = setup();
+		const run = new RequestRun("gemini");
+		run.route("gemini", "vertex");
+		const snapshot = run.replay({
+			model: "gemini",
+			protocol: "Gemini",
+			createdAt: Date.now(),
+			delivery: "sending",
+			thinking: "automatic",
+			coverage: "partial",
+			ordinary: { eligible: 3, included: 1 },
+			tools: { eligible: 1, included: 1 },
+			empty: 0,
+			identified: true,
+			skippedRejectedSignatures: 2,
+		});
+		const retry = {
+			...snapshot,
+			ordinary: { eligible: 3, included: 0 },
+			omittedEmptySignatures: 1,
+			rejectedSignatures: ["private signature"],
+		};
+		run.replay(retry);
+		history.add(run.finish());
+		await select(0);
+		const { replay } = JSON.parse(writes[0]).request;
+		assert.equal(replay.skippedRejectedSignatures, 2);
+		assert.equal(replay.omittedEmptySignatures, 1);
+		assert.doesNotMatch(writes[0], /private signature/);
+
+		const invalid = new RequestRun("gemini");
+		Object.assign(retry, { skippedRejectedSignatures: "private signature", omittedEmptySignatures: -1 });
+		invalid.replay(retry);
+		assert.doesNotMatch(
+			JSON.stringify(invalid.finish()),
+			/private signature|skippedRejectedSignatures|omittedEmptySignatures/
+		);
+	});
 	it("distinguishes a provider stream error from a model returning the wrong simulated tool", () => {
 		const run = new RequestRun("model", "tool_test");
 		run.route("model", "vertex");

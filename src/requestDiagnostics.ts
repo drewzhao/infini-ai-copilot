@@ -1,7 +1,7 @@
 import { formatGatewayTraceContext } from "./gatewayTrace";
 import { randomUUID } from "crypto";
 import type { ModelTransport } from "./types";
-import type { ReplaySnapshot } from "./replayDiagnostics";
+import { signatureOmissionCounts, type ReplaySnapshot } from "./replayDiagnostics";
 import { StreamDiagnostics, type StreamSnapshot } from "./streamDiagnostics";
 
 type Code =
@@ -93,7 +93,10 @@ export interface RequestSummary {
 	errorCode?: Code;
 	attempts: Attempt[];
 	omittedAttempts: number;
-	replay?: Pick<ReplaySnapshot, "coverage" | "identified" | "ordinary" | "tools" | "omittedEmptySignatures">;
+	replay?: Pick<
+		ReplaySnapshot,
+		"coverage" | "identified" | "ordinary" | "tools" | "omittedEmptySignatures" | "skippedRejectedSignatures"
+	>;
 	delivery: {
 		textBytes: number;
 		otherParts: number;
@@ -204,8 +207,8 @@ export class RequestRun {
 		this.summary.protocol = protocol;
 	}
 	replay(snapshot: ReplaySnapshot) {
-		const { coverage, identified, ordinary, tools, omittedEmptySignatures } = snapshot;
-		this.summary.replay = { coverage, identified, ordinary, tools, omittedEmptySignatures };
+		const { coverage, identified, ordinary, tools } = snapshot;
+		this.summary.replay = { coverage, identified, ordinary, tools, ...signatureOmissionCounts(snapshot) };
 		if (snapshot.delivery === "blocked") this.summary.errorCode = "HISTORY_BLOCKED";
 		return snapshot;
 	}

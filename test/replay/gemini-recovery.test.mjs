@@ -52,16 +52,19 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 					headers: { "content-type": "text/event-stream", "x-request-id": String(posts.length).padStart(18, "0") },
 				});
 	});
-	const { provider, models, token, dispose } = await host.openProvider({
+	const providerOptions = {
 		baseUrl: "http://127.0.0.1:1",
 		workspace,
 		key: randomBytes(32),
 		apiKey: randomUUID(),
-	});
+	};
+	const current = await host.openProvider(providerOptions);
+	const { provider, token, dispose } = current;
 	t.after(dispose);
 	const send = (
 		responses,
 		{
+			instance = current,
 			configuration,
 			messages = [prompt],
 			session = randomUUID(),
@@ -73,8 +76,8 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 		posts.length = visible.length = 0;
 		replies = [...responses];
 		settings = { retry: { enabled: true, max_attempts: 3, interval_ms: 1 }, ...configuration };
-		return provider.provideLanguageModelChatResponse(
-			models[0],
+		return instance.provider.provideLanguageModelChatResponse(
+			instance.models[0],
 			messages,
 			{ modelOptions: { _conversationId: session }, tools, toolMode: host.LanguageModelChatToolMode.Auto },
 			{
@@ -88,6 +91,115 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 	};
 	const recent = async () => (await provider.getDiagnostics(token)).requests.recent[0];
 	const match = { "gemini.signatureRetry": "matchPrefix" };
+
+	await t.test("HTTP 400 on an empty signed text part", async (t) => {
+		const first = { text: "First", thoughtSignature: "signed-visible" };
+		const second = { text: "Second" };
+		const firstTurn = [first, { text: "", thoughtSignature: "signed-first" }];
+		const secondTurn = [second, { text: "", thoughtSignature: "signed-second" }];
+		const history = (post) => post.contents.filter((m) => m.role === "model").map((m) => m.parts);
+		const rejectSecond = () => new Response("contents[3].parts[1].data: required oneof field", { status: 400 });
+		const seed = async () => {
+			const session = randomUUID();
+			const messages = [prompt];
+			for (const parts of [firstTurn, secondTurn]) {
+				await send([stop(...parts)], { session, messages });
+				messages.push({ role: 2, content: [...visible] }, prompt);
+			}
+			return { session, messages };
+		};
+
+		await t.test("only the rejected part stays out of later requests in this provider and chat", async (t) => {
+			const chat = await seed();
+			await send([rejectSecond, stop(fresh)], chat);
+			assert.equal(posts.length, 2);
+			const [initial, retry] = posts;
+			assert.deepEqual(history(initial), [firstTurn, secondTurn]);
+			assert.deepEqual(history(retry), [[first], [second]]);
+			const recovered = await recent();
+			assert.equal(recovered.attempts[1].trigger, "empty_text_retry");
+			assert.equal(recovered.replay.omittedEmptySignatures, 2);
+
+			const result = new host.LanguageModelToolResultPart(visible[0].callId, [
+				new host.LanguageModelTextPart("result"),
+			]);
+			chat.messages.push({ role: 2, content: [...visible] }, { role: 1, content: [result] });
+			const answer = [{ text: "Done" }, { text: "", thoughtSignature: "signed-new" }];
+			await send([stop(...answer)], chat);
+			assert.equal(posts.length, 1);
+			assert.deepEqual(history(posts[0]), [firstTurn, [second], [fresh]]);
+			const followup = await recent();
+			assert.equal(followup.replay.skippedRejectedSignatures, 1);
+			assert.deepEqual(followup.replay.ordinary, { eligible: 2, included: 1 });
+			assert.equal(followup.replay.coverage, "partial");
+			assert.doesNotMatch(JSON.stringify(followup), /signed-first|signed-second|signed-visible|fresh-signature/);
+			chat.messages.push({ role: 2, content: [...visible] }, prompt);
+
+			const other = await seed();
+			await send([stop({ text: "Other chat" })], other);
+			assert.deepEqual(posts, [initial]);
+
+			// A different rejection in this chat gets its own retry, independently of the prior skip.
+			const rejectFirst = () => new Response("contents[1].parts[1].data: required oneof field", { status: 400 });
+			const next = { text: "Continue" };
+			await send([rejectFirst, stop(next)], chat);
+			assert.equal(posts.length, 2);
+			assert.deepEqual(history(posts[0]), [firstTurn, [second], [fresh], answer]);
+			assert.deepEqual(history(posts[1]), [[first], [second], [fresh], [answer[0]]]);
+			const retried = await recent();
+			assert.equal(retried.replay.skippedRejectedSignatures, 1);
+			assert.equal(retried.replay.omittedEmptySignatures, 2);
+			chat.messages.push({ role: 2, content: [...visible] }, prompt);
+			await send([stop({ text: "End" })], chat);
+			assert.equal(posts.length, 1);
+			assert.deepEqual(history(posts[0]), [[first], [second], [fresh], answer, [next]]);
+			assert.equal((await recent()).replay.skippedRejectedSignatures, 2);
+
+			// Reopen the same encrypted history and account with a new provider in this process.
+			const instance = await host.openProvider(providerOptions);
+			t.after(instance.dispose);
+			await send([stop({ text: "End" })], { ...chat, instance });
+			assert.deepEqual(history(posts[0]), [firstTurn, secondTurn, [fresh], answer, [next]]);
+		});
+
+		await t.test("disabling retries after recovery sends all signatures and stops on the first rejection", async () => {
+			const chat = await seed();
+			await send([rejectSecond, stop({ text: "Recovered" })], chat);
+			chat.messages.push({ role: 2, content: [...visible] }, prompt);
+			for (const retry of [{ enabled: false }, { enabled: true, max_attempts: 1 }]) {
+				await assert.rejects(send([rejectSecond], { ...chat, configuration: { retry } }), /HTTP 400/);
+				assert.equal(posts.length, 1);
+				assert.deepEqual(history(posts[0]), [firstTurn, secondTurn, [{ text: "Recovered" }]]);
+				assert.equal((await recent()).replay.skippedRejectedSignatures, undefined);
+			}
+		});
+
+		await t.test("a failed, truncated or cancelled retry does not suppress the signature", async () => {
+			for (const failure of ["failed", "incomplete", "cancelled"]) {
+				const chat = await seed();
+				if (failure === "failed") {
+					await assert.rejects(send([rejectSecond, rejectSecond], chat), /HTTP 400/);
+				} else if (failure === "incomplete") {
+					await send([rejectSecond, event([{ text: "Cut short" }], "MAX_TOKENS")], chat);
+				} else {
+					const cancelToken = { ...token };
+					const report = () => {
+						cancelToken.isCancellationRequested = true;
+					};
+					await assert.rejects(
+						send([rejectSecond, stop({ text: "Cancel now" })], { ...chat, cancelToken, report }),
+						host.CancellationError
+					);
+				}
+				assert.equal(posts.length, 2);
+				assert.equal((await recent()).outcome, failure);
+				const [initial] = posts;
+				assert.deepEqual(history(initial), [firstTurn, secondTurn]);
+				await send([stop({ text: "Try again" })], chat);
+				assert.deepEqual(posts, [initial]);
+			}
+		});
+	});
 
 	await t.test(
 		"retries once before output, submits only validated calls and replays their original signatures",

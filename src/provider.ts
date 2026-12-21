@@ -95,7 +95,7 @@ import { VertexOutputGate } from "./vertex/outputGate";
 import { GeminiSignatureError, VertexApi } from "./vertex/vertexApi";
 import { nativeReplay } from "./nativeReplay";
 import { isGenStudioCloudRoute } from "./verifiedReplay";
-import { signatureRetryDecision, retryWithoutEmptyTextSignatures } from "./vertex/retry";
+import { RejectedEmptySignatures, signatureRetryDecision, retryWithoutEmptyTextSignatures } from "./vertex/retry";
 import { vertexCodec, vertexContents } from "./vertex/codec";
 import {
 	GEMINI_STREAM_LIMIT,
@@ -386,6 +386,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 
 	private _lastRequestTime: number | null = null;
 	private readonly replayStatus = new ReplayDiagnostics();
+	private readonly rejectedEmptySignatures = new RejectedEmptySignatures();
 	private readonly requests = new RequestHistory();
 	getRecentRequests() {
 		return this.requests.snapshot();
@@ -445,6 +446,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 
 	dispose(): void {
 		this.cancelAllModelDiscoveries();
+		this.rejectedEmptySignatures.clear();
 		this._onDidChange.dispose();
 		this._onDidConsumeUsage.dispose();
 	}
@@ -1860,28 +1862,33 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		try {
 			const requireSignature = enabled && isNativeGeminiModel(model.id);
 			const native = vertexContents(visible, replay.lookup, requireSignature);
-			let body = api.prepareRequestBody(
+			const original = api.prepareRequestBody(
 				{ ...native, generationConfig: { maxOutputTokens: policy.budget.maxOutputTokens } },
 				genStudioModel,
 				options,
 				policy.providerMaxOutput ?? resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
 				policy.reasoningSupported === false ? "" : model.id
 			);
-			const snapshot = replay.snapshot();
-			finish = this.replayStatus.record(run.replay(snapshot));
 			const config = createRetryConfig();
 			const budget = config.enabled ? (config.max_attempts ?? 1) : 1;
+			// WORKAROUND(gemini-empty-text): Keep the retry and any later skips
+			// scoped to GenStudio Cloud. See retryWithoutEmptyTextSignatures.
+			const cloudRetry = isGenStudioCloudRoute(route) && budget > 1;
+			const prepared = this.rejectedEmptySignatures.prepare(
+				cloudRetry && enabled && conversationId ? replayScopeKey : undefined,
+				original,
+				replay.snapshot()
+			);
+			const { snapshot } = prepared;
+			let body = prepared.body;
+			let rejected: { message: number; part: number } | undefined;
+			finish = this.replayStatus.record(run.replay(snapshot));
 			api.startTiming();
 			let response: Response;
 			try {
 				response = await this.postJsonWithRetry(run, endpoint, headers, body, token);
 			} catch (error) {
-				if (
-					!(error instanceof HttpError) ||
-					!isGenStudioCloudRoute(route) ||
-					token.isCancellationRequested ||
-					run.attemptCount >= budget
-				)
+				if (!(error instanceof HttpError) || !cloudRetry || token.isCancellationRequested || run.attemptCount >= budget)
 					throw error;
 				const retry = retryWithoutEmptyTextSignatures(body, error.status, error.body, snapshot);
 				if (!retry) throw error;
@@ -1889,6 +1896,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				finish("failed");
 				finish = this.replayStatus.record(run.replay(retry.snapshot));
 				body = retry.body;
+				rejected = retry.rejected;
 				response = await this.postJsonWithRetry(run, endpoint, headers, body, token, "empty_text_retry");
 			}
 
@@ -1982,6 +1990,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			// Without a host session ID only randomly keyed tool calls are safe
 			// to match. Their scope is process-local and never written to disk.
 			if (api.responseComplete && (conversationId || api.output.some((o) => o.callId))) await replay.commit(api.output);
+			// HTTP 200 alone is insufficient. A cancelled or truncated retry must not change future requests.
+			if (rejected && api.responseComplete && !token.isCancellationRequested) prepared.confirm?.(rejected);
 			this.fireUsage(model, route, api.lastUsage);
 			finish(api.responseComplete ? "completed" : "incomplete");
 		} catch (error) {

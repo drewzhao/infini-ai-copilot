@@ -95,6 +95,7 @@
  "OpenAI Chat Completions": "OpenAI Chat Completions",
  "Gemini turns with a thoughtSignature in the request": "请求中带有 Gemini 推理签名（thoughtSignature）的轮次",
  "Turns without an original signature (excluded): {0}": "原始回复未提供签名的轮次（不计入统计）：{0}",
+ "Empty text signatures skipped after an earlier rejection in this chat ({0})": "由于服务端此前在本对话中拒绝过空文本，本次请求在发送前跳过了 {0} 个空文本签名。",
  "The service rejected empty text. The retry omitted {0} empty text signatures and kept all tool signatures.": "服务端拒绝了空文本。重试时已省略 {0} 个空文本签名，所有工具签名均已保留。",
  "Xhigh": "超高",
  "Gemini GenerateContent": "Gemini GenerateContent",

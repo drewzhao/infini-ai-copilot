@@ -2,6 +2,7 @@ import { createHash, randomBytes, webcrypto } from "crypto";
 import { lstat, readFile, rename, rm, writeFile } from "fs/promises";
 import { join } from "path";
 import type { SecretStorage } from "vscode";
+import { signatureOmissionCounts } from "./replayDiagnostics";
 import { withReplayLock } from "./replayFileLock";
 import type { RequestSummary } from "./requestDiagnostics";
 import type { StreamSnapshot } from "./streamDiagnostics";
@@ -48,7 +49,8 @@ function snapshot(r: RequestSummary): RequestSummary {
 			parsedGemini: a.parsedGemini && pick(a.parsedGemini, "calls", "firstCallSigned", "signatureElsewhere"),
 		})),
 		replay: r.replay && {
-			...pick(r.replay, "coverage", "identified", "omittedEmptySignatures"),
+			...pick(r.replay, "coverage", "identified"),
+			...signatureOmissionCounts(r.replay),
 			ordinary: r.replay.ordinary && pick(r.replay.ordinary, "eligible", "included"),
 			tools: pick(r.replay.tools, "eligible", "included"),
 		},

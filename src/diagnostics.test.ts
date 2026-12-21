@@ -178,7 +178,24 @@ describe("GenStudio diagnostics", () => {
 		assert.match(text, /Tool turns: 1\/1/);
 		assert.match(text, /retry omitted 1 empty text signatures/);
 		assert.match(text, /without an original signature/);
-		assert.doesNotMatch(text, /encrypted_content/);
+		assert.doesNotMatch(text, /encrypted_content|earlier rejection/);
+	});
+	it("distinguishes Gemini signatures skipped before sending from omissions on a new retry", () => {
+		const latestReplay: ReplaySnapshot = {
+			...last,
+			protocol: "Gemini",
+			coverage: "partial",
+			ordinary: { included: 1, eligible: 3 },
+			skippedRejectedSignatures: 2,
+		};
+		const first = report({ latestReplay });
+		assert.match(first, /signatures skipped after an earlier rejection in this chat \(2\)/);
+		assert.doesNotMatch(first, /service rejected empty text|retry omitted/i);
+		const retried = report({
+			latestReplay: { ...latestReplay, ordinary: { included: 0, eligible: 3 }, omittedEmptySignatures: 1 },
+		});
+		assert.match(retried, /signatures skipped after an earlier rejection in this chat \(2\)/);
+		assert.match(retried, /retry omitted 1 empty text signatures/);
 	});
 	it("separates signed Messages blocks from tool turn coverage", () => {
 		const text = report({

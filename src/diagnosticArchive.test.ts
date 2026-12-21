@@ -62,15 +62,17 @@ describe("Local diagnostic archive", () => {
 		record.replay = {
 			coverage: "partial",
 			identified: true,
-			ordinary: { eligible: 2, included: 1 },
+			ordinary: { eligible: 4, included: 1 },
 			tools: { eligible: 1, included: 1 },
 			omittedEmptySignatures: 1,
+			skippedRejectedSignatures: 2,
 		};
 		const expected = JSON.parse(JSON.stringify(record));
 		Object.assign(record, { prompt: "private prompt", headers: { authorization: "private key" } });
 		Object.assign(record.attempts[0], { model: "private attempt", error: "private error" });
 		Object.assign(record.attempts[0].stream!.parts[0], { text: "private text" });
 		Object.assign(record.delivery, { body: "private body" });
+		Object.assign(record.replay, { rejectedSignatures: ["private signature"] });
 		Object.assign(record.replay.tools, { session: "private session" });
 		Object.assign(record.usage.failed, { id: "private id" });
 
