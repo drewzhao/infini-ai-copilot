@@ -352,6 +352,20 @@
 					"markdownDeprecationMessage": "%configuration.legacyEndpoint.markdownDeprecation%",
 					"deprecationMessageSeverity": "info"
 				},
+				"genstudio.gemini.signatureRetry": {
+					"type": "string",
+					"scope": "application",
+					"default": "safe",
+					"enum": ["safe", "matchPrefix", "off"],
+					"description": "%configuration.gemini.signatureRetry.description%"
+				},
+				"genstudio.gemini.toolBufferMs": {
+					"type": "number",
+					"scope": "application",
+					"default": 0,
+					"enum": [0, 1000, 2000],
+					"description": "%configuration.gemini.toolBufferMs.description%"
+				},
 				"genstudio.gemini.longDecodeMaxTokens": {
 					"type": "number",
 					"scope": "application",

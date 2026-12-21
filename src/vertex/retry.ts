@@ -1,3 +1,4 @@
+import type { RequestRun } from "../requestDiagnostics";
 import type { ReplaySnapshot } from "../replayDiagnostics";
 import type { VertexContent, VertexPart, VertexRequestBody } from "./vertexTypes";
 
@@ -50,4 +51,35 @@ export function retryWithoutEmptyTextSignatures(
 		coverage: snapshot.coverage === "conflict" ? "conflict" : remaining ? "partial" : "missing",
 	};
 	return { body: { ...body, contents }, snapshot: retried };
+}
+
+// The transport retry limit also bounds re-generation. Never let a retry
+// recursively restart, or use a signature from a neighboring part.
+export function signatureRetryDecision(options: {
+	run: RequestRun;
+	wire: RequestRun["wire"];
+	prefix: string | undefined;
+	eligible: boolean;
+	long: boolean;
+	cancelled: boolean;
+	enabled: boolean;
+	mode: string;
+	budget: number;
+}) {
+	const { run, wire, prefix } = options;
+	if (options.cancelled) return "cancelled";
+	if (!options.eligible) return "no_tools";
+	if (options.long) return "long_decode";
+	if (run.signatureRetried) return "already_retried";
+	if (!options.enabled || options.mode === "off") return "disabled";
+	if (!Number.isSafeInteger(options.budget) || run.attemptCount >= options.budget) return "no_budget";
+	if (wire?.firstCallSignature !== "absent" || wire.finishReason !== "STOP" || wire.malformed) return "wire_mismatch";
+	if (
+		prefix === undefined ||
+		run.delivery.uncertain ||
+		run.delivery.toolsAttempted ||
+		(prefix && options.mode !== "matchPrefix")
+	)
+		return "output_delivered";
+	return prefix ? "retry_matching_prefix" : "retry";
 }

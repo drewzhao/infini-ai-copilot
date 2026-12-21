@@ -85,13 +85,14 @@ import {
 	sanitizeForLog,
 	StreamParseError,
 } from "./utils";
-import { observeSse } from "./sse";
+import { observeSse, stopSse } from "./sse";
 import { diagnosticModel, RequestHistory, RequestRun } from "./requestDiagnostics";
 import { showRecoveryError } from "./requestReport";
-import { VertexApi } from "./vertex/vertexApi";
+import { VertexOutputGate } from "./vertex/outputGate";
+import { GeminiSignatureError, VertexApi } from "./vertex/vertexApi";
 import { nativeReplay } from "./nativeReplay";
 import { isGenStudioCloudRoute } from "./verifiedReplay";
-import { retryWithoutEmptyTextSignatures } from "./vertex/retry";
+import { signatureRetryDecision, retryWithoutEmptyTextSignatures } from "./vertex/retry";
 import { vertexCodec, vertexContents } from "./vertex/codec";
 import {
 	GEMINI_STREAM_LIMIT,
@@ -1783,7 +1784,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			replayScopeKey,
 			conversationId,
 		} = this.requestContext(policy, apiKey, options);
-		const api = new VertexApi();
+		let api = new VertexApi();
 		const visible = api.visibleHistory(messages, policy.imageInput);
 		const enabled = policy.reasoningSupported !== false && profile.replayCarrier === "vertex_parts";
 		await thinkingReplayStore.prune();
@@ -1862,11 +1863,60 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					},
 				};
 			}
-			if (!response.body) throw new StreamParseError("Missing Gemini stream.");
-			try {
-				await api.processStreamingResponse(response.body, progress, token, requireSignature, long);
-			} finally {
-				run.parsedGemini(api.output);
+			const settings = getGenStudioConfiguration(vscode.workspace);
+			const mode = settings.get<string>("gemini.signatureRetry", "safe");
+			const delay = settings.get<number>("gemini.toolBufferMs", 0);
+			const eligible = !!body.tools?.length && requireSignature;
+			let prefix: string | undefined;
+			for (;;) {
+				const stream = response.body;
+				if (!stream) throw new StreamParseError("Missing Gemini stream.");
+				const gate = new VertexOutputGate(progress, token, {
+					bufferMs:
+						eligible &&
+						!long &&
+						!run.signatureRetried &&
+						mode !== "off" &&
+						run.attemptCount < budget &&
+						[1000, 2000].includes(delay)
+							? delay
+							: 0,
+					replayPrefix: prefix,
+					onFlushError: () => stopSse(stream),
+				});
+				try {
+					await api.processStreamingResponse(stream, gate, token, requireSignature, long);
+					run.parsedGemini(api.output);
+					if (run.signatureRetried && !api.responseComplete) throw new StreamParseError("Incomplete Gemini retry.");
+					gate.complete();
+					break;
+				} catch (error) {
+					run.parsedGemini(api.output);
+					if (!(error instanceof GeminiSignatureError)) throw error;
+					const wire = run.wire;
+					const sent = gate.retryPrefix();
+					const reason = signatureRetryDecision({
+						run,
+						wire,
+						prefix: sent,
+						eligible,
+						long: !!long,
+						cancelled: token.isCancellationRequested,
+						enabled: !!config.enabled,
+						mode,
+						budget,
+					});
+					run.decision(reason);
+					if (reason !== "retry" && reason !== "retry_matching_prefix") throw error;
+					prefix = sent;
+					run.failedAttempt(error);
+				} finally {
+					gate.dispose();
+				}
+				if (token.isCancellationRequested) throw new vscode.CancellationError();
+				api = new VertexApi();
+				api.startTiming();
+				response = await this.postJsonWithRetry(run, endpoint, headers, body, token, "signature_retry");
 			}
 			if (!api.responseComplete) run.incomplete();
 			if (token.isCancellationRequested) throw new vscode.CancellationError();

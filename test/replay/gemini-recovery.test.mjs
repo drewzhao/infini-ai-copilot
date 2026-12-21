@@ -1,0 +1,300 @@
+// Local provider, real HTTP/SSE parsing, fully mocked network. Only the second,
+// valid response may supply tools or signed parts to the next turn.
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import host from "./provider.cjs";
+
+const prompt = { role: 1, content: [new host.LanguageModelTextPart("Read the fixture")] };
+const preamble = { text: "Reading now." };
+const missing = { functionCall: { id: "discard-me", name: "read", args: { index: 0 } } };
+const fresh = {
+	functionCall: { id: "keep-me", name: "read", args: { index: 1 } },
+	thoughtSignature: "fresh-signature",
+};
+const parallel = { functionCall: { id: "sibling", name: "read", args: { index: 2 } } };
+const event = (parts, finishReason) =>
+	"data: " +
+	JSON.stringify({
+		candidates: [{ content: { role: "model", parts }, finishReason }],
+		usageMetadata: { promptTokenCount: 13, candidatesTokenCount: 7, thoughtsTokenCount: 2 },
+	}) +
+	"\n\n";
+const stop = (...parts) => event(parts, "STOP");
+
+test("Gemini provider recovery and delivery safety", async (t) => {
+	const workspace = await mkdtemp(join(tmpdir(), "genstudio-recovery-"));
+	t.after(() => rm(workspace, { force: true, recursive: true }));
+	let settings = {};
+	t.mock.method(host.workspace, "getConfiguration", (ns) => ({
+		inspect: (key) =>
+			ns === "genstudio" ? { globalValue: settings[key], workspaceValue: settings.workspace?.[key] } : undefined,
+	}));
+	const id = "gemini-4-argon";
+	const posts = [],
+		visible = [];
+	let replies;
+	t.mock.method(globalThis, "fetch", async (_url, request = {}) => {
+		if ((request.method ?? "GET") === "GET")
+			return Response.json({
+				object: "list",
+				data: [{ id, object: "model", model_type: "大语言模型", context_length: 1048576, max_output_length: 65536 }],
+			});
+		posts.push(JSON.parse(request.body));
+		const reply = replies.shift();
+		assert.ok(reply, "unexpected additional request");
+		return typeof reply === "function"
+			? reply()
+			: new Response(reply, {
+					headers: { "content-type": "text/event-stream", "x-request-id": String(posts.length).padStart(18, "0") },
+				});
+	});
+	const { provider, models, token, dispose } = await host.openProvider({
+		baseUrl: "http://127.0.0.1:1",
+		workspace,
+		key: randomBytes(32),
+		apiKey: randomUUID(),
+	});
+	t.after(dispose);
+	const send = (
+		responses,
+		{
+			configuration,
+			messages = [prompt],
+			session = randomUUID(),
+			cancelToken = token,
+			report,
+			tools = [{ name: "read", description: "Read the fixture" }],
+		} = {}
+	) => {
+		posts.length = visible.length = 0;
+		replies = [...responses];
+		settings = { retry: { enabled: true, max_attempts: 3, interval_ms: 1 }, ...configuration };
+		return provider.provideLanguageModelChatResponse(
+			models[0],
+			messages,
+			{ modelOptions: { _conversationId: session }, tools, toolMode: host.LanguageModelChatToolMode.Auto },
+			{
+				report(part) {
+					visible.push(part);
+					report?.(part);
+				},
+			},
+			cancelToken
+		);
+	};
+	const recent = async () => (await provider.getDiagnostics(token)).requests.recent[0];
+	const match = { "gemini.signatureRetry": "matchPrefix" };
+
+	await t.test(
+		"retries once before output, submits only validated calls and replays their original signatures",
+		async () => {
+			const session = randomUUID();
+			await send([stop(missing), stop(fresh, parallel)], { session });
+			assert.equal(posts.length, 2);
+			assert.deepEqual(posts[1], posts[0]);
+			assert.deepEqual(
+				visible.map((p) => p.input),
+				[{ index: 1 }, { index: 2 }]
+			);
+			const run = await recent();
+			assert.equal(run.outcome, "completed");
+			assert.equal(run.delivery.toolsSubmitted, 2);
+			assert.equal(run.attempts[0].errorCode, "GEMINI_SIGNATURE_MISSING");
+			assert.equal(run.attempts[0].retryDecision, "retry");
+			assert.equal(run.attempts[1].trigger, "signature_retry");
+			assert.equal(run.attempts[1].stream.firstCallSignature, "present");
+			assert.equal(run.attempts[0].trace, "x-request-id=000000000000000001");
+			assert.equal(run.attempts[1].trace, "x-request-id=000000000000000002");
+			assert.equal(run.usage.failed.inputTokens, 13);
+			assert.equal(run.usage.retries.inputTokens, 13);
+			assert.doesNotMatch(JSON.stringify(run), /discard-me|keep-me|fresh-signature/);
+			const messages = [
+				prompt,
+				{ role: 2, content: [...visible] },
+				{
+					role: 1,
+					content: visible.map(
+						(p) => new host.LanguageModelToolResultPart(p.callId, [new host.LanguageModelTextPart("result")])
+					),
+				},
+			];
+			await send([stop({ text: "done" })], { session, messages });
+			assert.deepEqual(posts[0].contents[1].parts, [fresh, parallel]);
+			assert.deepEqual(
+				posts[0].contents[2].parts.map((p) => p.functionResponse.id),
+				["keep-me", "sibling"]
+			);
+			assert.doesNotMatch(JSON.stringify(posts[0]), /discard-me/);
+		}
+	);
+
+	await t.test("reports a signature elsewhere without copying it onto the first function", async () => {
+		const empty = { text: "", thoughtSignature: "wrong-position" };
+		await send([stop(empty, missing), stop(fresh)]);
+		assert.equal(posts.length, 2);
+		assert.deepEqual(
+			visible.map((p) => p.input),
+			[{ index: 1 }]
+		);
+		const first = (await recent()).attempts[0];
+		assert.equal(first.errorCode, "GEMINI_SIGNATURE_ON_OTHER_PART");
+		assert.equal(first.stream.signatureElsewhere, true);
+		assert.deepEqual(first.stream.firstOtherSignature, { event: 0, part: 0 });
+		assert.deepEqual(first.stream.firstCall, { event: 0, part: 1 });
+	});
+
+	await t.test("stops after default visible output, truncation, invalid signature or unavailable budget", async () => {
+		for (const [payload, options] of [
+			[stop(preamble, missing)],
+			[stop(preamble, missing), { configuration: { workspace: { ...match, "gemini.toolBufferMs": 1000 } } }],
+			[stop({ text: "x".repeat(4097) }, missing), { configuration: match }],
+			[event([missing])],
+			[event([missing], "MAX_TOKENS")],
+			[stop({ ...missing, thoughtSignature: " " })],
+			[stop(missing), { configuration: { "gemini.signatureRetry": "off" } }],
+			[stop(missing), { configuration: { retry: { enabled: false } } }],
+			[stop(missing), { configuration: { retry: { enabled: true, max_attempts: 1 } } }],
+			[stop(missing), { tools: [] }],
+		]) {
+			await assert.rejects(send([payload, stop(fresh)], options));
+			assert.equal(posts.length, 1);
+			assert.ok(!visible.some((p) => p instanceof host.LanguageModelToolCallPart));
+			const run = await recent();
+			assert.equal(run.delivery.toolsAttempted, 0);
+			assert.equal(run.outcome, "failed");
+		}
+	});
+
+	await t.test("a second invalid generation cannot submit tools or trigger a third request", async () => {
+		await assert.rejects(send([stop(missing), stop(missing), stop(fresh)]));
+		assert.equal(posts.length, 2);
+		assert.deepEqual(visible, []);
+		assert.equal((await recent()).attempts[1].errorCode, "GEMINI_SIGNATURE_MISSING");
+	});
+
+	await t.test("a failed signature retry does not start another transport retry", async () => {
+		await assert.rejects(send([stop(missing), () => new Response("Temporary failure", { status: 503 }), stop(fresh)]));
+		assert.equal(posts.length, 2);
+		assert.deepEqual(visible, []);
+		assert.equal((await recent()).attempts[1].httpStatus, 503);
+	});
+
+	await t.test("opt-in exact prefix suppression tolerates chunk boundary changes only", async () => {
+		const first = stop(preamble, missing);
+		await send([first, event([{ text: "Read" }]) + stop({ text: "ing now. Ready." }, fresh)], { configuration: match });
+		assert.equal(posts.length, 2);
+		assert.deepEqual(
+			visible.map((p) => p.value ?? p.input),
+			["Reading now.", " Ready.", { index: 1 }]
+		);
+		assert.equal((await recent()).attempts[0].retryDecision, "retry_matching_prefix");
+		for (const second of [
+			stop({ text: "reading now." }, fresh),
+			stop({ text: "Read" }, fresh),
+			stop({ text: "Read" }),
+			stop(preamble, { text: "hidden" }, missing),
+			event([preamble, { text: "truncated" }], "MAX_TOKENS"),
+		]) {
+			await assert.rejects(send([first, second], { configuration: match }));
+			assert.equal(posts.length, 2);
+			assert.deepEqual(visible, [new host.LanguageModelTextPart(preamble.text)]);
+			assert.equal((await recent()).delivery.toolsAttempted, 0);
+		}
+	});
+
+	await t.test("short buffering discards the failed preamble before a different valid answer", async () => {
+		for (const bufferMs of [1000, 2000]) {
+			await send([stop(preamble, missing), stop({ text: "Replacement" }, fresh)], {
+				configuration: { ...match, "gemini.toolBufferMs": bufferMs },
+			});
+			assert.equal(posts.length, 2);
+			assert.deepEqual(
+				visible.map((p) => p.value ?? p.input),
+				["Replacement", { index: 1 }]
+			);
+			assert.equal((await recent()).attempts[0].retryDecision, "retry");
+		}
+	});
+
+	await t.test("throwing reporters stop the stream without resubmitting pending or attempted calls", async () => {
+		for (const reply of [stop(preamble, missing), stop(fresh, parallel)]) {
+			await assert.rejects(
+				send([reply, stop(fresh)], {
+					configuration: match,
+					report() {
+						throw Error("private reporter error");
+					},
+				})
+			);
+			assert.equal(posts.length, 1);
+			assert.equal(visible.length, 1);
+			const run = await recent();
+			assert.equal(run.delivery.uncertain, true);
+			assert.equal(run.errorCode, "DELIVERY_UNCERTAIN");
+			assert.equal(run.delivery.toolsAttempted, reply === stop(fresh, parallel) ? 1 : 0);
+			assert.equal(run.delivery.toolsSubmitted, 0);
+			assert.doesNotMatch(JSON.stringify(run), /private reporter/);
+		}
+	});
+
+	await t.test("cancellation discards buffered output and cancels all listeners", async () => {
+		const listeners = new Set();
+		const cancelToken = {
+			isCancellationRequested: false,
+			onCancellationRequested(fn) {
+				listeners.add(fn);
+				return { dispose: () => listeners.delete(fn) };
+			},
+		};
+		const stalled = () =>
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode(event([preamble, missing])));
+						setImmediate(() => {
+							cancelToken.isCancellationRequested = true;
+							for (const listener of listeners) listener();
+						});
+					},
+				})
+			);
+		await assert.rejects(
+			send([stalled], { cancelToken, configuration: { ...match, "gemini.toolBufferMs": 1000 } }),
+			host.CancellationError
+		);
+		assert.equal(posts.length, 1);
+		assert.deepEqual(visible, []);
+		assert.equal(listeners.size, 0);
+		assert.equal((await recent()).outcome, "cancelled");
+	});
+
+	await t.test("a failed delayed handoff stops even if no more bytes arrive", { timeout: 4000 }, async () => {
+		let stopped = false;
+		const pending = () =>
+			new Response(
+				new ReadableStream({
+					start(controller) {
+						controller.enqueue(new TextEncoder().encode(event([preamble])));
+					},
+					cancel() {
+						stopped = true;
+					},
+				})
+			);
+		await assert.rejects(
+			send([pending, stop(fresh)], {
+				configuration: { "gemini.toolBufferMs": 1000 },
+				report() {
+					throw Error("uncertain delivery");
+				},
+			})
+		);
+		assert.equal(stopped, true);
+		assert.equal(posts.length, 1);
+		assert.equal((await recent()).errorCode, "DELIVERY_UNCERTAIN");
+	});
+});
