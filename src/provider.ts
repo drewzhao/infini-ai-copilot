@@ -85,6 +85,7 @@ import {
 	sanitizeForLog,
 	StreamParseError,
 } from "./utils";
+import { runToolProbe } from "./toolProbe";
 import { observeSse, stopSse } from "./sse";
 import { diagnosticModel, RequestHistory, RequestRun } from "./requestDiagnostics";
 import { showRecoveryError } from "./requestReport";
@@ -811,6 +812,19 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	async testRoute(
 		target: Pick<GenStudioModelDescription, "connectionId" | "group" | "id" | "transport">,
 		token: CancellationToken
+	) {
+		return this.testConnection(target, token, false);
+	}
+	async testToolRoute(
+		target: Pick<GenStudioModelDescription, "connectionId" | "group" | "id" | "transport">,
+		token: CancellationToken
+	) {
+		return this.testConnection(target, token, true);
+	}
+	private async testConnection(
+		target: Pick<GenStudioModelDescription, "connectionId" | "group" | "id" | "transport">,
+		token: CancellationToken,
+		tools: boolean
 	): Promise<number | undefined> {
 		for (const group of this._providerGroups.values()) {
 			const entry = this._lastGoodCacheByKey.get(group.cacheKey);
@@ -824,6 +838,11 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				resolveModelRoute(this.toModelInfo(info, model), this.getRouteConfigs(group.profile), group.profile);
 			if (route.transport !== target.transport) return;
 
+			if (tools) {
+				const policy = entry.policies?.get(info.id);
+				if (!policy?.tools.enabled) return;
+				return runToolProbe(policy, this.requestUrl(route, info.id), this.requestHeaders(route, group.apiKey), token);
+			}
 			// One approved request, without retries, conversation state or logging of response data.
 			return fetchWithCancellationAndTimeout(
 				this.requestUrl(route, info.id),
@@ -842,7 +861,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 						if (route.transport === "vertex" && response.ok) {
 							// An endpoint can return HTTP 200 with an empty body or a
 							// JSON array. Require the same valid SSE reply as a chat.
-							if (!response.body) throw new StreamParseError("Missing Gemini stream.");
+							const stream = response.body;
+							if (!stream) throw new StreamParseError("Missing Gemini stream.");
 							const api = new VertexApi();
 							await api.processStreamingResponse(response.body, { report() {} }, token);
 							// The parser requires visible text or a tool call. This probe

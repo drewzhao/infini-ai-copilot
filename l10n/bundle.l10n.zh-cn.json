@@ -1,4 +1,11 @@
 {
+ "The test timed out after {0} seconds. No request was retried. Try again later.": "测试在 {0} 秒后超时。扩展未自动重试，请稍后再试。",
+ "Test Tool Calling": "测试工具调用",
+ "Test Connection sends one short request. Test Tool Calling sends up to two requests using a simulated tool. Both tests may incur charges. No tools will run and no chat history or files will be sent.": "测试连接会发送一条简短请求。测试工具调用会使用模拟工具，最多发送两条请求。两种测试都可能产生费用。测试不会执行实际工具，也不会发送对话历史或文件。",
+ "Tool calling succeeded for {0}. The model returned the simulated tool result.": "{0} 工具调用测试成功。模型准确复述了模拟工具的返回值。",
+ "The model did not return a complete, valid test tool call. Check that the model and protocol support tool calling.": "模型没有返回完整有效的工具调用。请检查所选模型和协议是否支持工具调用。",
+ "The model did not return the expected test result. Check that the provider accepts tool results and completes the reply.": "模型没有返回预期的测试值。请检查服务是否接收了工具结果并完成回复。",
+ "The test tool call is missing a required Gemini thought signature. No tool result was sent.": "Gemini 的测试工具调用缺少必要的签名。扩展没有发送工具结果。",
  "Tools submitted: {0}/{1}": "工具调用已提交 {0}/{1} 次",
  "Failed attempts: {0} · Retries: {1}": "失败请求消耗 {0} · 重试消耗 {1}",
  "Recent failures in this window": "当前窗口最近失败的请求",

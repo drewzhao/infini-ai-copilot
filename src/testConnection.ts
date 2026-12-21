@@ -1,10 +1,11 @@
 import * as vscode from "vscode";
 
 import type { GenStudioChatModelProvider, GenStudioModelDescription } from "./provider";
-import { sanitizeForLog, StreamParseError } from "./utils";
+import { ToolProbeError } from "./toolProbe";
+import { RequestTimeoutError, sanitizeForLog, StreamParseError } from "./utils";
 import { formatTransport } from "./views/formatTransport";
 
-type ConnectionProvider = Pick<GenStudioChatModelProvider, "getModelDescriptions" | "testRoute">;
+type ConnectionProvider = Pick<GenStudioChatModelProvider, "getModelDescriptions" | "testRoute" | "testToolRoute">;
 
 function displayLabel(value: string): string {
 	return sanitizeForLog(value, 160)
@@ -89,17 +90,24 @@ export async function testModelConnection(provider: ConnectionProvider, node?: u
 		if (!model) return;
 		const target = displayLabel(model.id) + " · " + describe(model);
 		const confirm = vscode.l10n.t("Test Connection");
+		const tools = vscode.l10n.t("Test Tool Calling");
 		const choice = await vscode.window.showWarningMessage(
 			vscode.l10n.t("Test the connection to {0}?", target),
 			{
 				modal: true,
-				detail: vscode.l10n.t(
-					"This sends one short test request and may incur charges. No chat history or files will be sent."
-				),
+				detail: model.toolCalling
+					? vscode.l10n.t(
+							"Test Connection sends one short request. Test Tool Calling sends up to two requests using a simulated tool. Both tests may incur charges. No tools will run and no chat history or files will be sent."
+						)
+					: vscode.l10n.t(
+							"This sends one short test request and may incur charges. No chat history or files will be sent."
+						),
 			},
-			confirm
+			confirm,
+			...(model.toolCalling ? [tools] : [])
 		);
-		if (choice !== confirm) return;
+		const testTools = model.toolCalling && choice === tools;
+		if (choice !== confirm && !testTools) return;
 		const status = await vscode.window.withProgress(
 			{
 				location: vscode.ProgressLocation.Notification,
@@ -107,7 +115,7 @@ export async function testModelConnection(provider: ConnectionProvider, node?: u
 				title: vscode.l10n.t("Testing {0}", target),
 			},
 			async (_, token) => {
-				const result = await provider.testRoute(model, token);
+				const result = testTools ? await provider.testToolRoute(model, token) : await provider.testRoute(model, token);
 				if (token.isCancellationRequested) throw new vscode.CancellationError();
 				return result;
 			}
@@ -116,7 +124,9 @@ export async function testModelConnection(provider: ConnectionProvider, node?: u
 			await staleSelection();
 		} else if (status >= 200 && status < 300) {
 			await vscode.window.showInformationMessage(
-				vscode.l10n.t("Connection succeeded for {0} (HTTP {1}).", target, status)
+				testTools
+					? vscode.l10n.t("Tool calling succeeded for {0}. The model returned the simulated tool result.", target)
+					: vscode.l10n.t("Connection succeeded for {0} (HTTP {1}).", target, status)
 			);
 		} else {
 			const message = vscode.l10n.t("Connection failed for {0} (HTTP {1}). {2}", target, status, advice(status));
@@ -135,7 +145,26 @@ export async function testModelConnection(provider: ConnectionProvider, node?: u
 		}
 	} catch (error) {
 		// Transport errors can contain credentials, custom URLs or raw provider responses.
-		if (error instanceof StreamParseError) {
+		if (error instanceof ToolProbeError) {
+			await vscode.window.showErrorMessage(
+				error.failure === "signature"
+					? vscode.l10n.t("The test tool call is missing a required Gemini thought signature. No tool result was sent.")
+					: error.failure === "call"
+						? vscode.l10n.t(
+								"The model did not return a complete, valid test tool call. Check that the model and protocol support tool calling."
+							)
+						: vscode.l10n.t(
+								"The model did not return the expected test result. Check that the provider accepts tool results and completes the reply."
+							)
+			);
+		} else if (error instanceof RequestTimeoutError) {
+			await vscode.window.showErrorMessage(
+				vscode.l10n.t(
+					"The test timed out after {0} seconds. No request was retried. Try again later.",
+					error.timeoutMs / 1000
+				)
+			);
+		} else if (error instanceof StreamParseError) {
 			await vscode.window.showErrorMessage(
 				vscode.l10n.t(
 					"Gemini did not return a complete text reply. Check that the endpoint supports streamGenerateContent with alt=sse."

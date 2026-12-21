@@ -25,6 +25,7 @@ describe("Test Model Connection", () => {
 			picks: [] as { label: string; description: string }[],
 			pickIndex: 0,
 			approve: true,
+			tools: false,
 			onConfirm: () => {},
 			modals: [] as string[],
 			warnings: [] as string[],
@@ -36,8 +37,17 @@ describe("Test Model Connection", () => {
 		const token = { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) };
 		const vscode = {
 			CancellationError: class extends Error {},
-			LanguageModelTextPart: class {},
-			LanguageModelToolCallPart: class {},
+			LanguageModelTextPart: class {
+				constructor(readonly value: string) {}
+			},
+			LanguageModelChatToolMode: { Auto: 1, Required: 2 },
+			LanguageModelToolCallPart: class {
+				constructor(
+					readonly callId: string,
+					readonly name: string,
+					readonly input: object
+				) {}
+			},
 			EventEmitter: class {
 				fire() {}
 				dispose() {}
@@ -57,14 +67,14 @@ describe("Test Model Connection", () => {
 					ui.picks = picks;
 					return picks[ui.pickIndex];
 				},
-				showWarningMessage: (message: string, options: any, confirm?: string) => {
+				showWarningMessage: (message: string, options: any, confirm?: string, tools?: string) => {
 					if (!options.modal) {
 						ui.warnings.push(message);
 						return;
 					}
 					ui.modals.push(message + " " + options.detail);
 					ui.onConfirm();
-					return ui.approve ? confirm : undefined;
+					return ui.approve ? (ui.tools ? tools : confirm) : undefined;
 				},
 				withProgress: (options: any, task: any) => {
 					ui.progress.push(options);
@@ -80,6 +90,11 @@ describe("Test Model Connection", () => {
 		Module._load = (id: string, ...args: unknown[]) => (id === "vscode" ? vscode : originalLoad(id, ...args));
 		for (const path of [
 			"./testConnection",
+			"./toolProbe",
+			"./responses/responsesApi",
+			"./openai/openaiApi",
+			"./anthropic/anthropicApi",
+			"./commonApi",
 			"./provider",
 			"./utils",
 			"./vertex/vertexApi",
@@ -98,10 +113,15 @@ describe("Test Model Connection", () => {
 		const provider = new GenStudioChatModelProvider("test", {} as any, { appendLine() {} } as any);
 		// Populate the normal discovery and policy caches without requesting credentials or calling any service.
 		const internals = provider as any;
-		function add(apiKey: string, apiMode: ModelTransport = "openai", profile?: ProviderProfile) {
+		function add(apiKey: string, apiMode: ModelTransport = "openai", profile?: ProviderProfile, toolModel?: string) {
 			const key = internals.resolveCacheKey(apiKey, profile);
 			internals.registerProviderCredential(apiKey, key, profile);
-			const models = ["chat", "hidden-image"].map((id) => ({ id, model_type: "大语言模型", apiMode }));
+			const models = [toolModel ?? "chat", "hidden-image"].map((id) => ({
+				id,
+				model_type: "大语言模型",
+				apiMode,
+				capabilities: { toolCalling: id === toolModel },
+			}));
 			const entry = internals.createCacheEntry({ models, rawModelCount: 2 }, key, Date.now(), profile);
 			internals._lastGoodCacheByKey.set(key, entry);
 		}
@@ -366,5 +386,266 @@ describe("Test Model Connection", () => {
 		assert.equal(f.sent[0].url, "https://example.test/maas/v1/chat/completions");
 		assert.deepEqual(f.sent[0].body.messages, [{ role: "user", content: "Reply with OK." }]);
 		assert.doesNotMatch(JSON.stringify(f.ui), /sk-first|private.test|sensitive raw body/);
+	});
+	function sse(...events: unknown[]) {
+		return new Response(events.map((event) => "data: " + JSON.stringify(event) + "\n\n").join(""), {
+			headers: { "Content-Type": "text/event-stream" },
+		});
+	}
+	const name = "genstudio_probe";
+	const call = { id: "tool_1", name, args: {} };
+	const signed = { functionCall: call, thoughtSignature: "private-signature" };
+	const thinking = { type: "thinking", thinking: "private-thought", signature: "private-signature" };
+	const reasoning = { type: "reasoning", summary: [], encrypted_content: "private-encrypted" };
+	const chatCall = { id: call.id, index: 0, type: "function", function: { name, arguments: "{}" } };
+	const responsesCall = { type: "function_call", call_id: call.id, name, arguments: "{}" };
+	const done = { type: "message_stop" };
+	const toolUse = { type: "tool_use", id: call.id, name, input: {} };
+	function chat(delta: object, finish_reason: string) {
+		return { choices: [{ delta, finish_reason }] };
+	}
+	function blocks(...content: object[]) {
+		return content.flatMap((content_block, index) => [
+			{ type: "content_block_start", index, content_block },
+			{ type: "content_block_stop", index },
+		]);
+	}
+	function gemini(...parts: object[]) {
+		return { candidates: [{ content: { parts }, finishReason: "STOP" }] };
+	}
+	function responses(...output: object[]) {
+		return { type: "response.completed", response: { status: "completed", output } };
+	}
+	const probes = {
+		openai: {
+			model: "kimi-k3",
+			first: () => sse(chat({ reasoning_content: "private-thought", tool_calls: [chatCall] }, "tool_calls")),
+			result: (body: any) => body.messages[2].content,
+			reply: (content: string) => sse(chat({ content }, "stop")),
+			verify: (body: any) => {
+				assert.deepEqual(body.messages[1].tool_calls, [{ id: call.id, type: "function", function: chatCall.function }]);
+				assert.equal(body.messages[1].reasoning_content, "private-thought");
+				assert.equal(body.messages[2].tool_call_id, call.id);
+				assert.equal(body.messages[2].role, "tool");
+			},
+		},
+		anthropic: {
+			model: "glm-5.4",
+			first: () => sse(...blocks(thinking, toolUse), done),
+			result: (body: any) => body.messages[2].content[0].content,
+			reply: (text: string) => sse(...blocks({ type: "text", text }), done),
+			verify: (body: any) => {
+				assert.deepEqual(body.messages[1].content, [thinking, toolUse]);
+				assert.equal(body.messages[2].content[0].tool_use_id, call.id);
+				assert.equal(body.messages[2].content[0].type, "tool_result");
+			},
+		},
+		responses: {
+			model: "test-responses",
+			first: () => sse(responses(reasoning, responsesCall)),
+			result: (body: any) => body.input[3].output,
+			reply: (text: string) =>
+				sse(responses({ type: "message", role: "assistant", content: [{ type: "output_text", text }] })),
+			verify: (body: any) => {
+				assert.equal(body.store, false);
+				assert.deepEqual(body.input.slice(1, 3), [reasoning, responsesCall]);
+				assert.equal(body.input[3].call_id, call.id);
+				assert.equal(body.input[3].type, "function_call_output");
+			},
+		},
+		vertex: {
+			model: "gemini-4-argon",
+			first: () => sse(gemini(signed)),
+			result: (body: any) => body.contents[2].parts[0].functionResponse.response.content,
+			reply: (text: string) => sse(gemini({ text })),
+			verify: (body: any) => {
+				assert.deepEqual(body.contents[1].parts, [signed]);
+				assert.equal(body.contents[2].parts[0].functionResponse.id, call.id);
+				assert.equal(body.contents[2].parts[0].functionResponse.name, name);
+			},
+		},
+	};
+	function toolTest(transport: ModelTransport) {
+		const f = fixture();
+		f.ui.tools = true;
+		f.add("sk-test", transport, undefined, probes[transport].model);
+		return f;
+	}
+
+	for (const transport of Object.keys(probes) as ModelTransport[]) {
+		it("verifies one simulated " + transport + " tool call, replay and exact result with two requests", async () => {
+			const f = toolTest(transport);
+			const probe = probes[transport];
+			f.server.reply = () => (f.sent.length === 1 ? probe.first() : probe.reply(probe.result(f.sent[1].body)));
+			await f.run();
+			assert.match(f.ui.modals[0], /Test Tool Calling.*up to two requests.*charges.*No tools will run/);
+			assert.deepEqual(f.ui.errors, []);
+			assert.equal(f.sent.length, 2);
+			assert.deepEqual(
+				f.sent.map((s) => s.redirect),
+				["error", "error"]
+			);
+			const [first, second] = f.sent;
+			assert.deepEqual(first.body.tools, second.body.tools);
+			assert.equal(first.body.tools.length, 1);
+			assert.equal(first.url, second.url);
+			assert.deepEqual(first.headers, second.headers);
+			const code = probe.result(second.body);
+			assert.match(code, /^[a-f0-9]{16}$/);
+			assert.ok(!JSON.stringify(first.body).includes(code));
+			probe.verify(second.body);
+			assert.match(f.ui.info[0], /Tool calling succeeded/);
+			assert.deepEqual(f.ui.commands, []);
+			assert.doesNotMatch(JSON.stringify(f.ui), /private-|sk-test/);
+			assert.ok(!JSON.stringify(f.ui).includes(code));
+		});
+		it("rejects incomplete " + transport + " calls and results without retries", async () => {
+			const f = toolTest(transport);
+			f.server.reply = () => sse({ type: "ping" });
+			await f.run();
+			assert.equal(f.sent.length, 1);
+			assert.match(f.ui.errors[0], /valid test tool call/);
+			f.server.reply = () => (f.sent.length === 2 ? probes[transport].first() : sse({ type: "ping" }));
+			await f.run();
+			assert.equal(f.sent.length, 3);
+			assert.match(f.ui.errors[1], /expected test result/);
+			assert.deepEqual(f.ui.info, []);
+		});
+	}
+
+	it("keeps the single-request path and requires separate consent on an eligible model", async () => {
+		const f = fixture();
+		f.ui.tools = true;
+		f.add("sk-test");
+		const [node] = await f.nodes();
+		await f.run({ ...node, toolCalling: true });
+		assert.equal(f.sent.length, 0);
+		assert.doesNotMatch(f.ui.modals[0], /Test Tool Calling/);
+		f.add("sk-other", "openai", undefined, "test-tools");
+		f.ui.pickIndex = 1;
+		f.ui.approve = false;
+		await f.run();
+		assert.equal(f.sent.length, 0);
+		f.ui.tools = false;
+		f.ui.approve = true;
+		await f.run();
+		assert.equal(f.sent.length, 1);
+		assert.equal(f.sent[0].body.tools, undefined);
+		assert.equal(f.sent[0].body.model, "test-tools");
+	});
+
+	it("refuses multiple, unknown or malformed calls and missing or misplaced Gemini signatures", async () => {
+		const f = toolTest("vertex");
+		const other = { ...call, id: "tool_2" };
+		for (const parts of [
+			[signed, { functionCall: other }],
+			[{ ...signed, functionCall: { ...call, name: "read_file" } }],
+			[{ ...signed, functionCall: { ...call, args: { path: "private-path" } } }],
+			[{ text: "private-reply" }],
+			[{ functionCall: call }],
+			[{ text: "private-reply", thoughtSignature: "private-signature" }, { functionCall: call }],
+		]) {
+			f.server.reply = () => sse(gemini(...parts));
+			await f.run();
+		}
+		assert.equal(f.sent.length, 6);
+		assert.equal(f.ui.errors.length, 6);
+		assert.deepEqual(f.ui.info, []);
+		assert.deepEqual(f.ui.commands, []);
+		for (const message of f.ui.errors.slice(-2)) assert.match(message, /Gemini thought signature/);
+		assert.doesNotMatch(JSON.stringify(f.ui), /private-|sk-test/);
+	});
+
+	it("refuses a wrong result, a second tool call, or HTTP rejection and never sends a third request", async () => {
+		const f = toolTest("responses");
+		for (const reply of [
+			() => probes.responses.reply("private-wrong-code"),
+			probes.responses.first,
+			() => new Response("private-error", { status: 400 }),
+		]) {
+			f.server.reply = () => (f.sent.length % 2 ? probes.responses.first() : reply());
+			await f.run();
+		}
+		assert.equal(f.sent.length, 6);
+		assert.deepEqual(f.ui.info, []);
+		assert.equal(f.ui.errors.length, 3);
+		assert.match(f.ui.errors[0], /expected test result/);
+		assert.match(f.ui.errors[1], /expected test result/);
+		assert.match(f.ui.errors[2], /HTTP 400/);
+		assert.doesNotMatch(JSON.stringify(f.ui), /private-|sk-test/);
+	});
+
+	it("rejects synthesized IDs and truncated Messages, even when a stop event follows", async () => {
+		for (const transport of ["openai", "anthropic"] as const) {
+			const f = toolTest(transport);
+			f.server.reply = () =>
+				transport === "openai"
+					? sse(chat({ tool_calls: [{ ...chatCall, id: undefined }] }, "tool_calls"))
+					: sse(...blocks({ ...toolUse, id: undefined }), done);
+			await f.run();
+			assert.equal(f.sent.length, 1);
+			assert.match(f.ui.errors[0], /valid test tool call/);
+		}
+		const f = toolTest("anthropic");
+		f.server.reply = () =>
+			sse(...blocks(toolUse), { type: "message_delta", delta: { stop_reason: "max_tokens" } }, done);
+		await f.run();
+		assert.equal(f.sent.length, 1);
+		assert.match(f.ui.errors[0], /valid test tool call/);
+	});
+
+	it("limits each Gemini tool request to 60 seconds and other probes to 30, with no timeout retries", async () => {
+		const schedule = globalThis.setTimeout;
+		const deadlines: number[] = [];
+		try {
+			// Advance only the fetch deadlines. A simulated slow fetch waits for its real AbortSignal.
+			globalThis.setTimeout = Object.assign((callback: () => void, ms?: number) => {
+				if (ms === 60_000 || ms === 30_000) {
+					deadlines.push(ms);
+					return schedule(callback, 0);
+				}
+				return schedule(callback, ms);
+			}, schedule);
+			for (const transport of ["vertex", "responses"] as const) {
+				const f = toolTest(transport);
+				let count = 0;
+				globalThis.fetch = async (_, init) => {
+					count++;
+					if (count === 1) return probes[transport].first();
+					return new Promise<Response>((_, reject) =>
+						init?.signal?.addEventListener("abort", () => reject(new Error("private-error")), { once: true })
+					);
+				};
+				await f.run();
+				assert.equal(count, 2);
+				assert.deepEqual(f.ui.info, []);
+				assert.match(
+					f.ui.errors[0],
+					transport === "vertex" ? /60 seconds.*No request was retried/ : /30 seconds.*No request was retried/
+				);
+				assert.doesNotMatch(JSON.stringify(f.ui), /private-|sk-test/);
+			}
+			assert.deepEqual(deadlines, [60_000, 60_000, 30_000, 30_000]);
+		} finally {
+			globalThis.setTimeout = schedule;
+		}
+	});
+
+	it("honors cancellation between steps and stale model selections", async () => {
+		const f = toolTest("openai");
+		f.server.reply = () => {
+			f.token.isCancellationRequested = true;
+			return probes.openai.first();
+		};
+		await f.run();
+		assert.equal(f.sent.length, 1);
+		f.token.isCancellationRequested = false;
+		f.ui.onConfirm = () => {
+			f.settings.gatewayUrl = "https://changed.test";
+		};
+		await f.run();
+		assert.equal(f.sent.length, 1);
+		assert.equal(f.ui.warnings.length, 1);
+		assert.deepEqual([f.ui.info, f.ui.errors], [[], []]);
 	});
 });
