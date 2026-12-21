@@ -9,13 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.7.2] - 2026-12-21
 
+**Upgrading from 0.7.1?** Run **Developer: Reload Window** in each open VS Code window.
+Your provider groups, API keys and chats stay in place. If a reply stops while an Agent is working,
+check which tools already ran before repeating the request.
+
 ### Added
 
-- Inspect recent requests and failures in **Show Diagnostics**. **Copy Diagnostic Report** copies
-  one redacted record with per-attempt trace IDs, stream completion, tool handoffs, retry decisions
-  and reported token counts across Chat Completions, Responses, Messages and Gemini.
+- Select **Copy Diagnostic Report** in a chat or test failure notification to copy a redacted
+  summary of that request. Check the HTTP status and available trace IDs for each attempt,
+  along with stream completion, tool handoffs, retries and reported token counts.
+- Find recent requests in **Show Diagnostics**. After restarting VS Code, you can still review
+  up to 10 failed or incomplete requests from the last seven days. The extension encrypts these
+  summaries locally for your VS Code profile. Use **Clear Diagnostic History** to remove them.
 - Choose **Test Tool Calling** in **Test Model Connection** to check a simulated round trip on
-  eligible models. The test can issue two billable requests and runs no real tools.
+  eligible models. The report shows whether the model requested the tool and how it handled the
+  result. The test can issue two billable requests and runs no real tools.
 - Opt in to short buffering or exact text matching for Gemini tool calls. Neither is enabled by default.
 
 ### Changed
@@ -25,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The extension distinguishes missing historical signatures from invalid incoming calls and
   offers diagnostic actions. It never moves signatures between parts.
 - Stop when delivery to Copilot cannot be confirmed. Check the chat before repeating a tool action.
+
+### Fixed
+
+- When a previous Gemini tool signature is missing, both the chat error and the notification
+  ask you to check earlier tool results before starting a new chat.
+- If a signature retry fails with an HTTP error, the notification offers help for that error,
+  including how to check API access, restore quota or handle rate limits.
 
 ## [0.7.1] - 2026-12-19
 

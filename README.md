@@ -6,7 +6,9 @@ Use your GenStudio API key to chat with a model in VS Code or ask an Agent to wo
 For [supported models](#thinking-mode), the extension can restore reasoning from replies and tool calls when
 you reopen the same chat after restarting VS Code. No system environment variables are required.
 
-**Upgrading to 0.7.2?** Keep your provider groups and saved API keys. See [what changes for existing chats and commands](#upgrade-from-an-older-version).
+**New in 0.7.2** · If a reply stops or a connection test fails, select **Copy Diagnostic Report**
+in the notification. You can also [find the failed request after restarting VS Code](#investigate-an-interrupted-reply).
+See [upgrade instructions](#upgrade-from-an-older-version) for existing installations.
 
 ## Documentation
 
@@ -19,6 +21,7 @@ you reopen the same chat after restarting VS Code. No system environment variabl
 - [Routing and protocol switching](#routing-and-protocol-switching)
 - [Thinking and replay](#thinking-mode)
 - [Common procedures](#common-procedures)
+- [Investigate an interrupted reply](#investigate-an-interrupted-reply)
 - [Manage local reasoning history](#manage-local-reasoning-history)
 - [Review or remove local usage records](#review-or-remove-local-usage-records)
 - [Command reference](#command-reference)
@@ -414,16 +417,30 @@ A tool test checks one round trip. It cannot confirm that Agent has permission t
 
 ### Investigate an interrupted reply
 
-Use **GenStudio: Copy Diagnostic Report** in the affected window. Choose the request by time, model
-and protocol. The extension copies one JSON report to the clipboard. Check the model and request IDs
-before sharing it. Nothing is uploaded automatically.
+Select **Copy Diagnostic Report** in the failure notification to copy that request's JSON report.
+If you dismissed it, run **GenStudio: Copy Diagnostic Report** and select the request by time, model
+and type. Check the model and request IDs before sharing. Nothing is uploaded automatically.
 
-**Show Diagnostics** lists the last 50 chat requests, including background requests, and keeps the last
-10 failures or incomplete replies separately. Reloading the window clears these lists. The GenStudio
-output log also records request summaries. Each report links the local request ID to its HTTP attempts,
+**Show Diagnostics** lists the last 50 requests in this window, including background chats, connection
+tests and tool tests. A tool test groups the call and the result under one ID so you can see which step failed.
+
+After a restart, run **GenStudio: Copy Diagnostic Report** in the same VS Code profile.
+The extension keeps encrypted summaries of up to 10 failed or incomplete requests from the past
+seven days on this device. It removes expired entries on activation, read or write.
+If secure storage is unavailable, copy the report before reloading the window.
+
+**GenStudio: Clear Diagnostic History** clears this window's history and the saved failures.
+It leaves other open windows' in-memory lists, output logs, chats and reasoning history intact.
+
+The GenStudio output log also records request summaries. Each report links the local request ID to its HTTP attempts,
 gateway trace IDs when available, stream events, finish reason, tool handoffs and retry decisions.
 HTTP 200 alone cannot confirm completion. A submitted tool call means Copilot received a request to
 run a tool. Check the chat for its actual result before repeating an operation.
+
+Check `request.outcome` for the overall result. For example, a Gemini request can return HTTP 400
+and then succeed on an `empty_text_retry`. The retry omits signed empty text blocks from earlier
+replies and keeps the tool call signatures. If the outcome is `completed`, the request succeeded
+and stays out of the saved failure list.
 
 Token counts come from the service. Missing counters are marked separately. A failed retry appears in
 both categories. Use `usage.all` for the combined observed counts. These figures can include discarded
@@ -437,6 +454,9 @@ a complete `STOP` and only before any output reaches Copilot. It keeps signature
 and discards the rejected reply. No signature retry runs during long decode, after cancellation, after
 a tool handoff or when delivery is uncertain. The retry uses the remaining `genstudio.retry.max_attempts`
 budget and may incur charges. Set `genstudio.gemini.signatureRetry` to `off` to disable it.
+
+If the retry fails, follow the notification for the final error. **Copy Diagnostic Report**
+includes both attempts so you can see what triggered the retry and why it failed.
 
 Two experimental user settings can help when a model writes a short introduction before calling tools.
 
@@ -522,6 +542,7 @@ Open the Command Palette and type `GenStudio:` to find every extension command:
 | **GenStudio: Refresh Models**                             | `genstudio.refreshModels`             | Cancels active model discovery and explicitly retries all resolved provider groups with cancellable progress.                             |
 | **GenStudio: Show Diagnostics** | `genstudio.showDiagnostics` | Open a read-only report of the local setup, discovery and latest request. |
 | **GenStudio: Copy Diagnostic Report** | `genstudio.copyDiagnosticReport` | Choose one request and copy its diagnostic summary. |
+| **GenStudio: Clear Diagnostic History** | `genstudio.clearDiagnosticHistory` | Clear recent requests in this window and saved failures for this profile. |
 | **GenStudio: Test Model Connection** | `genstudio.testModelConnection` | Confirm a connection test or simulated tool call. Both may incur charges. |
 | **GenStudio: Exclude GenStudio Model from Provider List** | `genstudio.hideModel`                 | Prompts for an included model, or acts on the selected Models-tree row, and excludes that ID before models are returned to VS Code.       |
 | **GenStudio: Include GenStudio Model in Provider List**   | `genstudio.showModel`                 | Prompts for an excluded model, or acts on the selected Models-tree row, and force-includes that ID even when a hidden pattern matches it. |
