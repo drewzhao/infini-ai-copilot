@@ -53,7 +53,9 @@ export function validateGeminiRequest(body: VertexRequestBody): void {
 
 export class GeminiHistorySignatureError extends Error {
 	constructor() {
-		super("Missing Gemini tool call signature. Start a new chat and run the tool again.");
+		super(
+			"Missing Gemini tool call signature. This request was not sent. Check earlier tool results before starting a new chat."
+		);
 		this.name = "GeminiHistorySignatureError";
 	}
 }

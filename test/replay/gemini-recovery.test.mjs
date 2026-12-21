@@ -169,6 +169,26 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 		}
 	});
 
+	await t.test("missing history tells both Copilot and the user to check completed tools before restarting", async (t) => {
+		const warning = t.mock.method(host.window, "showWarningMessage");
+		const messages = [
+			prompt,
+			{ role: 2, content: [new host.LanguageModelToolCallPart("done", "read", { index: 1 })] },
+			{ role: 1, content: [new host.LanguageModelToolResultPart("done", [new host.LanguageModelTextPart("result")])] },
+		];
+		await assert.rejects(send([], { messages }), (error) => {
+			assert.equal(error.name, "GeminiHistorySignatureError");
+			assert.match(error.message, /check earlier tool results/i);
+			assert.doesNotMatch(error.message, /run the tool again/i);
+			return true;
+		});
+		assert.equal(posts.length, 0);
+		assert.deepEqual(visible, []);
+		assert.equal((await recent()).errorCode, "GEMINI_HISTORY_SIGNATURE_MISSING");
+		assert.equal(warning.mock.callCount(), 1);
+		assert.match(warning.mock.calls[0].arguments[0], /check earlier tool results/i);
+	});
+
 	await t.test("a second invalid generation cannot submit tools or trigger a third request", async () => {
 		await assert.rejects(send([stop(missing), stop(missing), stop(fresh)]));
 		assert.equal(posts.length, 2);
