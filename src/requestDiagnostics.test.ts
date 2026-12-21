@@ -172,6 +172,28 @@ describe("Window request diagnostics", () => {
 		run.promptCache({ ...observation, read: "unknown", gapMs: 301000, pastDefaultTtl: true });
 		assert.doesNotMatch(line(), /may have expired|Reason unknown/);
 	});
+	it("shows a long gap without assuming a cache lifetime for other Messages models", () => {
+		const { history, report } = setup();
+		const run = new RequestRun("glm-5.4");
+		run.route("glm-5.4", "anthropic");
+		run.begin("initial");
+		const wire = run.headers(200, new Headers())!;
+		wire.observe(JSON.stringify({ type: "message_start", message: { usage: { cache_read_input_tokens: 0 } } }));
+		wire.observe(JSON.stringify({ type: "message_stop" }));
+		run.promptCache({
+			comparison: "compared",
+			read: "zero",
+			history: "unchanged",
+			toolsChanged: false,
+			systemChanged: false,
+			settingsChanged: false,
+			gapMs: 480000,
+		});
+		history.add(run.finish());
+		const line = report.requestLines(history.snapshot()).join("\n");
+		assert.match(line, /Prompt cache read 0 \/ written \?.*480s.*Reason unknown/);
+		assert.doesNotMatch(line, /may have expired/);
+	});
 	it("distinguishes a provider stream error from a model returning the wrong simulated tool", () => {
 		const run = new RequestRun("model", "tool_test");
 		run.route("model", "vertex");

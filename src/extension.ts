@@ -78,7 +78,9 @@ export async function activate(context: vscode.ExtensionContext) {
 	);
 	// Respect memory-only storage even if VS Code changed settings while the extension was inactive.
 	const clearPrefixes = () =>
-		diagnosticArchive?.clearPrefixes().catch(() => logWarn(output, "Could not clear Claude prompt cache comparisons."));
+		diagnosticArchive
+			?.clearPrefixes()
+			.catch(() => logWarn(output, "Could not clear Messages prompt cache comparisons."));
 	if (getThinkingReplayStoreMode() === "memory") void clearPrefixes();
 	void diagnosticArchive.load();
 	const provider = new GenStudioChatModelProvider(

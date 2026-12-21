@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "crypto";
 import { isPersistentReplayScope } from "../replayIdentity";
 import type { DiagnosticArchive } from "../diagnosticArchive";
+import { isClaudeModel } from "./promptCaching";
 import type { AnthropicRequestBody } from "./anthropicTypes";
 
 /** Only these observations leave the comparison. They do not identify a cache server or prove eviction. */
@@ -9,7 +10,8 @@ export type PromptCacheObservation = { read: "hit" | "zero" | "unknown" } & (
 	| {
 			comparison: "compared";
 			gapMs: number;
-			pastDefaultTtl: boolean;
+			// Other Messages providers can use different lifetimes or automatic caching.
+			pastDefaultTtl?: boolean;
 			toolsChanged: boolean;
 			systemChanged: boolean;
 			settingsChanged: boolean;
@@ -99,7 +101,7 @@ export function comparePrefix(
 		read,
 		comparison: "compared",
 		gapMs,
-		pastDefaultTtl: gapMs >= 300_000,
+		...(isClaudeModel(body.model) && { pastDefaultTtl: gapMs >= 300_000 }),
 		toolsChanged: current.tools !== previous.tools,
 		systemChanged: current.system !== previous.system,
 		settingsChanged: current.settings !== previous.settings,
@@ -113,7 +115,7 @@ export function comparePrefix(
 	};
 }
 
-export class ClaudeCacheTracker {
+export class MessagesCacheTracker {
 	private windowRecords: PrefixRecord[] = [];
 
 	async observe(input: PrefixInput, archive?: Pick<DiagnosticArchive, "prefixes">): Promise<PromptCacheObservation> {

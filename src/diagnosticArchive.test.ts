@@ -38,7 +38,7 @@ describe("Local diagnostic archive", () => {
 		await rm(root, { recursive: true, force: true });
 	});
 
-	it("isolates encrypted Claude comparisons across windows from the failure archive", async () => {
+	it("isolates encrypted Messages comparisons across windows from the failure archive", async () => {
 		const now = Date.now() - 4000;
 		const sample = (n: number, scope = "a") => ({
 			start: now + n,

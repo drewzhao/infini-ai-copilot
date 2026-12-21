@@ -82,7 +82,7 @@ async function decrypt<T>(bytes: Buffer, key: webcrypto.CryptoKey): Promise<T[]>
 	return JSON.parse(Buffer.from(cleartext).toString("utf8"));
 }
 
-/** Failure reports and short-lived Claude comparison data use separate files and keys. */
+/** Failure reports and short-lived Messages comparison data use separate files and keys. */
 export class DiagnosticArchive {
 	private readonly directory: string;
 	private readonly file: string;
@@ -98,6 +98,7 @@ export class DiagnosticArchive {
 	) {
 		this.directory = join(root, "diagnostics");
 		this.file = join(this.directory, "failures-v1.bin");
+		// Keep the original filename and SecretStorage key so existing Claude comparisons survive the upgrade.
 		this.prefixFile = join(this.directory, "claude-prefixes-v1.bin");
 		this.secret = "genstudio.diagnostics.key.v1." + createHash("sha256").update(this.directory).digest("hex");
 	}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {
 	cacheRead,
-	ClaudeCacheTracker,
+	MessagesCacheTracker,
 	comparePrefix,
 	prunePrefixes,
 	type PrefixInput,
@@ -16,7 +16,7 @@ function input(start: number, scopeKey = "memory:session-one"): PrefixInput {
 		scopeKey,
 		read: cacheRead(0),
 		body: {
-			model: "claude",
+			model: "claude-opus-5-5",
 			system: "private rules",
 			tools: [{ name: "read", description: "private schema" }],
 			messages: [
@@ -44,7 +44,24 @@ function input(start: number, scopeKey = "memory:session-one"): PrefixInput {
 	};
 }
 
-describe("Claude cache diagnostics", () => {
+describe("Messages cache diagnostics", () => {
+	it("compares any Messages model without inferring a Claude cache lifetime", () => {
+		for (const model of ["glm-5.3", "kimi-k3", "minimax-m4", "deepseek-v4.1-flash-1214", "custom-model"]) {
+			const records: PrefixRecord[] = [];
+			const first = input(1);
+			const next = input(480001);
+			first.body.model = next.body.model = model;
+			comparePrefix(records, first);
+			next.body.tool_choice = { type: "auto" };
+			const detail = comparePrefix(records, next);
+			assert.equal(detail.comparison, "compared");
+			assert.equal(detail.gapMs, 480000);
+			assert.equal(detail.settingsChanged, true);
+			assert.equal(detail.history, "unchanged");
+			assert.equal("pastDefaultTtl" in detail, false);
+		}
+	});
+
 	it("compares the old boundary and ignores only the moving cache markers", () => {
 		function observe(edit: (b: AnthropicRequestBody) => void, gap = 1000) {
 			const records: PrefixRecord[] = [];
@@ -129,7 +146,7 @@ describe("Claude cache diagnostics", () => {
 	});
 	it("distinguishes missing usage and confines memory and unidentified chats to the window", async () => {
 		assert.deepEqual([cacheRead(), cacheRead(0), cacheRead(1)], ["unknown", "zero", "hit"]);
-		const tracker = new ClaudeCacheTracker();
+		const tracker = new MessagesCacheTracker();
 		let calls = 0;
 		const archive = {
 			prefixes: async () => {

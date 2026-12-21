@@ -17,8 +17,8 @@ import {
 } from "vscode";
 
 import { AnthropicApi, groupToolResults } from "./anthropic/anthropicApi";
-import { isClaudeModel, withPromptCaching } from "./anthropic/promptCaching";
-import { cacheRead, ClaudeCacheTracker } from "./anthropic/cacheDiagnostics";
+import { withPromptCaching } from "./anthropic/promptCaching";
+import { cacheRead, MessagesCacheTracker } from "./anthropic/cacheDiagnostics";
 import type {
 	AnthropicContentBlock,
 	AnthropicMessage,
@@ -390,9 +390,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	private readonly replayStatus = new ReplayDiagnostics();
 	private readonly rejectedEmptySignatures = new RejectedEmptySignatures();
 	private readonly requests = new RequestHistory();
-	private claudeCache = new ClaudeCacheTracker();
+	private messagesCache = new MessagesCacheTracker();
 	resetCacheComparison() {
-		this.claudeCache = new ClaudeCacheTracker();
+		this.messagesCache = new MessagesCacheTracker();
 	}
 	getRecentRequests() {
 		return this.requests.snapshot();
@@ -1679,7 +1679,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		} = this.requestContext(policy, apiKey, options);
 		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
-		const cache = this.claudeCache;
+		const cache = this.messagesCache;
 		// Resolve the actual tools and system before looking up Claude signatures.
 		// Other dialects retain their original ungrouped replay keys.
 		let requestBody: AnthropicRequestBody = converter.prepareRequestBody(
@@ -1826,7 +1826,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			await anthropicApi.processStreamingResponse(response.body, progress, token);
 			const complete = anthropicApi.responseComplete && !run.outputLimited;
 			if (!complete) run.incomplete();
-			else if (!token.isCancellationRequested && cache === this.claudeCache && isClaudeModel(model.id)) {
+			else if (!token.isCancellationRequested && cache === this.messagesCache) {
 				// Archive and SecretStorage latency must not delay the next tool call.
 				// The report commands await the archive queue before taking a snapshot.
 				void cache
@@ -1839,10 +1839,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 							read: cacheRead(run.wire?.usage?.cachedTokens),
 						},
 						// A mode change can outrun the async replay-store reconfiguration.
-						getThinkingReplayStoreMode() === "memory" ? undefined : this.archive
+						!this.archive || getThinkingReplayStoreMode() === "memory" ? undefined : this.archive
 					)
 					.then((observation) => {
-						if (cache !== this.claudeCache) return;
+						if (cache !== this.messagesCache) return;
 						run.promptCache(observation);
 						logInfo(this.output, "Prompt cache " + JSON.stringify({ id: run.id, ...observation }));
 					})
