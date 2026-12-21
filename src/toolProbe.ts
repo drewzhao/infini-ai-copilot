@@ -169,7 +169,9 @@ async function parseReply(
 		emitThinkingParts: false,
 	};
 	const api =
-		transport === "anthropic" ? new AnthropicApi(capture) : new OpenaiApi({ ...capture, replayCarrier: carrier });
+		transport === "anthropic"
+			? new AnthropicApi({ ...capture, requireSignedThinking: profile.replayRisk === "anthropic-signed-best-effort" })
+			: new OpenaiApi({ ...capture, replayCarrier: carrier });
 	// Chat and Messages may generate local IDs when a call lacks a wire ID.
 	// A simulated success requires an actual provider call and its original ID.
 	await api.processStreamingResponse(stream, progress, token);

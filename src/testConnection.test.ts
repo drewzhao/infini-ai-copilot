@@ -703,6 +703,27 @@ describe("Test Model Connection", () => {
 		assert.doesNotMatch(JSON.stringify([f.ui, f.logs, f.copied]), /private-|sk-test|tool_1/);
 	});
 
+	for (const scenario of ["unsigned", "signature only"] as const) {
+		it("follows the Claude chat replay policy when testing a tool with " + scenario + " thinking", async () => {
+			const f = fixture();
+			f.settings.gatewayUrl = "https://cloud.infini-ai.com/maas";
+			f.ui.tools = true;
+			f.add("sk-test", "anthropic", undefined, "claude-opus-5-5");
+			const block = scenario === "unsigned" ? { ...thinking, signature: undefined } : { ...thinking, thinking: "" };
+			f.server.reply = () =>
+				f.sent.length === 1
+					? sse(...blocks(block, toolUse), done)
+					: probes.anthropic.reply(probes.anthropic.result(f.sent[1].body));
+			await f.run();
+			assert.deepEqual(f.ui.errors, []);
+			assert.equal(f.sent.length, 2);
+			const history = f.sent[1].body.messages;
+			assert.deepEqual(history[1].content, scenario === "unsigned" ? [toolUse] : [block, toolUse]);
+			assert.equal(history[2].content[0].tool_use_id, call.id);
+			assert.doesNotMatch(JSON.stringify([f.ui, f.history(), f.logs]), /private-signature|private-thought/);
+		});
+	}
+
 	it("rejects synthesized IDs and truncated Messages, even when a stop event follows", async () => {
 		for (const transport of ["openai", "anthropic"] as const) {
 			const f = toolTest(transport);
