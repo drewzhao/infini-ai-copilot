@@ -189,19 +189,40 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 		assert.match(warning.mock.calls[0].arguments[0], /check earlier tool results/i);
 	});
 
-	await t.test("a second invalid generation cannot submit tools or trigger a third request", async () => {
+	await t.test("a second invalid generation cannot submit tools or trigger a third request", async (t) => {
+		const warning = t.mock.method(host.window, "showWarningMessage");
 		await assert.rejects(send([stop(missing), stop(missing), stop(fresh)]));
 		assert.equal(posts.length, 2);
 		assert.deepEqual(visible, []);
 		assert.equal((await recent()).attempts[1].errorCode, "GEMINI_SIGNATURE_MISSING");
+		assert.match(warning.mock.calls[0].arguments[0], /One retry failed/);
 	});
 
-	await t.test("a failed signature retry does not start another transport retry", async () => {
-		await assert.rejects(send([stop(missing), () => new Response("Temporary failure", { status: 503 }), stop(fresh)]));
-		assert.equal(posts.length, 2);
-		assert.deepEqual(visible, []);
-		assert.equal((await recent()).attempts[1].httpStatus, 503);
-	});
+	for (const [status, severity, reason, action] of [
+		[401, "error", /model access or update the provider-group API key/, "Manage Models"],
+		[402, "error", /quota exceeded/, "Open Dashboard"],
+		[429, "warning", /rate limit reached/, "Open Settings"],
+		[503, "error", /server error \(HTTP 503\)/, "Open Dashboard"],
+	]) {
+		await t.test(`a signature retry ending in HTTP ${status} offers the final error action without retrying again`, async (t) => {
+			const error = t.mock.method(host.window, "showErrorMessage");
+			const warning = t.mock.method(host.window, "showWarningMessage");
+			await assert.rejects(send([stop(missing), () => new Response("Failure", { status }), stop(fresh)]));
+			const run = await recent();
+			assert.equal(posts.length, 2);
+			assert.deepEqual(visible, []);
+			assert.equal(run.attempts[0].errorCode, "GEMINI_SIGNATURE_MISSING");
+			assert.equal(run.attempts[1].trigger, "signature_retry");
+			assert.equal(run.attempts[1].httpStatus, status);
+			assert.equal(error.mock.callCount() + warning.mock.callCount(), 1);
+			const notice = severity === "error" ? error : warning;
+			assert.equal(notice.mock.callCount(), 1);
+			const [message, ...actions] = notice.mock.calls[0].arguments;
+			assert.match(message, reason);
+			assert.ok(actions.includes(action));
+			assert.ok(actions.includes("Copy Diagnostic Report"));
+		});
+	}
 
 	await t.test("opt-in exact prefix suppression tolerates chunk boundary changes only", async () => {
 		const first = stop(preamble, missing);

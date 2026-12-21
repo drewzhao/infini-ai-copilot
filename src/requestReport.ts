@@ -122,11 +122,12 @@ export function registerClearDiagnosticHistory(clear: () => Promise<void>) {
 export async function showRecoveryError(record: RequestSummary, version: string) {
 	const history = record.errorCode === "GEMINI_HISTORY_SIGNATURE_MISSING";
 	const mismatch = record.errorCode === "GEMINI_PREFIX_MISMATCH";
-	const retry = record.attempts.some((a) => a.trigger === "signature_retry");
 	const unsigned = record.errorCode?.startsWith("GEMINI_SIGNATURE_");
 	const handoff = record.delivery.toolsAttempted > 0 && record.delivery.uncertain;
 	const incomplete = record.outcome === "incomplete";
-	if (!handoff && !history && !mismatch && !unsigned && !retry && !incomplete) return false;
+	// A retry can fail for a different reason. Let the final error determine the recovery action.
+	if (!handoff && !history && !mismatch && !unsigned && !incomplete) return false;
+	const retry = record.attempts.at(-1)?.trigger === "signature_retry";
 	const message = incomplete
 		? record.errorCode === "OUTPUT_LIMIT"
 			? vscode.l10n.t("The model reached its output limit. The reply may be incomplete.")
