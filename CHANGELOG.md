@@ -28,6 +28,10 @@ check which tools already ran before repeating the request.
 
 ### Changed
 
+- For Claude over Anthropic Messages, the extension sends tool definitions in a consistent order,
+  even when VS Code lists them differently after a reload. It marks tools, system instructions
+  and recent user messages or tool results for prompt caching. Actual reuse depends on the service
+  and how much of the request stays the same.
 - A complete Gemini reply missing its first required tool signature can be retried once before
   any output is delivered, within the retry limit. Failed responses stay out of replay history.
   The extension distinguishes missing historical signatures from invalid incoming calls and
@@ -36,6 +40,13 @@ check which tools already ran before repeating the request.
 
 ### Fixed
 
+- Anthropic Messages requests now include all separate system instructions supplied by VS Code
+  in their original order. Earlier versions could drop these instructions during request preparation.
+- If GenStudio Cloud returns HTTP 400 for a signed empty text block in a regular Gemini reply,
+  the extension can retry once without those blocks. After a successful retry, it skips only
+  the block identified in the error on later requests in the same chat. Reloading the extension
+  clears this decision. Tool signatures and local history stay intact. Diagnostics distinguish
+  these skips from blocks omitted during a new retry.
 - When a previous Gemini tool signature is missing, both the chat error and the notification
   ask you to check earlier tool results before starting a new chat.
 - If a signature retry fails with an HTTP error, the notification offers help for that error,

@@ -8,6 +8,10 @@ you reopen the same chat after restarting VS Code. No system environment variabl
 
 **New in 0.7.2** · If a reply stops or a connection test fails, select **Copy Diagnostic Report**
 in the notification. You can also [find the failed request after restarting VS Code](#investigate-an-interrupted-reply).
+
+After a successful retry, the extension skips the rejected empty text block in the same Gemini chat
+to avoid repeated HTTP 400 errors. Claude requests keep tool definitions in a consistent order
+to help the service [reuse the prompt cache](#review-or-remove-local-usage-records).
 See [upgrade instructions](#upgrade-from-an-older-version) for existing installations.
 
 ## Documentation
@@ -383,9 +387,12 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
 - **Gemini GenerateContent** returns parallel tool results together in the original call order. The extension
   matches each result with the original function name and ID, when present. On models with image input,
   tools can also return PNG, JPEG and WebP images. If a previous tool signature is missing from history,
-  check what ran before starting a new chat. When GenStudio Cloud explicitly rejects an empty text part in an ordinary
-  reply and retries are enabled, the extension retries once without those empty text signatures. It keeps
-  all tool signatures and the original local history. **Show Diagnostics** reports any omissions.
+  check what ran before starting a new chat.
+  If GenStudio Cloud rejects a signed empty text block in a regular reply and retries are enabled,
+  the extension retries once without such blocks. After a successful retry, it skips only the block
+  identified in the error on later requests in the same chat. The extension remembers up to 256
+  rejected blocks by fingerprint in memory and forgets them on reload. Tool signatures and the
+  original local history stay intact.
 
 ## Common procedures
 
@@ -440,7 +447,9 @@ run a tool. Check the chat for its actual result before repeating an operation.
 Check `request.outcome` for the overall result. For example, a Gemini request can return HTTP 400
 and then succeed on an `empty_text_retry`. The retry omits signed empty text blocks from earlier
 replies and keeps the tool call signatures. If the outcome is `completed`, the request succeeded
-and stays out of the saved failure list.
+and stays out of the saved failure list. `replay.omittedEmptySignatures` counts blocks omitted on this
+retry. `replay.skippedRejectedSignatures` counts blocks skipped before sending because of earlier
+rejections in this chat.
 
 Token counts come from the service. Missing counters are marked separately. A failed retry appears in
 both categories. Use `usage.all` for the combined observed counts. These figures can include discarded
@@ -524,6 +533,11 @@ In **GenStudio** > **Usage**, expand a model and protocol to review cache reads,
 **Cache read share** divides total tokens read from the service’s prompt cache by total input tokens across
 requests with complete cache counts. **Cache coverage** shows how many requests qualified. A dash means the
 data was unavailable. Gemini reports cache reads through `cachedContentTokenCount` when available. These figures do not measure local reasoning recovery.
+
+For Claude over Anthropic Messages, the extension sorts tool definitions by name. If VS Code lists
+the same tools in a different order after a reload, the request still starts with the same definitions.
+The extension marks tools, system instructions and up to two recent user messages or tool results
+for prompt caching. You can check **Cache read share** to see how much input the service reused.
 
 When VS Code supplies a conversation ID, the extension sends an opaque `session-id` with Chat Completions,
 Messages, Responses and Gemini requests, including requests to custom gateways. Supported GPT models on GenStudio
