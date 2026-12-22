@@ -1,5 +1,5 @@
-export function messagesFixture({ turn, tool, empty, answer }) {
-	const events = [{ type: "message_start", message: { type: "message", role: "assistant", content: [] } }];
+export function messagesFixture({ turn, tool, empty, answer, usage }) {
+	const events = [{ type: "message_start", message: { type: "message", role: "assistant", content: [], usage } }];
 	let index = 0;
 	function add(content_block, ...deltas) {
 		events.push({ type: "content_block_start", index, content_block });

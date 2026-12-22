@@ -28,6 +28,7 @@ test("Messages cache baselines follow the selected route and survive reopening e
 	const overrides = ["kimi-k3", "deepseek-v4.1-flash-1214"];
 	const ids = ["glm-5.4", "minimax-m4", ...overrides];
 	const config = {
+		claudePromptCacheTtl: "1h",
 		modelRoutes: overrides.map((pattern) => ({ pattern, transport: "anthropic" })),
 		toolCallingModels: ["deepseek-v4.1-flash-1214"],
 		retry: { enabled: false },
@@ -45,6 +46,7 @@ test("Messages cache baselines follow the selected route and survive reopening e
 				data: ids.map((id) => ({ id, object: "model", model_type: "大语言模型" })),
 			});
 		assert.equal(url, "https://cloud.infini-ai.com/maas/v1/messages");
+		assert.equal(new Headers(init.headers).get("anthropic-beta"), null);
 		sent.push(JSON.parse(init.body));
 		return new Response(reply, { headers: { "Content-Type": "text/event-stream" } });
 	});
@@ -65,6 +67,7 @@ test("Messages cache baselines follow the selected route and survive reopening e
 			const body = sent.at(-1);
 			assert.equal(body.model, id);
 			const record = (await session.provider.getRequestHistory()).recent[0];
+			assert.equal(record.requestedCacheTtl, undefined, id);
 			return { body, parts, cache: record.promptCache };
 		} finally {
 			session.dispose();
@@ -86,8 +89,8 @@ test("Messages cache baselines follow the selected route and survive reopening e
 
 		// Observing the prefix must not opt non-Claude models into Claude's breakpoint or replay policy.
 		assert.equal(next.body.tools[0].cache_control, undefined, id);
-		assert.equal(next.body.system.at(-1).cache_control.type, "ephemeral", id);
-		assert.equal(next.body.messages[0].content[0].cache_control.type, "ephemeral", id);
+		assert.deepEqual(next.body.system.at(-1).cache_control, { type: "ephemeral" }, id);
+		assert.deepEqual(next.body.messages[0].content[0].cache_control, { type: "ephemeral" }, id);
 		assert.equal(next.body.messages.at(-1).content[0].cache_control, undefined, id);
 		if (glm) assert.equal(next.body.messages[1].content[0].thinking, "synthetic 1 推理 ");
 		const repeat = await request(id, history, response(3, undefined, false));

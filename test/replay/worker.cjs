@@ -8,9 +8,9 @@ async function invoke({ baseUrl, workspace, servingWindow, key, apiKey, id, hist
 		// Exercise the real cloud policy. Never send even the temporary nonce to the network.
 		const localFetch = globalThis.fetch;
 		const endpoint = id === cloudMessagesModel ? "/v1/messages" : "/v1/chat/completions";
-		const routes = new Map(["/v1/models", endpoint].map((path) => [
-			"https://cloud.infini-ai.com/maas" + path, baseUrl + path,
-		]));
+		const routes = new Map(
+			["/v1/models", endpoint].map((path) => ["https://cloud.infini-ai.com/maas" + path, baseUrl + path])
+		);
 		globalThis.fetch = (url, init) => {
 			const local = routes.get(String(url));
 			if (!local) throw Error("Unexpected cloud endpoint");

@@ -28,6 +28,14 @@ test("discovered Claude model keeps the Messages prefix across provider reloads"
 	const key = randomBytes(32);
 	const baseUrl = "http://127.0.0.1:1";
 	const sent = [];
+	// The server can report a 5m write even when a longer TTL was requested.
+	const usage = {
+		input_tokens: 30,
+		cache_read_input_tokens: 512,
+		cache_creation_input_tokens: 128,
+		cache_creation: { ephemeral_5m_input_tokens: 128, ephemeral_1h_input_tokens: 0 },
+	};
+	const response = messagesFixture({ empty: true, answer: "OK", usage });
 	t.mock.method(globalThis, "fetch", async (url, init) => {
 		if (init.method === "GET") {
 			assert.equal(url, baseUrl + "/v1/models");
@@ -35,8 +43,8 @@ test("discovered Claude model keeps the Messages prefix across provider reloads"
 		}
 		assert.equal(init.method, "POST");
 		assert.equal(url, baseUrl + "/v1/messages");
-		sent.push(JSON.parse(init.body));
-		return new Response(messagesFixture({ empty: true, answer: "OK" }), {
+		sent.push({ body: JSON.parse(init.body), beta: new Headers(init.headers).get("anthropic-beta") });
+		return new Response(response, {
 			headers: { "Content-Type": "text/event-stream" },
 		});
 	});
@@ -45,8 +53,14 @@ test("discovered Claude model keeps the Messages prefix across provider reloads"
 	const message = (role, value) => ({ role, content: [new host.LanguageModelTextPart(value)] });
 	// Exercise the shared breakpoint budget with more long messages than available slots.
 	const turns = Array.from({ length: 5 }, (_, i) => message(i % 2 ? Assistant : User, String(i).repeat(1200)));
+	const breakpoints = (body) => [
+		body.tools.at(-1),
+		body.system.at(-1),
+		body.messages[2].content[0],
+		body.messages[4].content[0],
+	];
 	async function request(tools) {
-		const session = await host.openProvider({ workspace, key, baseUrl });
+		const session = await host.openProvider({ workspace, key, baseUrl, diagnostics: true });
 		try {
 			const selected = session.models.find((m) => m.id === model.id);
 			assert.ok(selected);
@@ -59,15 +73,18 @@ test("discovered Claude model keeps the Messages prefix across provider reloads"
 				session.token
 			);
 			assert.equal(sent.length, before + 1);
-			assert.equal(sent.at(-1).model, model.id);
-			return sent.at(-1);
+			assert.equal(sent.at(-1).body.model, model.id);
+			const record = (await session.provider.getRequestHistory()).recent[0];
+			return { ...sent.at(-1), record };
 		} finally {
 			session.dispose();
 		}
 	}
 
-	const first = await request([read, list]);
-	const reloaded = await request([list, read]);
+	const { body: first, beta, record } = await request([read, list]);
+	const { body: reloaded } = await request([list, read]);
+	assert.equal(beta, null);
+	assert.equal(record.requestedCacheTtl, "5m");
 	await t.test("both system messages survive in order with an ephemeral breakpoint", () => {
 		for (const body of [first, reloaded]) {
 			assert.ok(Array.isArray(body.system), "missing top-level system blocks");
@@ -75,7 +92,7 @@ test("discovered Claude model keeps the Messages prefix across provider reloads"
 				body.system.flatMap((block) => block.text.split(/\n+/)),
 				instructions
 			);
-			assert.equal(body.system.at(-1).cache_control?.type, "ephemeral");
+			assert.deepEqual(body.system.at(-1).cache_control, { type: "ephemeral" });
 			assert.deepEqual(
 				body.messages.map((m) => [m.role, m.content.map((block) => block.text)]),
 				turns.map((m) => [m.role === User ? "user" : "assistant", [m.content[0].value]])
@@ -83,13 +100,16 @@ test("discovered Claude model keeps the Messages prefix across provider reloads"
 			const blocks = [body, ...body.tools, ...body.system, ...body.messages.flatMap((m) => m.content)];
 			assert.deepEqual(
 				blocks.filter((block) => block.cache_control),
-				[body.tools.at(-1), body.system.at(-1), body.messages[2].content[0], body.messages[4].content[0]]
+				breakpoints(body)
 			);
 		}
 		assert.deepEqual(reloaded.system, first.system);
 	});
 	await t.test("reordering tools preserves their serialized definitions", () => {
-		assert.deepEqual(first.tools.map((tool) => tool.name), [list.name, read.name]);
+		assert.deepEqual(
+			first.tools.map((tool) => tool.name),
+			[list.name, read.name]
+		);
 		assert.equal(first.tools.at(-1).cache_control?.type, "ephemeral");
 		for (const tool of [read, list]) {
 			const actual = first.tools.find((item) => item.name === tool.name);
@@ -100,7 +120,41 @@ test("discovered Claude model keeps the Messages prefix across provider reloads"
 	});
 	await t.test("a changed tool description reaches the wire", async () => {
 		const description = "Read one record including its revision.";
-		const changed = await request([list, { ...read, description }]);
+		const { body: changed } = await request([list, { ...read, description }]);
 		assert.equal(changed.tools.find((tool) => tool.name === read.name).description, description);
+	});
+	await t.test("1h opts every Claude breakpoint into the same TTL and sends the beta header", async (t) => {
+		const getConfig = host.workspace.getConfiguration;
+		let ttl = "1h";
+		t.mock.method(host.workspace, "getConfiguration", (section) => {
+			const config = getConfig(section);
+			return {
+				...config,
+				inspect: (key) =>
+					section === "genstudio" && key === "claudePromptCacheTtl" ? { globalValue: ttl } : config.inspect(key),
+			};
+		});
+		const extended = await request([list, read]);
+		assert.equal(extended.beta, "extended-cache-ttl-2025-04-11");
+		const expected = structuredClone(first);
+		for (const block of breakpoints(expected)) {
+			assert.deepEqual(block.cache_control, { type: "ephemeral" });
+			block.cache_control.ttl = "1h";
+		}
+		assert.deepEqual(extended.body, expected);
+		assert.equal(extended.record.requestedCacheTtl, "1h");
+		const reported = extended.record.attempts.at(-1).stream.usage;
+		assert.equal(reported.cachedTokens, 512);
+		assert.equal(reported.cacheWrite5mTokens, 128);
+		assert.equal(reported.cacheWrite1hTokens, 0);
+
+		ttl = "5m";
+		const reset = await request([list, read]);
+		assert.equal(reset.beta, null);
+		assert.deepEqual(reset.body, first);
+		assert.equal(reset.record.requestedCacheTtl, "5m");
+		assert.equal(reset.record.promptCache.previousRequestedTtl, "1h");
+		assert.equal(reset.record.promptCache.toolsChanged, false);
+		assert.equal(reset.record.promptCache.systemChanged, false);
 	});
 });
