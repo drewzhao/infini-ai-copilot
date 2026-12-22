@@ -1,16 +1,15 @@
 # GenStudio Provider for Copilot
 
-[简体中文](README.zh.md) · [What’s new in 0.7.3](CHANGELOG.md) · 2026-12-21
+[简体中文](README.zh.md) · [What’s new in 0.7.4](CHANGELOG.md) · 2026-12-22
 
 Use your GenStudio API key to chat with a model in VS Code or ask an Agent to work with your project files.
 For [supported models](#thinking-mode), the extension can restore reasoning from replies and tool calls when
 you reopen the same chat after restarting VS Code. No system environment variables are required.
 
-**New in 0.7.3** · When you resume a Claude Opus 5.5 or Sonnet 5.5 chat over Anthropic Messages,
-the extension can restore [signed thinking blocks](#replay-fields-by-protocol) from earlier replies
-and tool calls. Kimi K3, K3.1 Pro, MiniMax M4 and M2.7 now also replay ordinary replies over
-Messages, including signatures when available. Earlier versions saved only tool turns for these
-four models, so ordinary reasoning is available starting with new replies.
+**New in 0.7.4** · On GenStudio Cloud, more DeepSeek and MiMo models now
+[restore reasoning](#thinking-mode) for ordinary replies and tool calls after restart.
+The model picker and requests use the same settings. When a legacy setting disables
+thinking, you can review affected models before restoring the recommended defaults.
 
 For any model using Anthropic Messages, use **GenStudio: Show Diagnostics** to check replay
 counts separately for ordinary replies and tool calls and to
@@ -194,7 +193,7 @@ selection rules. To use multiple gateways, [add a deployment](#add-a-deployment-
   `kimi-k2-thinking`, `kimi-k2.5`, `kimi-k2.6`, `kimi-k2.7-code`, `kimi-k2.7-code-highspeed`, `kimi-k3`,
   `kimi-k3.1-pro`, `deepseek-v4-pro`, `deepseek-v4-flash`, `deepseek-v4.1-flash-1214`, `deepseek-r1`,
   `deepseek-v3.2-thinking`, `mimo-v2*`, `glm-5*`, `glm-4.7*`, and `minimax*`.
-  With the default GenStudio endpoints, the extension also replays signed thinking blocks for Claude Opus 5.5 and Sonnet 5.5 over Messages.
+  On GenStudio Cloud, the Claude and Qwen4 Max models in the replay table below work without extra patterns.
 - `genstudio.thinkingReplayStore` controls local reasoning history. The default `"localEncrypted"` encrypts each record in `thinking-replay-v3.jsonl` with AES-256-GCM using a key derived from a secret in VS Code SecretStorage. If key storage is unavailable, the extension uses memory only. Each cache retains up to 2,000 entries or 16 MB for up to seven days. On upgrade, the extension removes old unencrypted caches in the active storage directory. Previous `"localPlaintext"` settings use encrypted storage.
 - `genstudio.retry`: Retry policy for retryable network and HTTP failures.
 
@@ -239,7 +238,7 @@ The extension exposes stable-safe model configuration through VS Code:
   `High`, and `Max`. Leave **Automatic** selected to let the service choose the effort. The extension omits
   `reasoning_effort` for these two models in that case.
   With the same protocol, `kimi-k3`, GLM-5.3, and GLM-5.3-flash offer `Low`, `High`, and `Max` with a `Max` default.
-  For `deepseek-v4.1-flash`, `deepseek-v4-flash-0731`, and `deepseek-v4-pro-0813`, the choices are `Low`, `High`,
+  For `deepseek-v4.1-flash` and `deepseek-v4-pro-0813`, the choices are `Low`, `High`,
   and `Max`, with `High` as the default when thinking is enabled.
   `deepseek-v4-pro`, `deepseek-v4-flash`, and GLM-5.2 offer `High` and `Max`.
   DeepSeek V3.2 over Messages maps `Low`, `Medium`, and `High` to `output_config.effort`.
@@ -248,8 +247,8 @@ The extension exposes stable-safe model configuration through VS Code:
   Like Kimi K2.5, Kimi K2.6 and `deepseek-v4.1-flash`, they support `Enabled` and `Disabled` through `thinking.type`.
   Kimi K2.7 Code, `kimi-k3`, GLM-5.3, and GLM-5.3-flash have no toggle on this route.
   Qwen maps to `enable_thinking`, OpenAI-compatible GLM/MiMo/DeepSeek V4 controls map to
-  `thinking.type`, and Anthropic DeepSeek V3.2 maps to the Anthropic `thinking` object. Confirmed Claude Opus
-  4.6/4.7 and Sonnet 4.6 profiles map `Enabled` to adaptive thinking. `claude-sonnet-4-5-20250929` maps `Enabled` to
+  `thinking.type`, and Anthropic DeepSeek V3.2 maps to the Anthropic `thinking` object. On GenStudio Cloud, Claude Opus
+  4.6, 4.7, 4.8 and Sonnet 4.6 use adaptive thinking by default. Select `Disabled` to turn it off. `claude-sonnet-4-5-20250929` maps `Enabled` to
   budgeted extended thinking.
 
 The stored value named `unset` is displayed as **Automatic**. Automatic does not always mean “send nothing”: a
@@ -308,6 +307,9 @@ For example, `deepseek-v4.1-flash-1017` defaults to Messages and `deepseek-v4.1-
 Switching protocols reevaluates tool support. A tool-capable model needs a separate replay profile to indicate
 support for restoring reasoning after a restart.
 
+On GenStudio Cloud, `kimi-k3` and `kimi-k3.1-pro` default to Chat Completions. If you switch either model to
+Anthropic Messages, keep Agent eligibility on **Automatic**. The extension recognizes tool support on both protocols.
+
 For supported GPT models on GenStudio Cloud, the extension selects Responses and enables tools automatically.
 Keep Responses for Agent mode. Switching to Chat Completions can cause tool requests to fail and prevents
 replay of encrypted reasoning from Responses. Explicit protocol and tool settings still take priority.
@@ -339,11 +341,15 @@ back in the format the model expects. The following replay settings apply to the
 
 | Model | Protocol | What the extension can replay |
 | --- | --- | --- |
-| `kimi-k3`, `kimi-k3.1-pro`, `deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` for ordinary replies and tool calls |
-| `glm-5.3`, `glm-5.4`, `kimi-k3`, `kimi-k3.1-pro`, `minimax-m4`, `minimax-m2.7` | Anthropic Messages | Ordered `thinking` blocks and their signatures, when present, for ordinary replies and tool calls |
-| Claude Opus 5.5 and Sonnet 5.5 | Anthropic Messages | Signed thinking blocks, including those with empty text, and redacted blocks |
+| `kimi-k3`, `kimi-k3.1-pro`, `deepseek-v4.1-flash-1214`, `deepseek-v4.1-flash`, `deepseek-v4-pro-0813`, `deepseek-v4-pro`, `mimo-v2.6-pro`, `qwen4-max` | Chat Completions | `reasoning_content` for ordinary replies and tool calls |
+| `deepseek-v4.1-flash-1017`, `glm-5.3`, `glm-5.4`, `kimi-k3`, `kimi-k3.1-pro`, `minimax-m4`, `minimax-m2.7`, `qwen4-max` | Anthropic Messages | Ordered `thinking` blocks and their signatures, when present, for ordinary replies and tool calls |
+| Claude Fable 5 and 5.1, Opus 4.6, 4.7, 4.8, 5 and 5.5, Sonnet 4.6 and 5.5 | Anthropic Messages | Signed thinking blocks, including those with empty text, and redacted blocks |
+| `qwen4-max` | OpenAI Responses | Original output items including `reasoning_text` when present |
 | GPT models that default to Responses | OpenAI Responses | Original output items, including `encrypted_content` when returned with a reply or tool call |
 | Supported Gemini models | Gemini GenerateContent | `thoughtSignature` on the original text or function call part |
+
+`qwen4-max` defaults to Chat Completions with thinking and history preservation enabled.
+You can also select Messages or Responses for this model.
 
 For example, when an Agent reads two files in parallel over Messages, the extension returns both results
 in one message. Each result keeps its call ID so the model can tell which file it came from.
@@ -368,10 +374,19 @@ to rebuild the history. The extension cannot restore reasoning that was never sa
 The built-in safety list covers `mimo-v2-pro`, `mimo-v2.5-pro`, `mimo-v2.5`, `mimo-v2-omni`, `mimo-v2-flash`, and
 `deepseek-v4*`. The extension disables thinking on these routes when the model lacks a supported replay configuration.
 For example, the default replay settings allow thinking for `deepseek-v4.1-flash-1214` over Chat Completions.
-DeepSeek V4 models still default to thinking off over Anthropic Messages.
+On GenStudio Cloud, `deepseek-v4.1-flash-1017` also defaults to thinking on over Anthropic Messages.
+The extension replays the thinking blocks and signatures the model returns. A reply without thinking
+can still be followed by another request. Other DeepSeek V4 models default to thinking off over Messages.
 
 - Leave `genstudio.disableThinkingForModels` unchanged unless you need to disable thinking for a specific model.
-  Adding `deepseek-v4*` yourself also disables thinking for `deepseek-v4.1-flash-1214`.
+  Adding `deepseek-v4*` disables thinking on matching models. The picker hides controls that cannot take effect.
+  Check the model details or recent request diagnostics to see which rule applies.
+- On GenStudio Cloud, `deepseek-v4.1-flash`, `deepseek-v4-pro-0813`, `deepseek-v4-pro`, and `mimo-v2.6-pro`
+  default to Chat Completions with thinking and replay for ordinary replies and tool calls.
+- After an upgrade, the extension may list models affected by a legacy user setting.
+  **Restore Recommended Settings** restores defaults only for those models on supported routes.
+  **Keep My Settings** or closing the prompt keeps your rules. Both choices leave settings files intact.
+  Workspace overrides take precedence.
 - The [built-in replay list](#configuration) covers the models in the table. You don't need to add them again.
 - Keep `genstudio.thinkingReplayStore` set to `"localEncrypted"` to restore matching reasoning after a reload. Continue the same conversation with the same deployment, API key, endpoint, model and protocol. When VS Code identifies a Copilot session, another window in the same VS Code profile can handle the next request without losing its reasoning. Requests without a usable conversation identifier cannot restore reasoning from disk. Run **GenStudio: Show Diagnostics** to check the Copilot cache and recent requests.
 - To change how reasoning is saved or remove it for a particular model, see [Manage local reasoning history](#manage-local-reasoning-history).
@@ -386,8 +401,7 @@ DeepSeek V4 models still default to thinking off over Anthropic Messages.
 - Anthropic Messages uses the original thinking blocks and any matching signatures. The extension restores
   ordinary replies and tool calls for the Messages entries in the table. For Claude, the extension needs
   a conversation ID and matching system instructions, tool definitions, tool choice and earlier messages.
-  Editing an earlier message prevents reuse of signatures for replies that followed it. The extension leaves
-  the model's thinking mode unchanged. Other supported Messages profiles use tool call IDs.
+  Editing an earlier message prevents reuse of signatures for replies that followed it. Claude 5 models decide whether to return thinking blocks. Other supported Messages profiles use tool call IDs.
 - **Responses** sends the conversation history with `store: false` and no `previous_response_id`. When reasoning replay
   is enabled, the extension saves matching output items from `response.completed` for ordinary replies and tool
   calls, including parallel calls. It resends the original items with their IDs, summaries and

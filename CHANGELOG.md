@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.4] - 2026-12-22
+
+**Upgrading from 0.7.3?** Reload each open VS Code window. Keep your provider groups and API keys.
+New replies can build up reasoning history. The extension cannot recover reasoning that was never saved.
+
+### Fixed
+
+- Enable thinking and restore reasoning from ordinary replies and tool calls over Chat Completions on
+  GenStudio Cloud for `deepseek-v4.1-flash`, `deepseek-v4-pro-0813`, `deepseek-v4-pro`, and `mimo-v2.6-pro`.
+  The previous family rule could turn off thinking on the first two even when the picker showed **Enabled**.
+- Enable thinking and restore thinking blocks and signatures for `deepseek-v4.1-flash-1017` over Messages
+  on GenStudio Cloud. Continue the conversation when a reply contains no thinking block.
+- Recognize tool calling when switching Kimi K3 or K3.1 Pro to Messages on GenStudio Cloud.
+  The default protocol for each model stays the same.
+
+### Added
+
+- Restore signed thinking from replies and tool calls on GenStudio Cloud for Claude Fable 5 and 5.1,
+  Opus 5, Opus 4.6–4.8 and Sonnet 4.6 over Messages. These Claude 4 models now use adaptive thinking
+  by default. The extension respects your choice to disable it.
+- Use `qwen4-max` with Agent tools. Chat Completions is the default and retains reasoning across turns.
+  Messages and Responses are also available. Replay diagnostics now count plaintext Responses reasoning.
+- Review affected models before restoring recommended thinking settings for a legacy user rule.
+  The extension leaves settings files untouched and honors workspace overrides.
+- Check the effective thinking mode, matching rule and source in model details and request diagnostics.
+  The picker hides controls that a rule or a service restriction would override.
+
 ## [0.7.3] - 2026-12-21
 
 **Upgrading from 0.7.2?** Run **Developer: Reload Window** in each open VS Code window.
