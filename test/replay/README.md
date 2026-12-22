@@ -44,7 +44,12 @@ The test first calls `vscode.lm.selectChatModels`. If the registry is unavailabl
 
 ## GenStudio checks
 
-The Chat Completions checks cover `kimi-k3`, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214`. The Messages checks cover `glm-5.3` and `glm-5.4`. The [Responses runner](#responses) tests an explicit user route separately.
+| Protocol | Provider worker, Stable host and `--observe` | Provider worker only, with GenStudio Cloud defaults |
+| --- | --- | --- |
+| Chat Completions | `kimi-k3`, `kimi-k3.1-pro`, `deepseek-v4.1-flash-1214` | `deepseek-v4.1-flash`, `deepseek-v4-pro-0813`, `deepseek-v4-pro`, `mimo-v2.6-pro`, `qwen4-max` |
+| Messages | `glm-5.3`, `glm-5.4` | `deepseek-v4.1-flash-1017` |
+
+The provider worker redirects cloud discovery and inference requests to the loopback verifier. The Stable host and `--observe` use a private endpoint and skip the cloud-only profiles. The [Responses runner](#responses) tests an explicit user route separately.
 
 Supply `GENSTUDIO_API_KEY` securely to the test process only. Without `--live` the command prints the planned request count. Adding it sends billable requests to the GenStudio Chat Completions and Messages endpoints on `cloud.infini-ai.com`. The listener accepts only requests bearing a temporary credential on loopback. The operator and host never need the actual key in a VS Code file.
 

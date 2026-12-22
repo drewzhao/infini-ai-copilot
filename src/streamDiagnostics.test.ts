@@ -145,6 +145,35 @@ describe("Incoming SSE diagnostics", () => {
 		});
 	});
 
+	it("keeps separate Messages write counts across sparse events without double counting or inventing zeros", () => {
+		const stream = new StreamDiagnostics("anthropic");
+		const start = {
+			input_tokens: 7,
+			cache_read_input_tokens: 50,
+			cache_creation_input_tokens: 30,
+			cache_creation: { ephemeral_1h_input_tokens: 30, ephemeral_5m_input_tokens: -1, other: secret },
+		};
+		stream.observe(JSON.stringify({ message: { usage: start } }), "message_start");
+		assert.deepEqual(stream.snapshot().usage, {
+			inputTokens: 87,
+			cachedTokens: 50,
+			cacheWriteTokens: 30,
+			cacheWrite1hTokens: 30,
+		});
+		const delta = { cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: "30" } };
+		stream.observe(JSON.stringify({ usage: delta }), "message_delta");
+		stream.observe(JSON.stringify({ usage: { output_tokens: 4 } }), "message_delta");
+		assert.deepEqual(stream.snapshot().usage, {
+			inputTokens: 87,
+			outputTokens: 4,
+			cachedTokens: 50,
+			cacheWriteTokens: 30,
+			cacheWrite5mTokens: 0,
+			cacheWrite1hTokens: 30,
+		});
+		assert.doesNotMatch(JSON.stringify(stream), /never-copy/);
+	});
+
 	it("retains Messages partial usage on failure and tracks stop separately from stop_reason", () => {
 		const stream = new StreamDiagnostics("anthropic");
 		const at = (type: string, value: object) => stream.observe(JSON.stringify(value), type);

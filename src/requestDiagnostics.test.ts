@@ -94,6 +94,65 @@ function failure() {
 }
 
 describe("Window request diagnostics", () => {
+	it("shows and copies the effective thinking mode with the winning setting and scope", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("deepseek-v4-flash");
+		const decision = {
+			effective: "disabled",
+			source: "infiniai",
+			scope: "workspace",
+			pattern: "DeepSeek-v4*",
+		} as const;
+		run.thinking({ effective: "enabled", source: "profile" });
+		run.thinking(decision);
+		run.begin("initial");
+		const record = run.finish();
+		history.add(record);
+		assert.match(
+			report.requestLines(history.snapshot()).join("\n"),
+			/Thinking mode · Disabled · Workspace settings · infiniai\.disableThinkingForModels · Matched DeepSeek-v4\*/
+		);
+		await select(0);
+		assert.deepEqual(JSON.parse(writes[0]).request.thinking, decision);
+		assert.match(
+			report.formatThinkingDiagnostic({ effective: "auto", source: "default" }),
+			/Automatic · Service default/
+		);
+		assert.match(
+			report.formatThinkingDiagnostic({ effective: "disabled", source: "service" }),
+			/Disabled · Unavailable for this model/
+		);
+		assert.match(
+			report.formatThinkingDiagnostic({ effective: "enabled", source: "restored" }),
+			/Enabled · Restored recommended settings/
+		);
+		assert.doesNotMatch(report.requestLines({ recent: [], failures: [failure()] }).join("\n"), /Thinking mode/);
+	});
+	it("excludes unrelated settings, private identifiers and unsafe thinking rules from reports", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("model");
+		const decision = { effective: "disabled", source: "genstudio", scope: "global" } as const;
+		const untrusted = { ...decision, pattern: "private-other-model", config: "private setting" };
+		run.thinking(untrusted);
+		const record = run.finish();
+		assert.deepEqual(record.thinking, decision);
+		Object.assign(record.thinking!, { pattern: "sk-private*", scope: "private scope", body: "private body" });
+		history.add(record);
+		assert.doesNotMatch(report.requestLines(history.snapshot()).join("\n"), /private/);
+		await select(0);
+		assert.deepEqual(JSON.parse(writes[0]).request.thinking, { effective: "disabled", source: "genstudio" });
+		for (const pattern of [
+			"sk-private*",
+			"/Users/private",
+			"gs-12345678-1234-1234-1234-123456789012/*",
+			"*".repeat(129),
+		]) {
+			assert.doesNotMatch(report.formatThinkingDiagnostic({ ...decision, pattern }), /Matched/);
+		}
+		const invalid = new RequestRun("model");
+		invalid.thinking(Object.assign({ ...decision }, { source: "private source" }));
+		assert.equal(invalid.finish().thinking, undefined);
+	});
 	it("excludes deployment ids when a stale picker entry fails before routing", () => {
 		const run = new RequestRun("gs-12345678-1234-1234-1234-123456789012/test-model");
 		assert.equal(run.finish(new Error()).model, "test-model");
@@ -173,12 +232,20 @@ describe("Window request diagnostics", () => {
 		const { history, report, select, writes } = setup();
 		const run = new RequestRun("claude");
 		run.route("claude", "anthropic");
+		run.requestedCacheTtl("1h");
 		run.begin("initial");
 		const wire = run.headers(200, new Headers())!;
 		wire.observe(
 			JSON.stringify({
 				type: "message_start",
-				message: { usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 40 } },
+				message: {
+					usage: {
+						input_tokens: 10,
+						cache_read_input_tokens: 0,
+						cache_creation_input_tokens: 40,
+						cache_creation: { ephemeral_5m_input_tokens: 40, ephemeral_1h_input_tokens: 0 },
+					},
+				},
 			})
 		);
 		wire.observe(JSON.stringify({ type: "message_stop" }));
@@ -190,18 +257,21 @@ describe("Window request diagnostics", () => {
 			systemChanged: false,
 			settingsChanged: false,
 			gapMs: 1000,
-			pastDefaultTtl: false,
+			previousRequestedTtl: "5m",
+			pastRequestedTtl: false,
 		} as const;
 		history.add(run.finish());
 		run.promptCache(observation);
 		const line = () => report.requestLines(history.snapshot()).join("\n");
 		assert.match(line(), /Prompt cache read 0 \/ written 40.*Only new messages appended.*Reason unknown/);
+		assert.match(line(), /Requested cache TTL 1h.*Reported writes \(5m \/ 1h\) 40 \/ 0.*Previous requested TTL 5m/);
 		await select(0);
+		assert.equal(JSON.parse(writes[0]).request.requestedCacheTtl, "1h");
 		assert.deepEqual(JSON.parse(writes[0]).request.promptCache, observation);
-		run.promptCache({ ...observation, gapMs: 301000, pastDefaultTtl: true, toolsChanged: true });
+		run.promptCache({ ...observation, gapMs: 301000, pastRequestedTtl: true, toolsChanged: true });
 		assert.match(line(), /Tool definitions changed.*301s.*may have expired/);
 		assert.doesNotMatch(line(), /Reason unknown/);
-		run.promptCache({ ...observation, read: "unknown", gapMs: 301000, pastDefaultTtl: true });
+		run.promptCache({ ...observation, read: "unknown", gapMs: 301000, pastRequestedTtl: true });
 		assert.doesNotMatch(line(), /may have expired|Reason unknown/);
 	});
 	it("shows a long gap without assuming a cache lifetime for other Messages models", () => {

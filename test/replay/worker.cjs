@@ -1,8 +1,23 @@
 // One instance per simulated restart. No API credentials in argv, the environment
 // or on disk. The caller supplies visible history via an anonymous pipe.
-const { openProvider } = require("./provider.cjs");
+const { openProvider, workspace: hostWorkspace } = require("./provider.cjs");
 
 async function invoke({ baseUrl, workspace, servingWindow, key, apiKey, id, history, steps }) {
+	const { cloudMessagesModel, cloudChatModels } = await import("./mock-server/index.mjs");
+	if (id === cloudMessagesModel || cloudChatModels.includes(id)) {
+		// Exercise the real cloud policy. Never send even the temporary nonce to the network.
+		const localFetch = globalThis.fetch;
+		const endpoint = id === cloudMessagesModel ? "/v1/messages" : "/v1/chat/completions";
+		const routes = new Map(
+			["/v1/models", endpoint].map((path) => ["https://cloud.infini-ai.com/maas" + path, baseUrl + path])
+		);
+		globalThis.fetch = (url, init) => {
+			const local = routes.get(String(url));
+			if (!local) throw Error("Unexpected cloud endpoint");
+			return localFetch(local, { ...init, redirect: "error" });
+		};
+		hostWorkspace.getConfiguration = () => ({ get: (_, fallback) => fallback, inspect: () => ({}) });
+	}
 	const { vscode, provider, models, token, dispose } = await openProvider({
 		baseUrl,
 		workspace,

@@ -116,9 +116,9 @@ function formatTokenLabel(value: number): string {
 	return value.toLocaleString("en-US");
 }
 
-function getMaxOutputTokenChoices(maxOutputTokens: number): number[] {
+function getMaxOutputTokenChoices(maxOutputTokens: number, firstChoice: number): number[] {
 	const bounded = Math.max(1, Math.floor(maxOutputTokens));
-	return uniqueNumbers([0, 1024, 4096, 8192, 16384, bounded].filter((value) => value === 0 || value <= bounded));
+	return uniqueNumbers([0, firstChoice, 4096, 8192, 16384, bounded].filter((value) => value === 0 || value <= bounded));
 }
 
 function getReasoningEffortParameterName(control: ReasoningEffortControl): string {
@@ -267,12 +267,17 @@ export function buildGenStudioModelConfigurationSchema(
 	model: GenStudioModelInfo,
 	maxOutputTokens: number,
 	transport: ModelTransport = "openai",
-	translate: ModelConfigurationTranslate = defaultTranslate
+	translate: ModelConfigurationTranslate = defaultTranslate,
+	profile: ReasoningDialectProfile = resolveReasoningDialectProfile({ modelId: model.id, transport })
 ): GenStudioModelConfigurationSchema {
-	const profile = resolveReasoningDialectProfile({ modelId: model.id, transport });
 	const maximum =
 		transport === "vertex" ? (vertexMaxOutputTokens(model.id, maxOutputTokens) ?? maxOutputTokens) : maxOutputTokens;
-	const outputChoices = getMaxOutputTokenChoices(maximum);
+	// A 1K output cap leaves no headroom for the answer with a 1K thinking budget.
+	const budgeted =
+		profile.currentTurnControl.kind === "anthropic-thinking" &&
+		profile.currentTurnControl.enableMode !== "adaptive" &&
+		profile.defaultRequestThinkingMode === "enabled";
+	const outputChoices = getMaxOutputTokenChoices(maximum, budgeted ? 2048 : 1024);
 	const outputLabels = outputChoices.map((value) =>
 		value === 0 ? translate("Model default") : formatTokenLabel(value)
 	);

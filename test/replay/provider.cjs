@@ -68,6 +68,7 @@ async function openProvider({
 	servingWindow,
 	key,
 	diagnostics = false,
+	legacyThinking,
 	apiKey = "local-replay-only",
 }) {
 	if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw Error("Local replay server required");
@@ -106,7 +107,8 @@ async function openProvider({
 		{ appendLine() {} },
 		undefined,
 		"test",
-		diagnostics ? new DiagnosticArchive(globalRoot, secrets, warn) : undefined
+		diagnostics ? new DiagnosticArchive(globalRoot, secrets, warn) : undefined,
+		legacyThinking
 	);
 	const dispose = () => {
 		provider.dispose();

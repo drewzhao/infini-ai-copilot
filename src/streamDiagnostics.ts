@@ -25,7 +25,7 @@ export interface StreamSnapshot {
 	finishReason?: string;
 	terminal?: string;
 	done: boolean;
-	usage?: Partial<TokenUsage>;
+	usage?: Partial<TokenUsage> & { cacheWrite5mTokens?: number; cacheWrite1hTokens?: number };
 	reasoningContent: boolean;
 	reasoningDetails: boolean;
 	encryptedContent: boolean;
@@ -336,7 +336,13 @@ export class StreamDiagnostics {
 		const output = gemini ? u.candidatesTokenCount : (u.completion_tokens ?? u.output_tokens);
 		const read = gemini ? u.cachedContentTokenCount : messages ? u.cache_read_input_tokens : details.cached_tokens;
 		const write = messages ? u.cache_creation_input_tokens : details.cache_write_tokens;
-		if (messages && count(u.prompt_tokens)) c.aggregate = u.prompt_tokens;
+		if (messages) {
+			if (count(u.prompt_tokens)) c.aggregate = u.prompt_tokens;
+			// These are a breakdown of cache_creation_input_tokens. Never add them to the total again.
+			const creation = fields(u.cache_creation);
+			if (count(creation.ephemeral_5m_input_tokens)) c.write5m = creation.ephemeral_5m_input_tokens;
+			if (count(creation.ephemeral_1h_input_tokens)) c.write1h = creation.ephemeral_1h_input_tokens;
+		}
 		if (count(input)) c.input = input;
 		if (count(output)) c.output = output;
 		if (count(read)) c.read = read;
@@ -351,6 +357,8 @@ export class StreamDiagnostics {
 			...((c.output !== undefined || c.thoughts !== undefined) && count(outputTokens) && { outputTokens }),
 			...(count(c.read) && (messages || c.read <= c.input) && { cachedTokens: c.read }),
 			...(count(c.write) && (messages || c.write <= c.input) && { cacheWriteTokens: c.write }),
+			...(count(c.write5m) && { cacheWrite5mTokens: c.write5m }),
+			...(count(c.write1h) && { cacheWrite1hTokens: c.write1h }),
 		};
 		if (Object.keys(usage).length) this.stats.usage = usage;
 	}

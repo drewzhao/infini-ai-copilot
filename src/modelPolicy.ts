@@ -4,7 +4,11 @@ import { computeLanguageModelTokenBudget } from "./tokenBudget";
 import { isNativeGeminiModel, vertexMaxOutputTokens, vertexOutputBudget } from "./vertex/vertexOptions";
 import { isGenStudioCloudRoute } from "./verifiedReplay";
 import { cloudAgentDefaults } from "./modelDefaults";
-import { shouldDisableThinking, shouldEnableThinkingRoundTrip } from "./thinkingMode";
+import {
+	DEFAULT_DISABLE_THINKING_PATTERNS,
+	shouldDisableThinking,
+	shouldEnableThinkingRoundTrip,
+} from "./thinkingMode";
 import {
 	getDefaultRequestThinkingMode,
 	shouldHonorThinkingRoundTripForProfile,
@@ -16,6 +20,7 @@ import {
 	type ToolCallingCapabilityConfig,
 	type ImageInputCapabilityConfig,
 } from "./modelCapabilities";
+import type { ThinkingDiagnostic } from "./requestDiagnostics";
 import type { GenStudioModelConfiguration } from "./modelConfiguration";
 
 export interface PolicySettings {
@@ -24,6 +29,8 @@ export interface PolicySettings {
 	disabled: readonly string[];
 	enabledReplay: readonly string[];
 	explicitDisable: boolean;
+	disableRule?: Pick<ThinkingDiagnostic, "scope" | "pattern"> & { source: "infiniai" | "genstudio" };
+	restored?: boolean;
 	longDecodeMaxTokens?: number;
 }
 
@@ -34,7 +41,7 @@ function outputLimit(model: GenStudioModelInfo) {
 // The catalog and picker can describe the default. The request may still have
 // a per-model selection, so both paths must apply exactly the same rules.
 export function resolveReplayControls(
-	policy: Pick<ResolvedModelPolicy, "profile" | "settings" | "id">,
+	policy: Pick<ResolvedModelPolicy, "profile" | "settings" | "id" | "reasoningSupported">,
 	configuredThinkingMode?: GenStudioModelConfiguration["thinkingMode"]
 ) {
 	const { id, profile, settings } = policy;
@@ -45,7 +52,11 @@ export function resolveReplayControls(
 		(profile.canDisableThinking && settings.explicitDisable) ||
 		(profile.replayRisk === "anthropic-signed-best-effort" &&
 			(settings.explicitDisable || configuredThinkingMode === "disabled"));
-	const forceDisableThinking = explicit || shouldDisableThinking(id, settings.disabled);
+	// An explicit, replay-backed route default takes precedence over built-in
+	// family guards only. User and workspace patterns still win via explicit.
+	const replayDefault = profile.defaultRequestThinkingMode === "enabled" && profile.replayRequiredByDefault;
+	const guard = replayDefault ? undefined : settings.disabled.find((pattern) => shouldDisableThinking(id, [pattern]));
+	const forceDisableThinking = explicit || !!guard;
 	const effectiveForceDisableThinking = forceDisableThinking || profileDefaultDisablesThinking;
 	const userOptedIntoRoundTrip =
 		!explicit &&
@@ -59,7 +70,34 @@ export function resolveReplayControls(
 	const disabled =
 		profile.canDisableThinking &&
 		(configuredThinkingMode === "disabled" || (effectiveForceDisableThinking && !enabled));
+	// "enabled" above describes saving and replaying history. Some providers
+	// decide whether to think themselves, even when replay is enabled.
+	const thinkingMode: GenStudioModelConfiguration["thinkingMode"] = disabled
+		? "disabled"
+		: profile.canEnableThinking &&
+			  (enabled || configuredThinkingMode === "enabled" || defaultRequestThinkingMode === "enabled")
+			? "enabled"
+			: undefined;
+	let diagnostic: ThinkingDiagnostic = {
+		effective: thinkingMode ?? (profile.defaultThinking === "forced" ? "enabled" : "auto"),
+		source: "profile",
+	};
+	if (policy.reasoningSupported === false) {
+		diagnostic = { effective: "disabled", source: "service" };
+	} else if (disabled && settings.explicitDisable) {
+		diagnostic = { effective: "disabled", ...(settings.disableRule ?? { source: "genstudio" }) };
+	} else if (thinkingMode && thinkingMode === configuredThinkingMode) {
+		diagnostic = { ...diagnostic, source: "picker" };
+	} else if (disabled && guard) {
+		diagnostic = { effective: "disabled", source: "builtin", pattern: guard };
+	} else if (settings.restored && enabled) {
+		diagnostic = { ...diagnostic, source: "restored" };
+	} else if (diagnostic.effective === "auto") {
+		diagnostic = { ...diagnostic, source: "default" };
+	}
 	return {
+		thinkingMode,
+		diagnostic,
 		defaultRequestThinkingMode,
 		profileDefaultDisablesThinking,
 		forceDisableThinking,
@@ -69,6 +107,22 @@ export function resolveReplayControls(
 		enabled,
 		disabled,
 	};
+}
+
+// The same check determines what is offered for restoration and whether a
+// saved exception is still valid after changing protocol or deployment.
+export function recommendedThinking(policy: ResolvedModelPolicy): ResolvedModelPolicy | undefined {
+	if (!policy.hasReplayProfile || !policy.profile.canDisableThinking || !policy.settings.explicitDisable) return;
+	const restored = {
+		...policy,
+		settings: {
+			...policy.settings,
+			disabled: DEFAULT_DISABLE_THINKING_PATTERNS,
+			explicitDisable: false,
+			restored: true,
+		},
+	};
+	return resolveReplayControls(restored).enabled ? restored : undefined;
 }
 
 export type CapabilityOrigin =
@@ -182,11 +236,68 @@ export function resolveModelPolicy(
 	);
 
 	let dialect = resolveReasoningDialectProfile({ modelId: model.id, transport: route.transport });
-	// The service decides whether to think. Restore only signed blocks it actually
-	// returned, without adding thinking flags or blocking chats started before capture.
-	if (dialect.family === "claude" && route.transport === "anthropic" && agent?.replay?.transport === "anthropic") {
+	// Promote existing tool-only adapters only for exact, reviewed cloud pairs.
+	// Preserve the dialect ID so tool history from an older build still resolves.
+	if (
+		route.transport === "openai" &&
+		agent?.replay?.transport === "openai" &&
+		agent.replay.carrier === dialect.replayCarrier &&
+		dialect.replayScope === "tool-call-assistant-messages" &&
+		dialect.canEnableThinking &&
+		(dialect.family === "deepseek" || dialect.family === "mimo" || dialect.family === "qwen")
+	) {
 		dialect = {
 			...dialect,
+			defaultThinking: "on",
+			defaultRequestThinkingMode: "enabled",
+			replayRisk: "reasoning-content-required-for-all-assistant-messages",
+			replayScope: agent.replay.scope,
+			replayRequiredByDefault: true,
+			allowsMissingReplayPayload: true,
+		};
+	}
+	// Only the reviewed cloud Messages route opts out of the DeepSeek V4 guard.
+	// A tool result can be followed by a text reply with no thinking block.
+	if (
+		model.id === "deepseek-v4.1-flash-1017" &&
+		route.transport === "anthropic" &&
+		agent?.replay?.transport === "anthropic"
+	) {
+		dialect = {
+			...dialect,
+			id: "deepseek-v4.1-flash-1017-anthropic",
+			defaultThinking: "on",
+			defaultRequestThinkingMode: "enabled",
+			canEnableThinking: true,
+			replayRisk: "reasoning-content-required-after-tool-call",
+			replayScope: agent.replay.scope,
+			replayRequiredByDefault: true,
+			allowsMissingReplayPayload: true,
+		};
+	}
+	// The Messages endpoint returns plain thinking blocks. Do not apply Chat's
+	// enable_thinking or preserve_thinking controls on this route.
+	if (cloud && model.id === "qwen4-max" && route.transport === "anthropic") {
+		dialect = {
+			...dialect,
+			replayScope: "all-assistant-messages",
+			replayRequiredByDefault: true,
+			allowsMissingReplayPayload: true,
+		};
+	}
+	// Only Claude 4.x needs an explicit adaptive request. Keep the service's
+	// own thinking policy for 5.x. Both may legitimately return no signature.
+	if (dialect.family === "claude" && route.transport === "anthropic" && agent?.replay?.transport === "anthropic") {
+		const adaptive = model.id.startsWith("claude-opus-4-") || model.id.startsWith("claude-sonnet-4-");
+		dialect = {
+			...dialect,
+			...(adaptive && {
+				defaultThinking: "auto",
+				defaultRequestThinkingMode: "enabled",
+				currentTurnControl: { kind: "anthropic-thinking", enableMode: "adaptive" },
+				canEnableThinking: true,
+				canDisableThinking: true,
+			}),
 			id: "claude-anthropic-signed",
 			replayRisk: "anthropic-signed-best-effort",
 			replayScope: agent.replay.scope,

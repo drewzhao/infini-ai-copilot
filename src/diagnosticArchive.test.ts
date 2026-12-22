@@ -69,6 +69,28 @@ describe("Local diagnostic archive", () => {
 		assert.equal((await second.prefixes(sample(2200)))?.comparison, "no_baseline");
 		assert.deepEqual(await first.load(), []);
 	});
+	it("retains requested TTL and reported write counts for interrupted Messages streams after restart", async () => {
+		const run = new RequestRun("claude-example");
+		run.route("claude-example", "anthropic");
+		run.requestedCacheTtl("1h");
+		run.begin("initial");
+		const usage = {
+			cache_read_input_tokens: 0,
+			cache_creation_input_tokens: 17,
+			cache_creation: { ephemeral_5m_input_tokens: 12, ephemeral_1h_input_tokens: 5 },
+		};
+		run.headers(200, new Headers())!.observe(JSON.stringify({ type: "message_start", message: { usage } }));
+		run.incomplete();
+		await open().add(run.finish());
+		const [restored] = await open().load();
+		assert.equal(restored.requestedCacheTtl, "1h");
+		assert.deepEqual(restored.attempts[0].stream?.usage, {
+			cachedTokens: 0,
+			cacheWriteTokens: 17,
+			cacheWrite5mTokens: 12,
+			cacheWrite1hTokens: 5,
+		});
+	});
 	it("retains the count of Messages turns excluded from replay after restart", async () => {
 		const record = failure();
 		record.protocol = "anthropic";
@@ -85,6 +107,7 @@ describe("Local diagnostic archive", () => {
 	it("restores only redacted fields and the original versions after restart, entirely offline", async () => {
 		const run = new RequestRun("model-a", "tool_test");
 		run.route("model-a", "vertex");
+		run.thinking({ effective: "disabled", source: "genstudio", scope: "workspaceFolder", pattern: "model-*" });
 		run.begin("tool_call");
 		const trace = "a".repeat(32);
 		const stream = run.headers(200, new Headers({ "x-request-id": trace, authorization: "private" }))!;
@@ -116,6 +139,7 @@ describe("Local diagnostic archive", () => {
 		Object.assign(record.attempts[0], { model: "private attempt", error: "private error" });
 		Object.assign(record.attempts[0].stream!.parts[0], { text: "private text" });
 		Object.assign(record.delivery, { body: "private body" });
+		Object.assign(record.thinking!, { settings: "private settings" });
 		Object.assign(record.replay, { rejectedSignatures: ["private signature"] });
 		Object.assign(record.replay.tools, { session: "private session" });
 		Object.assign(record.usage.failed, { id: "private id" });

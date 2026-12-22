@@ -33,7 +33,9 @@ export function buildReplayPreservationRequestControls(input: {
 	readonly configuredThinkingMode?: GenStudioModelConfiguration["thinkingMode"];
 	readonly resetThinkingHistory?: boolean;
 }): ReasoningRequestControlOptions | undefined {
-	if (!input.allowThinkingRoundTrip) {
+	// Signed Messages replay preserves existing blocks. The current turn's
+	// thinking controls are set separately when preparing the Messages body.
+	if (!input.allowThinkingRoundTrip || input.profile.replayRisk === "anthropic-signed-best-effort") {
 		return undefined;
 	}
 	const thinkingMode =

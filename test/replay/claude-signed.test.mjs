@@ -41,19 +41,28 @@ const thinking = (body) =>
 		Array.isArray(m.content) ? m.content.filter((c) => c.type === "thinking" || c.type === "redacted_thinking") : []
 	);
 
-for (const family of ["opus", "sonnet"])
+for (const id of [
+	"claude-opus-5-5",
+	"claude-sonnet-5-5",
+	"claude-opus-5",
+	"claude-fable-5",
+	"claude-fable-5-1",
+	"claude-opus-4-8",
+	"claude-opus-4-7",
+	"claude-opus-4-6",
+	"claude-sonnet-4-6",
+])
 	test(
-		family +
+		id +
 			" cloud Messages restores signed replies and parallel tools only under the original prompt across restarts",
 		async (t) => {
-			const id = "claude-" + family + "-5-5";
+			const adaptive = id.includes("-4-");
 			const workspace = await mkdtemp(join(tmpdir(), "genstudio-signed-"));
 			t.after(() => rm(workspace, { recursive: true, force: true }));
 			const key = randomBytes(32);
 			const chat = randomUUID();
-			// One case exercises the BYOK window hand-off. The other reopens the same
-			// workspace without the optional Copilot thinking hint.
-			const acrossWindows = family === "opus";
+			// Exercise both the window hand-off and reopening the same workspace.
+			const acrossWindows = !id.includes("sonnet");
 			t.mock.method(host.workspace, "getConfiguration", () => ({
 				get: (_, fallback) => fallback,
 				inspect: () => ({}),
@@ -69,7 +78,6 @@ for (const family of ["opus", "sonnet"])
 				assert.equal(url, "https://cloud.infini-ai.com/maas/v1/messages");
 				const body = JSON.parse(init.body);
 				assert.equal(body.model, id);
-				assert.equal(body.thinking, undefined);
 				sent.push(body);
 				return new Response(reply, { headers: { "Content-Type": "text/event-stream" } });
 			});
@@ -82,6 +90,7 @@ for (const family of ["opus", "sonnet"])
 					conversationId = chat,
 					inventory = tools,
 					toolMode = host.LanguageModelChatToolMode.Auto,
+					thinkingMode,
 				} = {}
 			) {
 				reply = response;
@@ -101,6 +110,7 @@ for (const family of ["opus", "sonnet"])
 						messages,
 						{
 							modelOptions: { _conversationId: conversationId, ...(acrossWindows ? { _enableThinking: true } : {}) },
+							modelConfiguration: { thinkingMode },
 							tools: inventory,
 							toolMode,
 						},
@@ -115,6 +125,7 @@ for (const family of ["opus", "sonnet"])
 				}
 			}
 			const first = await request(messagesFixture({ turn: 1, answer: "Ready." }));
+			assert.deepEqual(first.body.thinking, adaptive ? { type: "adaptive", display: "summarized" } : undefined);
 			assert.equal(first.record.promptCache.comparison, "no_baseline");
 			history.push({ role: Assistant, content: first.parts }, message(User, "Read two markers."));
 			const second = await request(parallelTools(), { inventory: tools.toReversed() });
@@ -136,6 +147,18 @@ for (const family of ["opus", "sonnet"])
 			assert.equal(third.body.messages[4].content.filter((c) => c.type === "tool_result").length, 2);
 			history.push({ role: Assistant, content: third.parts }, message(User, "Continue."));
 			const plain = messagesFixture({ turn: 4, empty: true, answer: "OK" });
+			if (adaptive) {
+				const off = await request(plain, { thinkingMode: "disabled" });
+				assert.deepEqual(off.body.thinking, { type: "disabled" });
+				assert.deepEqual(thinking(off.body), []);
+				const required = await request(plain, {
+					inventory: [tools[0]],
+					toolMode: host.LanguageModelChatToolMode.Required,
+				});
+				assert.deepEqual(required.body.tool_choice, { type: "tool", name: "read_marker" });
+				assert.equal(required.body.thinking, undefined);
+				assert.equal(required.record.thinking.effective, "auto");
+			}
 			for (const changed of [
 				{ inventory: [{ ...tools[0], description: "Renamed" }, tools[1]] },
 				{ messages: [message(System, "Another task"), ...history.slice(1)] },

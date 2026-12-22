@@ -43,7 +43,8 @@ function response(block, answer) {
 	return events.map((e) => "event: " + e.type + "\ndata: " + JSON.stringify(e) + "\n\n").join("");
 }
 
-for (const id of ["kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"]) {
+const legacyToolOnlyModels = ["kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"];
+for (const id of [...legacyToolOnlyModels, "qwen4-max"]) {
 	test(id + " Messages restores ordinary and tool thinking across encrypted provider reloads", async (t) => {
 		const workspace = await mkdtemp(join(tmpdir(), "genstudio-messages-ordinary-"));
 		t.after(() => rm(workspace, { recursive: true, force: true }));
@@ -51,7 +52,6 @@ for (const id of ["kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"]) {
 		const chat = randomUUID();
 		const config = {
 			modelRoutes: [{ pattern: id, transport: "anthropic" }],
-			toolCallingModels: [id],
 			retry: { enabled: false },
 		};
 		t.mock.method(host.workspace, "getConfiguration", (section) => ({
@@ -86,8 +86,10 @@ for (const id of ["kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"]) {
 			});
 			try {
 				const parts = [];
+				const selected = session.models.find((m) => m.id === id);
+				assert.equal(selected?.capabilities.toolCalling, true, id + " should be Agent-ready without a tools override");
 				await session.provider.provideLanguageModelChatResponse(
-					session.models.find((m) => m.id === id),
+					selected,
 					history,
 					{
 						modelOptions: { _conversationId: conversationId, _enableThinking: true },
@@ -100,6 +102,8 @@ for (const id of ["kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"]) {
 				assert.equal(sent.length, before + 1);
 				const body = sent.at(-1);
 				assert.equal(body.model, id);
+				assert.equal(body.enable_thinking, undefined);
+				assert.equal(body.preserve_thinking, undefined);
 				const record = (await session.provider.getRequestHistory()).recent[0];
 				return { body, record, parts };
 			} finally {
@@ -131,6 +135,7 @@ for (const id of ["kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"]) {
 		assert.equal(record.promptCache.history, "appended");
 		assert.equal(record.promptCache.read, "hit");
 
+		if (!legacyToolOnlyModels.includes(id)) return;
 		// Simulate the previous Messages policy in a separate conversation. It
 		// recorded tool calls but never captured the matching ordinary reply.
 		const oldChat = randomUUID();

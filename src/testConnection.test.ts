@@ -555,6 +555,33 @@ describe("Test Model Connection", () => {
 		return f;
 	}
 
+	for (const disabled of [false, true]) {
+		it(
+			"uses the cloud DeepSeek 1017 Messages thinking policy for both tool probe requests, disabled=" + disabled,
+			async () => {
+				const f = fixture();
+				delete f.settings.gatewayUrl;
+				if (disabled) f.settings.disableThinkingForModels = ["deepseek-v4*"];
+				f.ui.tools = true;
+				f.add("sk-test", "anthropic", undefined, "deepseek-v4.1-flash-1017");
+				const probe = probes.anthropic;
+				f.server.reply = () => {
+					if (f.sent.length === 1) return disabled ? sse(...blocks(toolUse), done) : probe.first();
+					return probe.reply(probe.result(f.sent[1].body));
+				};
+				await f.run();
+				assert.deepEqual(f.ui.errors, []);
+				assert.equal(f.sent.length, 2);
+				for (const { body } of f.sent) {
+					assert.deepEqual(body.thinking, disabled ? { type: "disabled" } : { type: "enabled", budget_tokens: 1024 });
+					assert.equal(body.max_tokens, disabled ? 1024 : 2048);
+				}
+				if (disabled) assert.deepEqual(f.sent[1].body.messages[1].content, [toolUse]);
+				else probe.verify(f.sent[1].body);
+			}
+		);
+	}
+
 	for (const transport of Object.keys(probes) as ModelTransport[]) {
 		it("verifies one simulated " + transport + " tool call, replay and exact result with two requests", async () => {
 			const f = toolTest(transport);

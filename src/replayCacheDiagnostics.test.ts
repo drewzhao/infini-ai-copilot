@@ -15,6 +15,7 @@ function input(start: number, scopeKey = "memory:session-one"): PrefixInput {
 		end: start + 100,
 		scopeKey,
 		read: cacheRead(0),
+		requestedTtl: "5m",
 		body: {
 			model: "claude-opus-5-5",
 			system: "private rules",
@@ -58,7 +59,7 @@ describe("Messages cache diagnostics", () => {
 			assert.equal(detail.gapMs, 480000);
 			assert.equal(detail.settingsChanged, true);
 			assert.equal(detail.history, "unchanged");
-			assert.equal("pastDefaultTtl" in detail, false);
+			assert.equal("pastRequestedTtl" in detail, false);
 		}
 	});
 
@@ -84,7 +85,8 @@ describe("Messages cache diagnostics", () => {
 			read: "zero",
 			comparison: "compared",
 			gapMs: 1000,
-			pastDefaultTtl: false,
+			previousRequestedTtl: "5m",
+			pastRequestedTtl: false,
 			toolsChanged: false,
 			systemChanged: false,
 			settingsChanged: false,
@@ -130,8 +132,33 @@ describe("Messages cache diagnostics", () => {
 			}).settingsChanged,
 			true
 		);
-		assert.equal(observe(() => {}, 299999).pastDefaultTtl, false);
-		assert.equal(observe(() => {}, 300000).pastDefaultTtl, true);
+		assert.equal(observe(() => {}, 299999).pastRequestedTtl, false);
+		assert.equal(observe(() => {}, 300000).pastRequestedTtl, true);
+	});
+	it("uses the previous request's TTL without attributing a TTL change to tools or system", () => {
+		for (const [ttl, gap, expected] of [
+			["1h", 3_599_999, false],
+			["1h", 3_600_000, true],
+			["5m", 300_000, true],
+			[undefined, 3_600_000, undefined],
+		] as const) {
+			const records: PrefixRecord[] = [];
+			const first = input(1);
+			first.requestedTtl = ttl;
+			const next = input(1 + gap);
+			next.requestedTtl = ttl === "1h" ? "5m" : "1h";
+			for (const item of [first, next]) {
+				const marker = { type: "ephemeral" as const, ...(item.requestedTtl === "1h" && { ttl: item.requestedTtl }) };
+				item.body.tools![0].cache_control = marker;
+				item.body.system = [{ type: "text", text: "instructions", cache_control: marker }];
+			}
+			comparePrefix(records, first);
+			const result = comparePrefix(records, next);
+			assert.equal(result.comparison, "compared");
+			assert.equal(result.previousRequestedTtl, ttl);
+			assert.equal(result.pastRequestedTtl, expected);
+			assert.equal(result.toolsChanged || result.systemChanged, false);
+		}
 	});
 	it("avoids stale and overlapping comparisons and bounds retention", () => {
 		const records: PrefixRecord[] = [];

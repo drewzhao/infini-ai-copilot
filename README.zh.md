@@ -1,14 +1,12 @@
 # GenStudio Provider for Copilot
 
-[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.3 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md) · 2026-12-21
+[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.4 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md) · 2026-12-22
 
 在 VS Code 中添加 GenStudio API Key 后，您可以在 Chat 中向模型提问，也可以让 Agent 读取和修改项目文件。
 
 重启 VS Code 后，您可以打开原来的对话继续工作。使用[支持推理回传的模型](#为思考模型避免-http-400)时，扩展会把与此前回复和工具调用相匹配的推理内容发回模型，无需设置系统环境变量。
 
-**0.7.3 更新**　通过 Anthropic Messages 使用 Claude Opus 5.5 或 Sonnet 5.5 时，重启 VS Code 后继续原来的对话，扩展可以回传此前回复和工具调用中[带签名的推理块](#各协议使用的推理字段)。
-
-通过 Messages 使用 Kimi K3、K3.1 Pro、MiniMax M4 或 M2.7 时，扩展现在也会回传普通回复的推理正文和模型提供的签名。旧版只保存了工具调用时的推理内容，因此普通回复的推理记录从升级后的新回复开始积累。
+**0.7.4 更新**　通过 GenStudio 公有云接入的更多 DeepSeek 和 MiMo 模型支持在重启后[回传普通回复和工具调用的推理内容](#为思考模型避免-http-400)。模型选择器和实际请求采用同一套设置。如果旧配置关闭了思考模式，您可以先查看受影响的模型，再决定是否恢复推荐设置。
 
 通过 Anthropic Messages 接入的所有模型都支持缓存诊断。运行 **GenStudio: 查看诊断信息**，可以分别查看普通回复和工具调用的推理回传轮数，还能[查看两次请求之间有哪些变化](#查看本地用量)。已安装旧版的用户请参见[从旧版本升级](#从旧版本升级)。
 
@@ -138,6 +136,7 @@ npm run build
 - 工作区设置中的网关地址和路由规则不生效。原先在项目中配置过这些内容的用户，请先确认地址可信，再将需要保留的设置移至**用户设置**。
 - `genstudio.modelDiscoveryTimeoutMs`: 完整模型发现超时，包括响应体下载与解析。默认 15 秒。
 - `genstudio.modelCacheTtlMs`: 模型发现缓存 TTL，单位毫秒。设为 `0` 表示每次请求都刷新。
+- `genstudio.claudePromptCacheTtl` 指定向服务端请求的提示词缓存时长，可选 `"5m"`（默认）或 `"1h"`。此设置仅对通过 Anthropic Messages 调用的 Claude 模型生效，不影响模型列表缓存或本地推理回传。您可以在诊断信息中[查看缓存读写量](#查看本地用量)。
 - `genstudio.modelRoutes` 为默认分组指定模型使用的协议。扩展使用第一条匹配模型 ID 的 `pattern` 规则中的 `transport` 值。详见[路由与协议切换](#路由与协议切换)。
 - `genstudio.imageInputModels`: 为匹配的模型 ID 强制启用图片输入能力。支持 `*` 通配符。
 - `genstudio.disableImageInputModels`: 为匹配的模型 ID 强制禁用图片输入能力。支持 `*` 通配符。
@@ -149,7 +148,7 @@ npm run build
   `kimi-k2-thinking`、`kimi-k2.5`、`kimi-k2.6`、`kimi-k2.7-code`、`kimi-k2.7-code-highspeed`、`kimi-k3`、
   `kimi-k3.1-pro`、`deepseek-v4-pro`、`deepseek-v4-flash`、`deepseek-v4.1-flash-1214`、`deepseek-r1`、
   `deepseek-v3.2-thinking`、`mimo-v2*`、`glm-5*`、`glm-4.7*` 和 `minimax*`。
-  使用 GenStudio 默认服务地址和 Messages 协议时，扩展也会为 Claude Opus 5.5 和 Sonnet 5.5 自动回传匹配的推理块。
+  使用 GenStudio 默认服务地址时，下表中的 Claude 型号和 Qwen4 Max 无需另外填写回传规则。
 - `genstudio.thinkingReplayStore` 控制推理历史的保存方式。默认值为 `"localEncrypted"`。扩展使用 VS Code SecretStorage 中的密钥派生加密密钥，按条目使用 AES-256-GCM 加密后写入 `thinking-replay-v3.jsonl`。密钥存储不可用时，扩展仅在内存中保存推理历史。每份缓存最多保留 7 天，上限为 2,000 条或 16 MB。升级后，扩展会删除当前存储目录中旧版未加密的缓存。原来选择了 `"localPlaintext"` 的用户会改用加密存储。
 - `genstudio.retry`: 可重试网络错误和 HTTP 错误的重试策略。
 
@@ -171,11 +170,10 @@ npm run build
 - **输入和输出预算**共用一个上下文窗口。默认情况下，扩展最多为输出预留四分之一的上下文，上限为 32,768 个 Token。通过原生协议使用 Gemini 4 时，上限为 65,536 个 Token。模型的输出上限更低时，以模型为准。除 Gemini 原生协议外，未获取到输出上限时，按 4,096 计算。其余 Token 留给输入。例如，上下文长度为 128,000、输出上限为 64,000 时，VS Code 显示的输入和输出预算分别为 96,000 和 32,000。请求中实际发送的输出限制取决于协议和 **Max output tokens** 设置。
 - **Reasoning effort** 用于设置推理强度。通过 Chat Completions 使用 `kimi-k3.1-pro` 或 `deepseek-v4.1-flash-1214` 时，可选择 `Low`、`Medium`、`High` 或 `Max`。保留 **Automatic** 时，扩展会省略 `reasoning_effort`，由服务端决定推理强度。
   使用同一协议时，`kimi-k3`、GLM-5.3 和 GLM-5.3-flash 提供 `Low`、`High` 和 `Max`，默认值为 `Max`。
-  `deepseek-v4.1-flash`、`deepseek-v4-flash-0731` 和 `deepseek-v4-pro-0813` 提供 `Low`、`High` 和 `Max`，开启思考后默认使用 `High`。
+  `deepseek-v4.1-flash` 和 `deepseek-v4-pro-0813` 提供 `Low`、`High` 和 `Max`，开启思考后默认使用 `High`。
   `deepseek-v4-pro`、`deepseek-v4-flash` 与 GLM-5.2 提供 `High` 和 `Max`。
   通过 Messages 使用 DeepSeek V3.2 时，可选择 `Low`、`Medium` 或 `High`。
-- **Thinking mode** 用于开启或关闭思考模式。通过 Chat Completions 使用 `kimi-k3.1-pro` 或 `deepseek-v4.1-flash-1214` 时，默认开启思考。这两款模型和 Kimi K2.5、K2.6、`deepseek-v4.1-flash` 一样，可以在 **Manage Models** 中选择 `Enabled` 或 `Disabled`。使用同一协议时，Kimi K2.7 Code、`kimi-k3`、GLM-5.3 和 GLM-5.3-flash 不提供此开关。Claude Opus 4.6、4.7 和
-  Sonnet 4.6 使用 adaptive thinking。`claude-sonnet-4-5-20250929` 使用 budgeted extended thinking。
+- **Thinking mode** 用于开启或关闭思考模式。通过 Chat Completions 使用 `kimi-k3.1-pro` 或 `deepseek-v4.1-flash-1214` 时，默认开启思考。这两款模型和 Kimi K2.5、K2.6、`deepseek-v4.1-flash` 一样，可以在 **Manage Models** 中选择 `Enabled` 或 `Disabled`。使用同一协议时，Kimi K2.7 Code、`kimi-k3`、GLM-5.3 和 GLM-5.3-flash 不提供此开关。使用 GenStudio 默认服务地址时，Claude Opus 4.6、4.7、4.8 和 Sonnet 4.6 默认启用自适应推理。要关闭推理，请选择 `Disabled`。`claude-sonnet-4-5-20250929` 使用 budgeted extended thinking。
 
 VS Code 在模型发现返回配置 schema 后渲染这些控制项。修改后的值从下一次请求开始生效，不会追溯到
 已经发送的请求。Agents 窗口当前不会渲染该 schema；需要非自动值时，请先在普通 **Manage Models**
@@ -209,6 +207,8 @@ VS Code 在模型发现返回配置 schema 后渲染这些控制项。修改后�
 
 扩展通过 `/v1/models` 获取当前密钥可用的模型列表。在 **GenStudio** 的**模型**视图中，将鼠标指针移到模型上，可以查看所用协议、工具调用和图片输入能力，以及上下文长度和输出上限的来源。使用公有云时，扩展会根据内置的模型配置补充接口未提供的信息。工具调用成功，只能说明该模型能调用工具。重启后能否回传历史推理，需要单独验证。
 
+`kimi-k3` 和 `kimi-k3.1-pro` 默认使用 Chat Completions。切换到 Anthropic Messages 后，扩展也能自动识别这两款模型的工具调用能力，无需手动启用。
+
 在 GenStudio 公有云上，扩展会为部分 GPT 模型自动选择 Responses 并启用工具。使用 Agent 时，建议保留 Responses。切换到 Chat Completions 后，调用工具可能失败，也无法回传此前通过 Responses 收到的加密推理内容。您手动选择的协议和工具开关仍然优先生效。
 
 | API 协议 | `transport` 值 | 网关根地址后的路径 |
@@ -238,11 +238,14 @@ VS Code 在模型发现返回配置 schema 后渲染这些控制项。修改后�
 
 | 模型 | API 协议 | 普通回复和工具调用可回传的内容 |
 | --- | --- | --- |
-| `kimi-k3`、`kimi-k3.1-pro`、`deepseek-v4.1-flash-1214` | Chat Completions | `reasoning_content` 中的推理正文 |
-| `glm-5.3`、`glm-5.4`、`kimi-k3`、`kimi-k3.1-pro`、`minimax-m4`、`minimax-m2.7` | Anthropic Messages | 按原顺序排列的 `thinking` 内容块，以及模型返回的签名 |
-| Claude Opus 5.5 和 Sonnet 5.5 | Anthropic Messages | 带签名的推理块（包括正文为空的块）和模型隐藏的推理块 |
+| `kimi-k3`、`kimi-k3.1-pro`、`deepseek-v4.1-flash-1214`、`deepseek-v4.1-flash`、`deepseek-v4-pro-0813`、`deepseek-v4-pro`、`mimo-v2.6-pro`、`qwen4-max` | Chat Completions | `reasoning_content` 中的推理正文 |
+| `deepseek-v4.1-flash-1017`、`glm-5.3`、`glm-5.4`、`kimi-k3`、`kimi-k3.1-pro`、`minimax-m4`、`minimax-m2.7`、`qwen4-max` | Anthropic Messages | 按原顺序排列的 `thinking` 内容块，以及模型返回的签名 |
+| Claude Fable 5、5.1，Opus 4.6、4.7、4.8、5、5.5，Sonnet 4.6、5.5 | Anthropic Messages | 带签名的推理块（包括正文为空的块）和模型隐藏的推理块 |
+| `qwen4-max` | OpenAI Responses | 模型返回的原始输出项，包括其中的 `reasoning_text`（如有） |
 | 默认使用 Responses 的 GPT 模型 | OpenAI Responses | 模型返回的原始输出项，包括其中的加密推理内容（如有） |
 | 支持原生协议的 Gemini 模型 | Gemini GenerateContent | 普通回复或工具调用中原位置上的推理签名 `thoughtSignature` |
+
+`qwen4-max` 默认使用 Chat Completions，开启推理并保留推理历史。您也可以为它选择 Messages 或 Responses。
 
 例如，通过 Messages 使用上表中的 GLM 模型时，Agent 可能同时读取两个文件。扩展会把两份结果放在同一条消息中发回模型，并保留各自的调用 ID，方便模型区分每份内容来自哪个文件。
 
@@ -260,9 +263,13 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 
 内置安全列表包括 `mimo-v2-pro`、`mimo-v2.5-pro`、`mimo-v2.5`、`mimo-v2-omni`、`mimo-v2-flash` 和 `deepseek-v4*`。如果模型在当前协议下没有可用的推理回传配置，扩展会关闭思考。
 
-例如，按默认设置使用 `deepseek-v4.1-flash-1214` 时，Chat Completions 支持回传历史推理，思考模式默认开启。通过 Anthropic Messages 接入 DeepSeek V4 系列模型时，思考模式仍然默认关闭。
+例如，按默认设置使用 `deepseek-v4.1-flash-1214` 时，Chat Completions 支持回传历史推理，思考模式默认开启。在 GenStudio 公有云上，通过 Anthropic Messages 使用 `deepseek-v4.1-flash-1017` 时，扩展也会默认开启思考，按原顺序回传模型返回的推理内容和签名。某次回复没有推理内容时，仍可继续对话。其他 DeepSeek V4 模型通过 Messages 接入时默认关闭思考。
 
-通常无需修改 `genstudio.disableThinkingForModels`。如果手动添加 `deepseek-v4*`，扩展也会关闭 `deepseek-v4.1-flash-1214` 的思考模式。
+在 GenStudio 公有云上，`deepseek-v4.1-flash`、`deepseek-v4-pro-0813`、`deepseek-v4-pro` 和 `mimo-v2.6-pro` 默认使用 Chat Completions，开启思考并回传普通回复和工具调用的推理内容。
+
+手动设置的 `genstudio.disableThinkingForModels` 优先。例如，添加 `deepseek-v4*` 后，匹配的模型会关闭思考，模型选择器会隐藏无法生效的开关。要查看原因，请检查模型详情或最近请求的诊断信息。
+
+升级后，如果旧版用户设置关闭了已支持模型的思考模式，扩展会列出受影响的模型。选择**恢复推荐设置**，仅对列表中的模型和已支持的接入方式恢复默认行为。选择**保留我的设置**或关闭窗口，继续使用原有规则。两种选择都不会改写设置文件。工作区的设置始终优先。
 
 ### 继续原来的对话
 
@@ -278,7 +285,7 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 
 - 通过 Chat Completions 接入支持回传的 MiMo、DeepSeek、GLM、Kimi 和 Qwen 模型时，扩展会回传 `assistant.reasoning_content`。部分模型还需要单独设置保留推理历史的参数，例如 GLM 的 `thinking.clear_thinking: false`、Kimi K2.6 的 `thinking.keep: "all"` 和 Qwen 的 `preserve_thinking: true`。使用 `kimi-k3` 和 `kimi-k3.1-pro` 时，扩展会省略 `thinking.keep`。
 - 使用 MiniMax 的分离推理模式时，扩展会发送 `reasoning_split: true`，并回传 `assistant.reasoning_details`。
-- 通过 Anthropic Messages 接入时，扩展会回传原有的推理内容块和对应的签名。上表中使用 Messages 的模型支持回传普通回复和工具调用的推理内容。对 Claude，扩展需要先识别会话，再核对系统指令、工具定义、工具选择方式和此前的消息。例如，修改一条旧消息后，扩展会跳过这条消息之后的旧签名。这项功能不会改变模型的思考模式。其他支持回传的 Messages 模型按工具调用 ID 恢复推理内容。
+- 通过 Anthropic Messages 接入时，扩展会回传原有的推理内容块和对应的签名。上表中使用 Messages 的模型支持回传普通回复和工具调用的推理内容。对 Claude，扩展需要先识别会话，再核对系统指令、工具定义、工具选择方式和此前的消息。例如，修改一条旧消息后，扩展会跳过这条消息之后的旧签名。Claude 5 系列自行决定是否返回推理块。其他支持回传的 Messages 模型按工具调用 ID 恢复推理内容。
 - 通过 Responses 接入时，扩展设置 `store: false`，每次请求都带上会话历史，省略 `previous_response_id`。启用推理回传后，扩展会从 `response.completed` 保存普通回复和工具调用的原始输出项，包括并行工具调用。匹配成功时，扩展会原样发回这些输出项，保留其中的 ID、摘要和 `encrypted_content`。对于没有匹配记录的那一轮，扩展只发送可见的历史消息和工具数据。请求中带有 `encrypted_content` 只能证明扩展已回传该字段，服务端是否用它恢复推理仍需单独确认。
 - 通过 Gemini GenerateContent 接入时，扩展会按原调用顺序一起提交并行工具的结果，保留每个工具的名称和模型返回的调用 ID（如有）。对于支持图片输入的模型，工具还可以返回 PNG、JPEG 和 WebP 图片。如果历史记录中缺少必要的工具签名，请先检查之前的工具执行结果，再新建对话。
 
@@ -349,9 +356,15 @@ Token 数量来自服务端返回的用量。缺失的数据会单独标记。�
 
 **缓存读取比例**反映模型服务端复用了多少输入内容。扩展用缓存读取的 Token 总数除以输入 Token 总数。只有缓存数据完整的请求才计入这两项总数。Gemini 通过 `cachedContentTokenCount` 报告缓存读取量。破折号表示数据不可用。要查看本地推理历史是否已回传，请运行 **GenStudio: 查看诊断信息**。
 
-通过 Anthropic Messages 使用 Claude 时，扩展会按名称排列工具。即使重载窗口后 VS Code 列出工具的顺序变了，扩展仍会按相同顺序发送这些工具的定义。扩展还会为工具定义、系统指令和最近两条符合条件的用户消息（包括工具结果）添加缓存标记。您可以通过**缓存读取比例**查看服务端实际复用了多少输入内容。
+通过 Anthropic Messages 使用 Claude 时，扩展会按名称排列工具。即使重载窗口后 VS Code 列出工具的顺序变了，扩展仍会按相同顺序发送这些工具的定义。扩展还会为工具定义、系统指令和最近两条符合条件的用户消息（包括工具结果）添加缓存标记，保留请求中已有的标记。
 
-通过 Anthropic Messages 使用任意模型时，运行 **GenStudio: 查看诊断信息**，找到对应的请求。扩展会与同一会话中该模型上次完成的请求进行比对，列出工具定义、工具选择方式、系统指令、推理设置和历史消息的变化。问号表示服务端未提供可用的计数。只有使用 Claude 时，扩展才会根据 5 分钟的请求间隔提示缓存可能已过期。
+如果两轮对话经常相隔 5 分钟以上，可以在 VS Code 的**用户设置**中搜索 `genstudio.claudePromptCacheTtl`，选择 `1h`。写入 1 小时缓存的费用可能更高，GenStudio 的实际计费方式尚未确认。
+
+选择 `1h` 后，扩展会为自动添加的缓存标记设置 `cache_control.ttl="1h"`，并发送请求头 `anthropic-beta: extended-cache-ttl-2025-04-11`。使用默认值 `5m` 时，扩展会省略 `ttl` 和这项 Beta 标记。
+
+通过 Anthropic Messages 使用任意模型时，运行 **GenStudio: 查看诊断信息**，找到对应的请求。扩展会与同一会话中该模型上次完成的请求进行比对，列出工具定义、工具选择方式、系统指令、推理设置和历史消息的变化。问号表示服务端未提供可用的计数。
+
+使用 Claude 时，您还可以查看请求的缓存时长和缓存读取量。如果服务端返回了写入明细，报告会分别显示写入 5 分钟和 1 小时缓存的 Token 数。请求缓存 1 小时并不保证在此期间一定能命中缓存。仅凭两次请求的间隔也无法判断未命中的原因。
 
 例如，两次请求只隔了几秒，扩展仅追加了新消息，缓存读取量却降到 0。此时单凭客户端记录还无法确定原因。运行 **GenStudio: 复制排障信息**，可以将比对结果和服务端返回的 Trace ID（如有）一起提供给技术支持。
 

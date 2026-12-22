@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 import { AnthropicApi } from "./anthropic/anthropicApi";
 import type { AnthropicContentBlock } from "./anthropic/anthropicTypes";
 import { restoreAnthropicBlocks } from "./anthropicReplay";
-import type { ResolvedModelPolicy } from "./modelPolicy";
+import { resolveReplayControls, type ResolvedModelPolicy } from "./modelPolicy";
 import { OpenaiApi } from "./openai/openaiApi";
 import type { OpenAIChatMessage } from "./openai/openaiTypes";
 import type { RequestRun } from "./requestDiagnostics";
@@ -53,21 +53,36 @@ function firstRequest(policy: ResolvedModelPolicy): object {
 				maxOutputTokens,
 				reasoningSupported === false ? "" : model
 			);
-		case "anthropic":
+		case "anthropic": {
+			const { disabled, defaultRequestThinkingMode } = resolveReplayControls(policy);
+			// Leave room for a tool call in addition to the 1,024-token thinking budget.
+			const limit =
+				!disabled && defaultRequestThinkingMode === "enabled"
+					? Math.min(2048, policy.budget.maxOutputTokens)
+					: maxOutputTokens;
+			const messagesOptions = {
+				...options,
+				modelConfiguration: { maxOutputTokens: limit, ...(disabled && { thinkingMode: "disabled" }) },
+			};
 			return new AnthropicApi().prepareRequestBody(
 				{ model, stream: true, messages: [user] },
 				undefined,
-				options,
-				maxOutputTokens
+				messagesOptions,
+				limit,
+				policy.profile
 			);
-		case "openai":
+		}
+		case "openai": {
+			const { enabled, thinkingMode } = resolveReplayControls(policy);
 			return new OpenaiApi().prepareRequestBody(
 				{ model, stream: true, messages: [user] },
 				undefined,
 				options,
-				policy.hasReplayProfile,
-				maxOutputTokens
+				enabled,
+				maxOutputTokens,
+				{ profile: policy.profile, thinkingMode }
 			);
+		}
 	}
 }
 
@@ -196,7 +211,10 @@ async function parseReply(
 		const visible: AnthropicContentBlock[] = [];
 		if (progress.text) visible.push({ type: "text", text: progress.text });
 		visible.push({ type: "tool_use", id, name, input: {} });
-		const content = saved.anthropicBlocks ? restoreAnthropicBlocks(visible, saved.anthropicBlocks) : visible;
+		const content =
+			resolveReplayControls(policy).enabled && saved.anthropicBlocks
+				? restoreAnthropicBlocks(visible, saved.anthropicBlocks)
+				: visible;
 		if (!content) throw new ToolProbeError("call");
 		return {
 			...body,
@@ -214,8 +232,10 @@ async function parseReply(
 			{
 				role: "assistant",
 				content: progress.text,
-				reasoning_content: saved.reasoningContent,
-				reasoning_details: saved.reasoningDetails,
+				...(resolveReplayControls(policy).enabled && {
+					reasoning_content: saved.reasoningContent,
+					reasoning_details: saved.reasoningDetails,
+				}),
 				tool_calls: [{ id, type: "function", function: { name, arguments: "{}" } }],
 			},
 			{ role: "tool", tool_call_id: id, content: code },
@@ -233,6 +253,8 @@ export async function runToolProbe(
 ): Promise<number> {
 	// Never include this challenge in the first prompt or tool schema.
 	const code = randomBytes(8).toString("hex");
+	if (policy.route.transport === "openai" || policy.route.transport === "anthropic")
+		run.thinking(resolveReplayControls(policy).diagnostic);
 	let body = firstRequest(policy);
 	for (const first of [true, false]) {
 		if (token.isCancellationRequested) throw new vscode.CancellationError();

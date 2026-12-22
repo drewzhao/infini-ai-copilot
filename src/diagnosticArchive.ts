@@ -11,7 +11,7 @@ import {
 	type PromptCacheObservation,
 } from "./anthropic/cacheDiagnostics";
 import { withReplayLock } from "./replayFileLock";
-import type { RequestSummary } from "./requestDiagnostics";
+import { diagnosticThinking, type RequestSummary } from "./requestDiagnostics";
 import type { StreamSnapshot } from "./streamDiagnostics";
 
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -36,7 +36,18 @@ function stream(s: StreamSnapshot): StreamSnapshot {
 		...pick(s, "finishReason", "terminal", "done", "truncated"),
 		...pick(s, "reasoningContent", "reasoningDetails", "encryptedContent", "summary", "thinking"),
 		...pick(s, "signature", "firstCallSignature", "signatureElsewhere", "firstOtherSignatureType"),
-		usage: s.usage && pick(s.usage, "inputTokens", "outputTokens", "cachedTokens", "cacheWriteTokens", "ttftMs"),
+		usage:
+			s.usage &&
+			pick(
+				s.usage,
+				"inputTokens",
+				"outputTokens",
+				"cachedTokens",
+				"cacheWriteTokens",
+				"cacheWrite5mTokens",
+				"cacheWrite1hTokens",
+				"ttftMs"
+			),
 		firstCall: s.firstCall && pick(s.firstCall, "event", "part"),
 		firstOtherSignature: s.firstOtherSignature && pick(s.firstOtherSignature, "event", "part"),
 		parts: s.parts.map((part) => pick(part, "event", "part", "type", "signature")),
@@ -48,7 +59,8 @@ function snapshot(r: RequestSummary): RequestSummary {
 		pick(t, "requests", "inputTokens", "outputTokens", "missingInput", "missingOutput");
 	return {
 		...pick(r, "kind", "extensionVersion", "vscodeVersion", "id", "startedAt", "durationMs"),
-		...pick(r, "model", "protocol", "outcome", "errorCode", "omittedAttempts"),
+		...pick(r, "model", "protocol", "outcome", "errorCode", "omittedAttempts", "requestedCacheTtl"),
+		thinking: r.thinking && diagnosticThinking(r.thinking, r.model),
 		attempts: r.attempts.map((a) => ({
 			...pick(a, "attempt", "trigger", "startedAt", "durationMs", "headersMs", "httpStatus", "trace"),
 			...pick(a, "errorCode", "retryDecision", "outcome"),

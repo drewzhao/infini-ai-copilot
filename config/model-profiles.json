@@ -6,15 +6,42 @@
     },
     "deepseek-v4-pro": {
       "context": 1024000,
-      "output": 393216
+      "output": 393216,
+      "tools": [
+        "openai"
+      ],
+      "preferred": "openai",
+      "replay": {
+        "transport": "openai",
+        "carrier": "reasoning_content",
+        "scope": "all-assistant-messages"
+      }
     },
     "deepseek-v4-pro-0813": {
       "context": 1048576,
-      "output": 393216
+      "output": 393216,
+      "tools": [
+        "openai"
+      ],
+      "preferred": "openai",
+      "replay": {
+        "transport": "openai",
+        "carrier": "reasoning_content",
+        "scope": "all-assistant-messages"
+      }
     },
     "deepseek-v4.1-flash": {
       "context": 1048576,
-      "output": 393216
+      "output": 393216,
+      "tools": [
+        "openai"
+      ],
+      "preferred": "openai",
+      "replay": {
+        "transport": "openai",
+        "carrier": "reasoning_content",
+        "scope": "all-assistant-messages"
+      }
     },
     "deepseek-v4.1-flash-1017": {
       "context": 1048576,
@@ -22,7 +49,12 @@
       "tools": [
         "anthropic"
       ],
-      "preferred": "anthropic"
+      "preferred": "anthropic",
+      "replay": {
+        "transport": "anthropic",
+        "carrier": "anthropic_thinking_block",
+        "scope": "all-assistant-messages"
+      }
     },
     "deepseek-v4.1-flash-1214": {
       "context": 1048576,
@@ -85,6 +117,7 @@
     "kimi-k3": {
       "context": 1048576,
       "tools": [
+        "anthropic",
         "openai"
       ],
       "preferred": "openai",
@@ -97,6 +130,7 @@
     "kimi-k3.1-pro": {
       "context": 1048576,
       "tools": [
+        "anthropic",
         "openai"
       ],
       "preferred": "openai",
@@ -108,7 +142,16 @@
     },
     "mimo-v2.6-pro": {
       "context": 1048576,
-      "output": 131072
+      "output": 131072,
+      "tools": [
+        "openai"
+      ],
+      "preferred": "openai",
+      "replay": {
+        "transport": "openai",
+        "carrier": "reasoning_content",
+        "scope": "all-assistant-messages"
+      }
     },
     "minimax-m2.7": {
       "context": 204800,
@@ -138,6 +181,20 @@
         "responses"
       ],
       "preferred": "responses"
+    },
+    "qwen4-max": {
+      "context": 1048576,
+      "tools": [
+        "openai",
+        "anthropic",
+        "responses"
+      ],
+      "preferred": "openai",
+      "replay": {
+        "transport": "openai",
+        "carrier": "reasoning_content",
+        "scope": "all-assistant-messages"
+      }
     },
     "xing4.1-preview": {
       "context": 1048576,

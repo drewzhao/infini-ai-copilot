@@ -5,8 +5,11 @@
 
 export type AnthropicRole = "user" | "assistant";
 
+export type PromptCacheTtl = "5m" | "1h";
+
 export interface CacheControl {
 	type: "ephemeral";
+	ttl?: PromptCacheTtl;
 }
 
 export interface AnthropicTextBlock {
@@ -73,6 +76,7 @@ export interface SystemBlock {
 
 export interface AnthropicRequestBody {
 	model: string;
+	cache_control?: CacheControl;
 	messages: AnthropicMessage[];
 	max_tokens?: number;
 	system?: string | SystemBlock[];
@@ -113,6 +117,10 @@ export interface AnthropicUsage {
 	input_tokens?: number;
 	output_tokens?: number;
 	cache_creation_input_tokens?: number;
+	cache_creation?: {
+		ephemeral_5m_input_tokens?: number;
+		ephemeral_1h_input_tokens?: number;
+	};
 	cache_read_input_tokens?: number;
 }
 

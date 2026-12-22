@@ -26,7 +26,7 @@ import { isImageMimeType, isToolResultPart, collectToolResultText, convertToolsT
 import { CommonApi } from "../commonApi";
 import { applyAnthropicModelConfiguration, resolveGenStudioModelConfiguration } from "../modelConfiguration";
 import { getThinkingPartCtor } from "../proposedApi";
-import { resolveReasoningDialectProfile } from "../reasoningDialect";
+import { resolveReasoningDialectProfile, type ReasoningDialectProfile } from "../reasoningDialect";
 import { applyReasoningRequestControls } from "../reasoningRequest";
 import { readSseEvents } from "../sse";
 import { ProviderProtocolError, StreamParseError, sanitizeForLog } from "../utils";
@@ -227,14 +227,15 @@ export class AnthropicApi extends CommonApi {
 		rb: any,
 		um: GenStudioModelInfo | undefined,
 		options: ProvideLanguageModelChatResponseOptions,
-		maxOutputTokens?: number
+		maxOutputTokens?: number,
+		profile?: ReasoningDialectProfile
 	): any {
 		const arb = rb as AnthropicRequestBody;
 		// Keep the original VS Code message boundaries for persisted replay keys.
 		arb.messages = groupToolResults(arb.messages);
 
 		const modelId = um?.id ?? (typeof arb.model === "string" ? arb.model : "");
-		const reasoningProfile = resolveReasoningDialectProfile({ modelId, transport: "anthropic" });
+		const reasoningProfile = profile ?? resolveReasoningDialectProfile({ modelId, transport: "anthropic" });
 
 		// Add tools configuration
 		const stableDefinitions = isClaudeModel(modelId) || reasoningProfile.replayScope === "all-assistant-messages";
@@ -269,6 +270,16 @@ export class AnthropicApi extends CommonApi {
 			applyReasoningRequestControls(arb as unknown as Record<string, unknown>, reasoningProfile, {
 				thinkingMode: defaultThinkingMode,
 			});
+		}
+
+		// A forced tool selection is incompatible with adaptive thinking.
+		// Preserve the tool requirement and keep the historical signed blocks.
+		if (
+			reasoningProfile.replayRisk === "anthropic-signed-best-effort" &&
+			arb.thinking?.type === "adaptive" &&
+			(arb.tool_choice?.type === "tool" || arb.tool_choice?.type === "any")
+		) {
+			delete arb.thinking;
 		}
 
 		// Process extra configuration parameters

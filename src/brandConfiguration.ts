@@ -42,8 +42,12 @@ export function getGenStudioConfiguration(
 
 	function inspect<T>(section: string) {
 		const primary = current.inspect?.<T>(section);
-		// Only an explicit user opt-in may authorize additional billable requests.
-		if (["gemini.longDecodeMaxTokens", "gemini.signatureRetry", "gemini.toolBufferMs"].includes(section)) {
+		// Only an explicit user opt-in may increase request or cache write costs.
+		if (
+			["claudePromptCacheTtl", "gemini.longDecodeMaxTokens", "gemini.signatureRetry", "gemini.toolBufferMs"].includes(
+				section
+			)
+		) {
 			const userOnly: NonNullable<typeof primary> = {
 				key: "genstudio." + section,
 				defaultValue: primary?.defaultValue,

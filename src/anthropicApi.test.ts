@@ -1,7 +1,7 @@
 import { RequestRun } from "./requestDiagnostics";
 import assert from "assert/strict";
 import type { AnthropicContentBlock, AnthropicMessage, AnthropicRequestBody } from "./anthropic/anthropicTypes";
-import { withPromptCaching } from "./anthropic/promptCaching";
+import { preparePromptCaching } from "./anthropic/promptCaching";
 import { anthropicReplayPrefix } from "./anthropicReplay";
 import { applyAnthropicThinkingReplay } from "./thinkingReplay";
 import { resolveReasoningDialectProfile } from "./reasoningDialect";
@@ -102,7 +102,7 @@ function token() {
 
 describe("Anthropic Messages prompt caching", () => {
 	const user = (text: string): AnthropicMessage => ({ role: "user", content: [{ type: "text", text }] });
-	const marker = { type: "ephemeral" };
+	const marker = { type: "ephemeral" } as const;
 
 	it("keeps independent system instructions scoped to one conversion", () => {
 		const { anthropic, TextPart } = loadAnthropicApi();
@@ -159,7 +159,8 @@ describe("Anthropic Messages prompt caching", () => {
 			{ toolMode: 1 }
 		);
 		const before = structuredClone(grouped);
-		const wire = withPromptCaching(grouped);
+		const { body: wire, requestedTtl } = preparePromptCaching(grouped);
+		assert.equal(requestedTtl, "5m");
 		assert.equal(wire.messages.length, 5);
 		assert.deepEqual(wire.messages[0], messages[0]);
 		assert.deepEqual(wire.messages[2].content, [{ type: "text", text: "continue", cache_control: marker }]);
@@ -172,7 +173,24 @@ describe("Anthropic Messages prompt caching", () => {
 		);
 		assert.deepEqual(grouped, before);
 		assert.deepEqual(anthropicReplayPrefix(wire.messages), anthropicReplayPrefix(before.messages));
-		assert.deepEqual(withPromptCaching(wire), wire);
+		assert.deepEqual(preparePromptCaching(wire, "1h"), { body: wire });
+		const extended = preparePromptCaching(grouped, "1h");
+		assert.equal(extended.requestedTtl, "1h");
+		const batch = extended.body.messages[4].content;
+		assert.ok(Array.isArray(batch));
+		assert.deepEqual(batch.at(-1), { ...results[23], cache_control: { ...marker, ttl: "1h" } });
+		assert.deepEqual(extended.body.messages[3], messages[3]);
+		assert.deepEqual(grouped, before);
+	});
+
+	it("does not overwrite explicit policies or request 1h without an eligible breakpoint", () => {
+		const body = { model: "claude-example", messages: [user("hi")] };
+		for (const value of [undefined, "60m", 3600, true, {}, "1H"]) {
+			assert.deepEqual(preparePromptCaching(body, value), preparePromptCaching(body, "5m"));
+		}
+		const explicit = { ...body, cache_control: marker };
+		assert.deepEqual(preparePromptCaching(explicit, "1h"), { body: explicit });
+		assert.equal(preparePromptCaching({ ...body, messages: [user(" ")] }, "1h").requestedTtl, undefined);
 	});
 
 	it("keeps other Messages providers on early or long text and reserves one slot for system", () => {
@@ -182,7 +200,8 @@ describe("Anthropic Messages prompt caching", () => {
 			tools: [{ name: "lookup", input_schema: {} }],
 			messages: [user("first"), ...Array.from({ length: 4 }, () => user("x".repeat(1025))), user("short")],
 		};
-		const wire = withPromptCaching(body);
+		const { body: wire, requestedTtl } = preparePromptCaching(body, "1h");
+		assert.equal(requestedTtl, undefined);
 		assert.deepEqual(wire.tools, body.tools);
 		assert.deepEqual(wire.system, [{ type: "text", text: "instructions", cache_control: marker }]);
 		assert.deepEqual(

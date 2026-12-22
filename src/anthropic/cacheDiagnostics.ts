@@ -2,7 +2,7 @@ import { createHash, createHmac } from "crypto";
 import { isPersistentReplayScope } from "../replayIdentity";
 import type { DiagnosticArchive } from "../diagnosticArchive";
 import { isClaudeModel } from "./promptCaching";
-import type { AnthropicRequestBody } from "./anthropicTypes";
+import type { AnthropicRequestBody, CacheControl, PromptCacheTtl } from "./anthropicTypes";
 
 /** Only these observations leave the comparison. They do not identify a cache server or prove eviction. */
 export type PromptCacheObservation = { read: "hit" | "zero" | "unknown" } & (
@@ -11,7 +11,8 @@ export type PromptCacheObservation = { read: "hit" | "zero" | "unknown" } & (
 			comparison: "compared";
 			gapMs: number;
 			// Other Messages providers can use different lifetimes or automatic caching.
-			pastDefaultTtl?: boolean;
+			previousRequestedTtl?: PromptCacheTtl;
+			pastRequestedTtl?: boolean;
 			toolsChanged: boolean;
 			systemChanged: boolean;
 			settingsChanged: boolean;
@@ -23,6 +24,7 @@ export type PromptCacheObservation = { read: "hit" | "zero" | "unknown" } & (
 // response need not be reproduced here: it was not in the previous input.
 export interface PrefixRecord {
 	scope: string;
+	requestedTtl?: PromptCacheTtl;
 	start: number;
 	end: number;
 	tools: string;
@@ -44,16 +46,23 @@ export function cacheRead(tokens?: number): PromptCacheObservation["read"] {
 
 export interface PrefixInput {
 	scopeKey: string;
+	requestedTtl?: PromptCacheTtl;
 	body: AnthropicRequestBody;
 	start: number;
 	end: number;
 	read: PromptCacheObservation["read"];
 }
 
+// A TTL change is not a tool or system edit. Normalize just the outer marker
+// to the original default form so existing comparison records stay usable.
+function normalizeTtl<T extends { cache_control?: CacheControl }>(block: T) {
+	return block.cache_control?.ttl ? { ...block, cache_control: { type: block.cache_control.type } } : block;
+}
+
 /** Called under the profile lock, or with a window-local list for memory-only sessions. */
 export function comparePrefix(
 	records: PrefixRecord[],
-	{ scopeKey, body, start, end, read }: PrefixInput
+	{ scopeKey, body, start, end, read, requestedTtl }: PrefixInput
 ): PromptCacheObservation {
 	const digest = (section: string, value: unknown) =>
 		createHmac("sha256", scopeKey)
@@ -83,8 +92,9 @@ export function comparePrefix(
 		scope,
 		start,
 		end,
-		tools: digest("tools", body.tools),
-		system: digest("system", body.system),
+		...(isClaudeModel(body.model) && requestedTtl && { requestedTtl }),
+		tools: digest("tools", body.tools?.map(normalizeTtl)),
+		system: digest("system", Array.isArray(body.system) ? body.system.map(normalizeTtl) : body.system),
 		settings: digest("settings", [body.tool_choice, body.thinking, body.output_config]),
 		history: digest("history", history.digest("hex")),
 		length: body.messages.length,
@@ -101,7 +111,11 @@ export function comparePrefix(
 		read,
 		comparison: "compared",
 		gapMs,
-		...(isClaudeModel(body.model) && { pastDefaultTtl: gapMs >= 300_000 }),
+		// The new selection cannot extend the lifetime of the previous request.
+		...(previous.requestedTtl && {
+			previousRequestedTtl: previous.requestedTtl,
+			pastRequestedTtl: gapMs >= (previous.requestedTtl === "1h" ? 3_600_000 : 300_000),
+		}),
 		toolsChanged: current.tools !== previous.tools,
 		systemChanged: current.system !== previous.system,
 		settingsChanged: current.settings !== previous.settings,

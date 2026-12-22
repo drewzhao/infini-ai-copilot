@@ -41,6 +41,7 @@
 	"configuration.delay.description": "上一次对话请求结束到下一次请求开始之间的最短间隔，单位为毫秒。",
 	"configuration.modelDiscoveryUrl.description": "获取模型列表的完整地址，通常以 /v1/models 结尾。",
 	"configuration.modelDiscoveryTimeoutMs.description": "完整模型发现响应的最长等待时间(毫秒),包括响应正文解析。",
+	"configuration.claudePromptCacheTtl.description": "通过 Anthropic Messages 使用 Claude 时请求的提示词缓存时长。默认 5 分钟。选择 1 小时可能增加缓存写入费用，实际保留时间取决于服务端。",
 	"configuration.modelCacheTtlMs.description": "已发现模型的缓存时长。设为 0 则每次请求都重新拉取。",
 	"configuration.hiddenModels.description": "GenStudio 提供方筛选:在模型列表交给 VS Code 前省略指定模型 ID。此筛选与 VS Code“管理模型”中的可见性相互独立。省略的模型仍会显示在 GenStudio 模型视图中,并可从那里重新包含。",
 	"configuration.hiddenModelPatterns.description": "GenStudio 提供方筛选:在模型列表交给 VS Code 前按模式省略模型。此筛选与 VS Code“管理模型”中的可见性相互独立。支持 '*' 通配符,匹配不区分大小写。默认省略 vidu、seedream、seedance、image、diffusion、hailuo、kling 等图片/视频生成模型系列。",

@@ -69,16 +69,16 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 	}
 	if (snapshot.delivery === "blocked") return lines;
 	const messages = snapshot.protocol === "Messages";
-	const encrypted = snapshot.protocol === "Responses";
+	const responses = snapshot.protocol === "Responses";
 	const gemini = snapshot.protocol === "Gemini";
 	lines.push(
 		snapshot.thinking === "off"
 			? vscode.l10n.t("Thinking disabled by request")
 			: snapshot.thinking === "on"
 				? vscode.l10n.t("Thinking requested")
-				: vscode.l10n.t("Model controls thinking"),
-		encrypted
-			? vscode.l10n.t("Encrypted reasoning in the request body (encrypted_content)")
+				: vscode.l10n.t("No explicit thinking control in request"),
+		responses
+			? vscode.l10n.t("Responses turns with encrypted_content or reasoning_text in the request")
 			: gemini
 				? vscode.l10n.t("Gemini turns with a thoughtSignature in the request")
 				: vscode.l10n.t("Reasoning in the request body")
@@ -114,8 +114,11 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 	if (!messages && snapshot.empty) {
 		lines.push(
 			"  " +
-				(encrypted
-					? vscode.l10n.t("Turns with no encrypted reasoning in the original response (excluded): {0}", snapshot.empty)
+				(responses
+					? vscode.l10n.t(
+							"Original responses with neither encrypted_content nor reasoning_text (excluded): {0}",
+							snapshot.empty
+						)
 					: gemini
 						? vscode.l10n.t("Turns without an original signature (excluded): {0}", snapshot.empty)
 						: vscode.l10n.t("Turns with no reasoning in the original response (excluded): {0}", snapshot.empty))

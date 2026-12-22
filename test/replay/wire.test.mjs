@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { runSession } from "./scenarios/session.mjs";
 import { policies } from "../../out/generated/catalogPolicy.generated.js";
-import { models, protocolFor } from "./mock-server/index.mjs";
+import { providerModels as models, protocolFor } from "./mock-server/index.mjs";
 import { chatFixture } from "./fixtures/chat-completions/index.mjs";
 import { messagesFixture } from "./fixtures/messages/index.mjs";
 import { readTurn, verifyHistory } from "./wire-verifier/index.mjs";
@@ -23,8 +23,11 @@ for (const id of models) {
 		const resumed = result.checks.filter((c) => c.step === "resume");
 		assert.equal(resumed.length, 3);
 		for (const [i, check] of resumed.entries()) {
+			const partsPerTurn = result.protocol === "messages" ? 2 : 1;
+			assert.equal(check.ordinary, (2 + i) * partsPerTurn);
+			assert.equal(check.tool, partsPerTurn);
 			assert.equal(check.expected, check.matched);
-			assert.equal(check.expected, (3 + i) * (result.protocol === "messages" ? 2 : 1));
+			assert.equal(check.expected, (3 + i) * partsPerTurn);
 			assert.equal(check.signatures, result.protocol === "messages" ? 3 + i : 0);
 			assert.equal(check.turnErrors, 0);
 		}

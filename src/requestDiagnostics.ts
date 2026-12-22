@@ -1,9 +1,11 @@
 import type { PromptCacheObservation } from "./anthropic/cacheDiagnostics";
+import type { PromptCacheTtl } from "./anthropic/anthropicTypes";
 import { formatGatewayTraceContext } from "./gatewayTrace";
 import { randomUUID } from "crypto";
 import type { ModelTransport } from "./types";
 import { signatureOmissionCounts, type ReplaySnapshot } from "./replayDiagnostics";
 import { StreamDiagnostics, type StreamSnapshot } from "./streamDiagnostics";
+import { shouldDisableThinking } from "./thinkingMode";
 
 type Code =
 	| "HTTP"
@@ -81,6 +83,24 @@ function add(sum: Totals, stream?: StreamSnapshot) {
 	if (usage?.outputTokens === undefined) sum.missingOutput++;
 	else sum.outputTokens += usage.outputTokens;
 }
+const thinkingModes = ["enabled", "disabled", "auto"] as const;
+const thinkingSources = [
+	"profile",
+	"builtin",
+	"genstudio",
+	"infiniai",
+	"picker",
+	"service",
+	"restored",
+	"default",
+] as const;
+const thinkingScopes = ["global", "workspace", "workspaceFolder"] as const;
+export interface ThinkingDiagnostic {
+	readonly effective: (typeof thinkingModes)[number];
+	readonly source: (typeof thinkingSources)[number];
+	readonly pattern?: string;
+	readonly scope?: (typeof thinkingScopes)[number];
+}
 export interface RequestSummary {
 	kind?: RequestKind;
 	extensionVersion?: string;
@@ -94,7 +114,9 @@ export interface RequestSummary {
 	errorCode?: Code;
 	attempts: Attempt[];
 	omittedAttempts: number;
+	thinking?: ThinkingDiagnostic;
 	promptCache?: PromptCacheObservation;
+	requestedCacheTtl?: PromptCacheTtl;
 	replay?: Pick<
 		ReplaySnapshot,
 		| "coverage"
@@ -170,6 +192,26 @@ export function diagnosticModel(id: string) {
 	return /^[a-zA-Z0-9_.:+/-]{1,128}$/.test(id) && !/(?:sk-|:\/\/|ghp_|github_pat_|bearer)/i.test(id) ? id : "…";
 }
 
+// A rule comes from settings. Retain only the winning glob, subject to the
+// same restrictions as a model ID. Never include the remaining settings.
+export function diagnosticThinking(value: ThinkingDiagnostic, model?: string): ThinkingDiagnostic | undefined {
+	const { effective, source, scope, pattern } = value;
+	if (!thinkingModes.includes(effective) || !thinkingSources.includes(source)) return;
+	const setting = source === "genstudio" || source === "infiniai";
+	const result: ThinkingDiagnostic = {
+		effective,
+		source,
+		...(setting && scope && thinkingScopes.includes(scope) && { scope }),
+	};
+	if (!setting && source !== "builtin") return result;
+	if (typeof pattern !== "string" || !pattern || pattern.length > 128) return result;
+	const sample = pattern.replaceAll("*", "x");
+	if (sample === "…" || sample.startsWith("/") || sample.includes("../") || diagnosticModel(sample) !== sample)
+		return result;
+	if (model !== undefined && (model === "…" || !shouldDisableThinking(model, [pattern]))) return result;
+	return { ...result, pattern };
+}
+
 export class RequestRun {
 	private readonly started = Date.now();
 	private current?: Attempt;
@@ -205,8 +247,14 @@ export class RequestRun {
 	get attemptStartedAt() {
 		return this.start;
 	}
+	requestedCacheTtl(ttl: PromptCacheTtl) {
+		this.summary.requestedCacheTtl = ttl;
+	}
 	promptCache(observation: PromptCacheObservation) {
 		this.summary.promptCache = observation;
+	}
+	thinking(value: ThinkingDiagnostic) {
+		this.summary.thinking = diagnosticThinking(value, this.summary.model);
 	}
 	get wire() {
 		return this.metrics?.snapshot();
