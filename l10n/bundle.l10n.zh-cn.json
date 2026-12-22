@@ -1,4 +1,12 @@
 {
+ "Model profile default": "模型配置默认值",
+ "Model picker": "模型选择器",
+ "Restored recommended settings": "已恢复推荐设置",
+ "Service default": "服务端默认值",
+ "Unavailable for this model": "此模型不支持思考模式",
+ "Workspace settings": "工作区设置",
+ "Workspace folder settings": "工作区文件夹设置",
+ "Matched {0}": "命中规则 {0}",
  "The test timed out after {0} seconds. No request was retried. Try again later.": "测试在 {0} 秒后超时。扩展未自动重试，请稍后再试。",
  "Test Tool Calling": "测试工具调用",
  "Test Connection sends one short request. Test Tool Calling sends up to two requests using a simulated tool. Both tests may incur charges. No tools will run and no chat history or files will be sent.": "测试连接会发送一条简短请求。测试工具调用会使用模拟工具，最多发送两条请求。两种测试都可能产生费用。测试不会执行实际工具，也不会发送对话历史或文件。",

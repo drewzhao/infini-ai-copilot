@@ -94,6 +94,65 @@ function failure() {
 }
 
 describe("Window request diagnostics", () => {
+	it("shows and copies the effective thinking mode with the winning setting and scope", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("deepseek-v4-flash");
+		const decision = {
+			effective: "disabled",
+			source: "infiniai",
+			scope: "workspace",
+			pattern: "DeepSeek-v4*",
+		} as const;
+		run.thinking({ effective: "enabled", source: "profile" });
+		run.thinking(decision);
+		run.begin("initial");
+		const record = run.finish();
+		history.add(record);
+		assert.match(
+			report.requestLines(history.snapshot()).join("\n"),
+			/Thinking mode · Disabled · Workspace settings · infiniai\.disableThinkingForModels · Matched DeepSeek-v4\*/
+		);
+		await select(0);
+		assert.deepEqual(JSON.parse(writes[0]).request.thinking, decision);
+		assert.match(
+			report.formatThinkingDiagnostic({ effective: "auto", source: "default" }),
+			/Automatic · Service default/
+		);
+		assert.match(
+			report.formatThinkingDiagnostic({ effective: "disabled", source: "service" }),
+			/Disabled · Unavailable for this model/
+		);
+		assert.match(
+			report.formatThinkingDiagnostic({ effective: "enabled", source: "restored" }),
+			/Enabled · Restored recommended settings/
+		);
+		assert.doesNotMatch(report.requestLines({ recent: [], failures: [failure()] }).join("\n"), /Thinking mode/);
+	});
+	it("excludes unrelated settings, private identifiers and unsafe thinking rules from reports", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("model");
+		const decision = { effective: "disabled", source: "genstudio", scope: "global" } as const;
+		const untrusted = { ...decision, pattern: "private-other-model", config: "private setting" };
+		run.thinking(untrusted);
+		const record = run.finish();
+		assert.deepEqual(record.thinking, decision);
+		Object.assign(record.thinking!, { pattern: "sk-private*", scope: "private scope", body: "private body" });
+		history.add(record);
+		assert.doesNotMatch(report.requestLines(history.snapshot()).join("\n"), /private/);
+		await select(0);
+		assert.deepEqual(JSON.parse(writes[0]).request.thinking, { effective: "disabled", source: "genstudio" });
+		for (const pattern of [
+			"sk-private*",
+			"/Users/private",
+			"gs-12345678-1234-1234-1234-123456789012/*",
+			"*".repeat(129),
+		]) {
+			assert.doesNotMatch(report.formatThinkingDiagnostic({ ...decision, pattern }), /Matched/);
+		}
+		const invalid = new RequestRun("model");
+		invalid.thinking(Object.assign({ ...decision }, { source: "private source" }));
+		assert.equal(invalid.finish().thinking, undefined);
+	});
 	it("excludes deployment ids when a stale picker entry fails before routing", () => {
 		const run = new RequestRun("gs-12345678-1234-1234-1234-123456789012/test-model");
 		assert.equal(run.finish(new Error()).model, "test-model");

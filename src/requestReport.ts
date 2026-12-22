@@ -1,5 +1,10 @@
 import * as vscode from "vscode";
-import type { RequestHistory, RequestSummary } from "./requestDiagnostics";
+import {
+	diagnosticThinking,
+	type RequestHistory,
+	type RequestSummary,
+	type ThinkingDiagnostic,
+} from "./requestDiagnostics";
 import { formatTransport } from "./views/formatTransport";
 
 type History = ReturnType<RequestHistory["snapshot"]>;
@@ -79,6 +84,37 @@ export function replayTurnCounts(replay: NonNullable<RequestSummary["replay"]>, 
 	return lines;
 }
 
+export function formatThinkingDiagnostic(value: ThinkingDiagnostic, model?: string) {
+	const thinking = diagnosticThinking(value, model);
+	if (!thinking) return "";
+	const { effective, source, scope, pattern } = thinking;
+	const mode = {
+		enabled: vscode.l10n.t("Enabled"),
+		disabled: vscode.l10n.t("Disabled"),
+		auto: vscode.l10n.t("Automatic"),
+	}[effective];
+	const reason = {
+		profile: vscode.l10n.t("Model profile default"),
+		builtin: vscode.l10n.t("Built-in rules"),
+		genstudio: "genstudio.disableThinkingForModels",
+		infiniai: "infiniai.disableThinkingForModels",
+		picker: vscode.l10n.t("Model picker"),
+		service: vscode.l10n.t("Unavailable for this model"),
+		restored: vscode.l10n.t("Restored recommended settings"),
+		default: vscode.l10n.t("Service default"),
+	}[source];
+	const settings =
+		scope &&
+		{
+			global: vscode.l10n.t("User settings"),
+			workspace: vscode.l10n.t("Workspace settings"),
+			workspaceFolder: vscode.l10n.t("Workspace folder settings"),
+		}[scope];
+	return [vscode.l10n.t("Thinking mode"), mode, settings, reason, pattern && vscode.l10n.t("Matched {0}", pattern)]
+		.filter(Boolean)
+		.join(" · ");
+}
+
 function details(r: RequestSummary) {
 	const attempt = r.attempts.at(-1);
 	const count = (u: RequestSummary["usage"]["all"]) =>
@@ -88,12 +124,15 @@ function details(r: RequestSummary) {
 		attempt?.trigger === "tool_result" && vscode.l10n.t("Returning the tool result"),
 		attempt?.httpStatus && "HTTP " + attempt.httpStatus,
 		attempt?.stream?.terminal,
+		r.thinking && formatThinkingDiagnostic(r.thinking, r.model),
 		cacheDetails(r),
 		attempt &&
-			r.protocol === "anthropic" &&
+			(r.protocol === "anthropic" || r.protocol === "openai") &&
 			r.replay &&
 			r.errorCode !== "HISTORY_BLOCKED" &&
-			[vscode.l10n.t("Reasoning in the request body"), ...replayTurnCounts(r.replay, true)].join(" · "),
+			[vscode.l10n.t("Reasoning in the request body"), ...replayTurnCounts(r.replay, r.protocol === "anthropic")].join(
+				" · "
+			),
 		...r.attempts.filter((a) => a.retryDecision).map((a) => [a.errorCode, a.retryDecision].join(" → ")),
 		attempt?.trace,
 		(!r.kind || r.kind === "chat") &&
@@ -125,6 +164,7 @@ export function requestLines(history: History) {
 export async function copyDiagnosticReport(record: RequestSummary, version: string) {
 	// Preserve the versions that produced the failure even after an update.
 	const { extensionVersion = version, vscodeVersion = vscode.version, ...request } = record;
+	if (request.thinking) request.thinking = diagnosticThinking(request.thinking, request.model);
 	try {
 		await vscode.env.clipboard.writeText(JSON.stringify({ extensionVersion, vscodeVersion, request }, null, 2));
 	} catch {

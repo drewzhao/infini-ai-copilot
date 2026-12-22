@@ -85,6 +85,7 @@ describe("Local diagnostic archive", () => {
 	it("restores only redacted fields and the original versions after restart, entirely offline", async () => {
 		const run = new RequestRun("model-a", "tool_test");
 		run.route("model-a", "vertex");
+		run.thinking({ effective: "disabled", source: "genstudio", scope: "workspaceFolder", pattern: "model-*" });
 		run.begin("tool_call");
 		const trace = "a".repeat(32);
 		const stream = run.headers(200, new Headers({ "x-request-id": trace, authorization: "private" }))!;
@@ -116,6 +117,7 @@ describe("Local diagnostic archive", () => {
 		Object.assign(record.attempts[0], { model: "private attempt", error: "private error" });
 		Object.assign(record.attempts[0].stream!.parts[0], { text: "private text" });
 		Object.assign(record.delivery, { body: "private body" });
+		Object.assign(record.thinking!, { settings: "private settings" });
 		Object.assign(record.replay, { rejectedSignatures: ["private signature"] });
 		Object.assign(record.replay.tools, { session: "private session" });
 		Object.assign(record.usage.failed, { id: "private id" });
