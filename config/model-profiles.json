@@ -117,6 +117,7 @@
     "kimi-k3": {
       "context": 1048576,
       "tools": [
+        "anthropic",
         "openai"
       ],
       "preferred": "openai",
@@ -129,6 +130,7 @@
     "kimi-k3.1-pro": {
       "context": 1048576,
       "tools": [
+        "anthropic",
         "openai"
       ],
       "preferred": "openai",

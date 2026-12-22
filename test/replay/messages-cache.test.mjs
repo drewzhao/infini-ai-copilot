@@ -29,7 +29,7 @@ test("Messages cache baselines follow the selected route and survive reopening e
 	const ids = ["glm-5.4", "minimax-m4", ...overrides];
 	const config = {
 		modelRoutes: overrides.map((pattern) => ({ pattern, transport: "anthropic" })),
-		toolCallingModels: overrides,
+		toolCallingModels: ["deepseek-v4.1-flash-1214"],
 		retry: { enabled: false },
 	};
 	t.mock.method(host.workspace, "getConfiguration", (section) => ({

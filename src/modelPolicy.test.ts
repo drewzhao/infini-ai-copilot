@@ -34,6 +34,28 @@ const responses: ModelRoute = { ...chat, transport: "responses", endpointKind: "
 const routeFor = { anthropic: messages, openai: chat, responses };
 
 describe("Model policy", () => {
+	it("keeps Kimi on Chat by default and recognizes tools when users select cloud Messages", () => {
+		const selected = { ...messages, source: "user" } as const;
+		for (const id of ["kimi-k3", "kimi-k3.1-pro"]) {
+			const m = raw(id);
+			assert.equal(policies[id].preferred, "openai", id);
+			for (const route of [chat, selected]) {
+				const p = resolveModelPolicy(m, enrichModelWithBuiltInMetadata(m), route, settings);
+				assert.equal(p.tools.enabled, true, id + "/" + route.transport);
+				assert.equal(p.toolsOrigin, "catalog");
+				assert.equal(p.hasReplayProfile, true);
+			}
+			assert.equal(resolveModelPolicy(m, m, responses, settings).tools.enabled, false);
+			assert.equal(resolveModelPolicy(m, m, selected, settings, false).tools.enabled, false);
+			const denied = { ...m, protocolCapabilities: { anthropic: { toolCalling: false } } };
+			const blocked = resolveModelPolicy(denied, denied, selected, settings);
+			assert.equal(blocked.tools.enabled, false);
+			assert.equal(blocked.toolsOrigin, "api-protocol");
+			const disabled = { ...settings, tools: { disablePatterns: [id] } };
+			assert.equal(resolveModelPolicy(m, m, selected, disabled).toolsOrigin, "user-disabled");
+		}
+	});
+
 	it("overrides the DeepSeek V4 guard only on the reviewed cloud 1017 Messages route", () => {
 		const id = "deepseek-v4.1-flash-1017";
 		const m = raw(id);
