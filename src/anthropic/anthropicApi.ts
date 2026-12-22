@@ -272,6 +272,16 @@ export class AnthropicApi extends CommonApi {
 			});
 		}
 
+		// A forced tool selection is incompatible with adaptive thinking.
+		// Preserve the tool requirement and keep the historical signed blocks.
+		if (
+			reasoningProfile.replayRisk === "anthropic-signed-best-effort" &&
+			arb.thinking?.type === "adaptive" &&
+			(arb.tool_choice?.type === "tool" || arb.tool_choice?.type === "any")
+		) {
+			delete arb.thinking;
+		}
+
 		// Process extra configuration parameters
 		// if (um?.extra && typeof um.extra === "object") {
 		// 	// Add all extra parameters directly to the request body

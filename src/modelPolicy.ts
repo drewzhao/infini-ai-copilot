@@ -275,11 +275,19 @@ export function resolveModelPolicy(
 			allowsMissingReplayPayload: true,
 		};
 	}
-	// The service decides whether to think. Restore only signed blocks it actually
-	// returned, without adding thinking flags or blocking chats started before capture.
+	// Only Claude 4.x needs an explicit adaptive request. Keep the service's
+	// own thinking policy for 5.x. Both may legitimately return no signature.
 	if (dialect.family === "claude" && route.transport === "anthropic" && agent?.replay?.transport === "anthropic") {
+		const adaptive = model.id.startsWith("claude-opus-4-") || model.id.startsWith("claude-sonnet-4-");
 		dialect = {
 			...dialect,
+			...(adaptive && {
+				defaultThinking: "auto",
+				defaultRequestThinkingMode: "enabled",
+				currentTurnControl: { kind: "anthropic-thinking", enableMode: "adaptive" },
+				canEnableThinking: true,
+				canDisableThinking: true,
+			}),
 			id: "claude-anthropic-signed",
 			replayRisk: "anthropic-signed-best-effort",
 			replayScope: agent.replay.scope,

@@ -1714,6 +1714,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			reasoningProfile
 		);
 		const signed = reasoningProfile.replayRisk === "anthropic-signed-best-effort";
+		// A required tool can suppress adaptive thinking for this request.
+		if (signed && diagnostic.effective === "enabled" && !requestBody.thinking) {
+			run.thinking({ effective: "auto", source: "default" });
+		}
 		const replayPreflight = applyAnthropicThinkingReplay({
 			modelId: model.id,
 			profile: reasoningProfile,

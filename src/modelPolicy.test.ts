@@ -201,16 +201,31 @@ describe("Model policy", () => {
 		}
 	});
 
-	it("restores signed Claude replies only on reviewed cloud Messages routes without forcing thinking", () => {
-		for (const family of ["opus", "sonnet"]) {
-			const m = raw(`claude-${family}-5-5`);
+	it("restricts signed Claude replay to qualified cloud Messages routes and preserves thinking controls", () => {
+		for (const id of [
+			"claude-opus-5-5",
+			"claude-sonnet-5-5",
+			"claude-opus-5",
+			"claude-fable-5",
+			"claude-fable-5-1",
+			"claude-opus-4-8",
+			"claude-opus-4-7",
+			"claude-opus-4-6",
+			"claude-sonnet-4-6",
+		]) {
+			const m = raw(id);
 			const policy = resolveModelPolicy(m, m, messages, settings);
 			assert.equal(policy.hasReplayProfile, true);
 			assert.equal(policy.profile.replayRisk, "anthropic-signed-best-effort");
 			assert.equal(policy.profile.allowsMissingReplayPayload, true);
 			assert.equal(policy.profile.replayScope, "all-assistant-messages");
-			assert.equal(policy.profile.currentTurnControl.kind, "none");
-			assert.equal(policy.profile.canEnableThinking, false);
+			const adaptive = id.includes("-4-");
+			assert.deepEqual(
+				policy.profile.currentTurnControl,
+				adaptive ? { kind: "anthropic-thinking", enableMode: "adaptive" } : { kind: "none" }
+			);
+			assert.equal(policy.profile.canEnableThinking, adaptive);
+			assert.equal(resolveReplayControls(policy).thinkingMode, adaptive ? "enabled" : undefined);
 			assert.equal(resolveReplayControls(policy).enabled, true);
 			assert.equal(resolveReplayControls(policy, "disabled").enabled, false);
 			assert.equal(
@@ -225,6 +240,7 @@ describe("Model policy", () => {
 				resolveModelPolicy(m, m, { ...messages, baseUrl: "https://private.invalid" }, settings),
 				resolveModelPolicy(m, raw(m.id + "-test"), messages, settings),
 				resolveModelPolicy(m, raw("claude-example"), messages, settings),
+				resolveModelPolicy(m, raw("claude-fable-5-2"), messages, settings),
 			]) {
 				assert.equal(other.hasReplayProfile, false);
 				assert.equal(resolveReplayControls(other).enabled, false);

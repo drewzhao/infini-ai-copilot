@@ -34,6 +34,21 @@ const geminiDefaults: AgentDefaults = {
 	replay: { transport: "vertex", carrier: "vertex_parts", scope: "all-assistant-messages" },
 };
 
+// Reuse the signed Messages adapter across reviewed Claude families. Keep
+// tool eligibility separate: neither a future ID nor a dated alias proves
+// that it accepts the same thinking controls and signature format.
+const signedClaudeModels = new Set([
+	"claude-fable-5",
+	"claude-fable-5-1",
+	"claude-opus-5",
+	"claude-opus-5-5",
+	"claude-sonnet-5-5",
+	"claude-opus-4-6",
+	"claude-opus-4-7",
+	"claude-opus-4-8",
+	"claude-sonnet-4-6",
+]);
+
 // These rules only fill gaps in cloud tool metadata. Do not use them to infer
 // vision, reasoning replay, or the capabilities of a different protocol.
 const families: readonly [RegExp, ModelTransport][] = [
@@ -48,8 +63,7 @@ export function cloudAgentDefaults(id: string): AgentDefaults | undefined {
 	const exact = catalogPolicy(id);
 	if (exact?.tools) return { preferred: exact.preferred, tools: exact.tools, origin: "catalog", replay: exact.replay };
 	if (gptResponses.test(id)) return gptResponsesDefaults;
-	// Bind signed replay to the reviewed Messages variants, not all Claude routes.
-	if (/^claude-(?:opus|sonnet)-5-5$/.test(id))
+	if (signedClaudeModels.has(id))
 		return {
 			preferred: "anthropic",
 			tools: ["anthropic"],
