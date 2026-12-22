@@ -137,6 +137,95 @@ describe("Window request diagnostics", () => {
 			/private signature|skippedRejectedSignatures|omittedEmptySignatures/
 		);
 	});
+	it("reports separate Messages replay counts and excludes replies without a replayable block", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("model");
+		run.route("model", "anthropic");
+		const snapshot = run.replay({
+			model: "model",
+			protocol: "Messages",
+			createdAt: Date.now(),
+			delivery: "sending",
+			thinking: "automatic",
+			coverage: "partial",
+			ordinary: { eligible: 3, included: 2 },
+			tools: { eligible: 1, included: 1 },
+			empty: 4,
+			identified: true,
+		});
+		run.begin("initial");
+		const request = run.finish();
+		history.add(request);
+		const text = report.requestLines(history.snapshot()).join("\n");
+		assert.match(text, /Reasoning in the request body.*Replies without tools: 2\/3.*Tool turns: 1\/1/);
+		assert.match(text, /Turns without a replayable thinking block \(excluded\): 4/);
+		await select(0);
+		const { replay } = JSON.parse(writes[0]).request;
+		assert.deepEqual(replay.ordinary, snapshot.ordinary);
+		assert.deepEqual(replay.tools, snapshot.tools);
+		assert.equal(replay.empty, 4);
+		const previous = { ...request, replay: { ...replay, ordinary: undefined, empty: undefined, identified: false } };
+		const saved = report.requestLines({ recent: [], failures: [previous] }).join("\n");
+		assert.match(saved, /Replies without tools are outside the replay scope.*Tool turns: 1/);
+		assert.doesNotMatch(saved, /Tool turns: 1\/1|excluded/);
+	});
+	it("reports zero reads without guessing a cache miss cause or exposing request data", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("claude");
+		run.route("claude", "anthropic");
+		run.begin("initial");
+		const wire = run.headers(200, new Headers())!;
+		wire.observe(
+			JSON.stringify({
+				type: "message_start",
+				message: { usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 40 } },
+			})
+		);
+		wire.observe(JSON.stringify({ type: "message_stop" }));
+		const observation = {
+			read: "zero",
+			comparison: "compared",
+			history: "appended",
+			toolsChanged: false,
+			systemChanged: false,
+			settingsChanged: false,
+			gapMs: 1000,
+			pastDefaultTtl: false,
+		} as const;
+		history.add(run.finish());
+		run.promptCache(observation);
+		const line = () => report.requestLines(history.snapshot()).join("\n");
+		assert.match(line(), /Prompt cache read 0 \/ written 40.*Only new messages appended.*Reason unknown/);
+		await select(0);
+		assert.deepEqual(JSON.parse(writes[0]).request.promptCache, observation);
+		run.promptCache({ ...observation, gapMs: 301000, pastDefaultTtl: true, toolsChanged: true });
+		assert.match(line(), /Tool definitions changed.*301s.*may have expired/);
+		assert.doesNotMatch(line(), /Reason unknown/);
+		run.promptCache({ ...observation, read: "unknown", gapMs: 301000, pastDefaultTtl: true });
+		assert.doesNotMatch(line(), /may have expired|Reason unknown/);
+	});
+	it("shows a long gap without assuming a cache lifetime for other Messages models", () => {
+		const { history, report } = setup();
+		const run = new RequestRun("glm-5.4");
+		run.route("glm-5.4", "anthropic");
+		run.begin("initial");
+		const wire = run.headers(200, new Headers())!;
+		wire.observe(JSON.stringify({ type: "message_start", message: { usage: { cache_read_input_tokens: 0 } } }));
+		wire.observe(JSON.stringify({ type: "message_stop" }));
+		run.promptCache({
+			comparison: "compared",
+			read: "zero",
+			history: "unchanged",
+			toolsChanged: false,
+			systemChanged: false,
+			settingsChanged: false,
+			gapMs: 480000,
+		});
+		history.add(run.finish());
+		const line = report.requestLines(history.snapshot()).join("\n");
+		assert.match(line, /Prompt cache read 0 \/ written \?.*480s.*Reason unknown/);
+		assert.doesNotMatch(line, /may have expired/);
+	});
 	it("distinguishes a provider stream error from a model returning the wrong simulated tool", () => {
 		const run = new RequestRun("model", "tool_test");
 		run.route("model", "vertex");

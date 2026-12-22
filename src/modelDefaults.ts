@@ -48,6 +48,14 @@ export function cloudAgentDefaults(id: string): AgentDefaults | undefined {
 	const exact = catalogPolicy(id);
 	if (exact?.tools) return { preferred: exact.preferred, tools: exact.tools, origin: "catalog", replay: exact.replay };
 	if (gptResponses.test(id)) return gptResponsesDefaults;
+	// Bind signed replay to the reviewed Messages variants, not all Claude routes.
+	if (/^claude-(?:opus|sonnet)-5-5$/.test(id))
+		return {
+			preferred: "anthropic",
+			tools: ["anthropic"],
+			origin: "family",
+			replay: { transport: "anthropic", carrier: "anthropic_thinking_block", scope: "all-assistant-messages" },
+		};
 	// Avoid inferring vision from a generic multimodal label when image
 	// recognition is unreliable. Explicit endpoint capabilities still win.
 	if (id === "gemini-4-argon") return { ...geminiDefaults, imageInput: [] };

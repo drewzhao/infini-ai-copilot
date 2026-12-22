@@ -34,11 +34,25 @@ const responses: ModelRoute = { ...chat, transport: "responses", endpointKind: "
 const routeFor = { anthropic: messages, openai: chat, responses };
 
 describe("Model policy", () => {
+	it("recognizes full Messages replay independently of the preferred transport", () => {
+		for (const id of ["kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"]) {
+			const m = raw(id);
+			const p = resolveModelPolicy(m, m, messages, settings);
+			assert.equal(p.hasReplayProfile, true, id);
+			assert.equal(resolveReplayControls(p).enabled, true, id);
+			assert.equal(resolveModelPolicy(m, m, messages, settings, false).hasReplayProfile, false);
+			assert.equal(
+				resolveModelPolicy({ ...m, protocolCapabilities: { anthropic: { reasoning: false } } }, m, messages, settings)
+					.hasReplayProfile,
+				false
+			);
+		}
+	});
 	for (const [id, { replay }] of Object.entries(policies)) {
 		if (!replay) continue;
 		const { transport } = replay;
 		assert(transport !== "vertex");
-		it(id + " advertises only the accepted pair and honors explicit choices", () => {
+		it(id + " advertises the accepted pair and honors explicit choices", () => {
 			const m = raw(id),
 				route = routeFor[transport];
 			const policy = resolveModelPolicy(m, enrichModelWithBuiltInMetadata(m), route, settings);
@@ -61,7 +75,10 @@ describe("Model policy", () => {
 			);
 			assert.equal(custom.hasReplayProfile, false);
 			assert.equal(custom.protocolSource, "user");
-			assert.equal(resolveModelPolicy(m, m, route === messages ? chat : messages, settings).hasReplayProfile, false);
+			assert.equal(
+				resolveModelPolicy(m, m, route === messages ? chat : messages, settings).hasReplayProfile,
+				id === "kimi-k3" || id === "kimi-k3.1-pro"
+			);
 			assert.equal(resolveModelPolicy(m, { ...m, id: id + "-new" }, route, settings).hasReplayProfile, false);
 		});
 	}
@@ -88,6 +105,38 @@ describe("Model policy", () => {
 				assert.equal(p.hasReplayProfile, false);
 				assert.equal(resolveModelPolicy(m, model, route, settings, false).tools.enabled, false);
 			}
+		}
+	});
+
+	it("restores signed Claude replies only on reviewed cloud Messages routes without forcing thinking", () => {
+		for (const family of ["opus", "sonnet"]) {
+			const m = raw(`claude-${family}-5-5`);
+			const policy = resolveModelPolicy(m, m, messages, settings);
+			assert.equal(policy.hasReplayProfile, true);
+			assert.equal(policy.profile.replayRisk, "anthropic-signed-best-effort");
+			assert.equal(policy.profile.allowsMissingReplayPayload, true);
+			assert.equal(policy.profile.replayScope, "all-assistant-messages");
+			assert.equal(policy.profile.currentTurnControl.kind, "none");
+			assert.equal(policy.profile.canEnableThinking, false);
+			assert.equal(resolveReplayControls(policy).enabled, true);
+			assert.equal(resolveReplayControls(policy, "disabled").enabled, false);
+			assert.equal(
+				resolveReplayControls({ ...policy, settings: { ...settings, enabledReplay: ["*"], explicitDisable: true } })
+					.enabled,
+				false
+			);
+			const denied = { ...m, protocolCapabilities: { anthropic: { reasoning: false } } };
+			for (const other of [
+				resolveModelPolicy(denied, denied, messages, settings),
+				resolveModelPolicy(m, m, messages, settings, false),
+				resolveModelPolicy(m, m, { ...messages, baseUrl: "https://private.invalid" }, settings),
+				resolveModelPolicy(m, raw(m.id + "-test"), messages, settings),
+				resolveModelPolicy(m, raw("claude-example"), messages, settings),
+			]) {
+				assert.equal(other.hasReplayProfile, false);
+				assert.equal(resolveReplayControls(other).enabled, false);
+			}
+			assert.equal(resolveModelPolicy(m, m, chat, settings).hasReplayProfile, false);
 		}
 	});
 

@@ -148,7 +148,8 @@ export interface AnthropicStreamChunk {
 		input?: Record<string, unknown>;
 	};
 	delta?: {
-		type: "text_delta" | "thinking_delta" | "input_json_delta" | "signature_delta";
+		stop_reason?: string;
+		type?: "text_delta" | "thinking_delta" | "input_json_delta" | "signature_delta";
 		text?: string;
 		thinking?: string;
 		partial_json?: string;

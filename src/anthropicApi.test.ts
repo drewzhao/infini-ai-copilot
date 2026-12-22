@@ -749,6 +749,7 @@ describe("Anthropic reasoning replay on stable VS Code", () => {
 		const { GenStudioChatModelProvider } = withVscodeMock(() => require("./provider") as typeof import("./provider"));
 		// Exercise the provider's request builder without activating VS Code, model discovery or HTTP.
 		const provider = Object.create(GenStudioChatModelProvider.prototype);
+		provider.resetCacheComparison();
 		const model = { id: "glm-5.4", maxOutputTokens: 4096 };
 		const route = { transport: "anthropic", baseUrl: "https://example.invalid" };
 		const sent: import("./anthropic/anthropicTypes").AnthropicRequestBody[] = [];

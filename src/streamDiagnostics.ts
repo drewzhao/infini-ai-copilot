@@ -330,10 +330,13 @@ export class StreamDiagnostics {
 		const gemini = this.transport === "vertex";
 		const messages = this.transport === "anthropic";
 		const details = fields(u.prompt_tokens_details ?? u.input_tokens_details);
-		const input = gemini ? u.promptTokenCount : (u.prompt_tokens ?? u.input_tokens);
+		// On Messages, cache reads and writes are separate from input_tokens.
+		// An OpenAI-style prompt_tokens aggregate may already include both.
+		const input = gemini ? u.promptTokenCount : messages ? u.input_tokens : (u.prompt_tokens ?? u.input_tokens);
 		const output = gemini ? u.candidatesTokenCount : (u.completion_tokens ?? u.output_tokens);
 		const read = gemini ? u.cachedContentTokenCount : messages ? u.cache_read_input_tokens : details.cached_tokens;
 		const write = messages ? u.cache_creation_input_tokens : details.cache_write_tokens;
+		if (messages && count(u.prompt_tokens)) c.aggregate = u.prompt_tokens;
 		if (count(input)) c.input = input;
 		if (count(output)) c.output = output;
 		if (count(read)) c.read = read;
@@ -341,7 +344,7 @@ export class StreamDiagnostics {
 		if (gemini && count(u.toolUsePromptTokenCount)) c.tools = u.toolUsePromptTokenCount;
 		if (gemini && count(u.thoughtsTokenCount)) c.thoughts = u.thoughtsTokenCount;
 		const inputTokens =
-			c.input === undefined ? undefined : c.input + (messages ? (c.read ?? 0) + (c.write ?? 0) : (c.tools ?? 0));
+			c.input === undefined ? c.aggregate : c.input + (messages ? (c.read ?? 0) + (c.write ?? 0) : (c.tools ?? 0));
 		const outputTokens = (c.output ?? 0) + (c.thoughts ?? 0);
 		const usage = {
 			...(count(inputTokens) && { inputTokens }),

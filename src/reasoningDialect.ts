@@ -31,6 +31,7 @@ export type ReplayPreservationControlSpec =
 	| { readonly kind: "qwen-preserve-thinking" };
 
 export type ReplayRisk =
+	| "anthropic-signed-best-effort"
 	| "responses-output-best-effort"
 	| "vertex-thought-signature"
 	| "none"
@@ -133,6 +134,10 @@ function claudeAnthropicThinkingProfile(input: {
 	});
 }
 
+// Exact Messages variants only. Keep their existing dialect IDs so saved tool
+// turns still match. Some return thinking without a signature (notably Kimi).
+const fullMessagesReplay = new Set(["glm-5.3", "glm-5.4", "kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"]);
+
 function anthropicProfile(modelId: string): ReasoningDialectProfile {
 	if (modelId.startsWith("deepseek-v3.2-thinking")) {
 		return profile({
@@ -230,8 +235,7 @@ function anthropicProfile(modelId: string): ReasoningDialectProfile {
 	const isGlmDefaultThinking = /^glm-(5|4\.7)(\.|$|-)/.test(modelId) || modelId === "glm-5" || modelId === "glm-4.7";
 	return profile({
 		id: isGlmDefaultThinking ? "glm-5-default-thinking" : "anthropic-messages-compatible",
-		replayScope:
-			modelId === "glm-5.3" || modelId === "glm-5.4" ? "all-assistant-messages" : "tool-call-assistant-messages",
+		replayScope: fullMessagesReplay.has(modelId) ? "all-assistant-messages" : "tool-call-assistant-messages",
 		transport: "anthropic",
 		family: modelId.split(/[-_.]/)[0] || "anthropic",
 		defaultThinking: isGlmDefaultThinking ? "on" : "unknown",

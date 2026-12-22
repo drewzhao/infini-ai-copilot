@@ -1,4 +1,3 @@
-import { replayProtocol } from "../verifiedReplay";
 import { isClaudeModel } from "./promptCaching";
 import { messagesUsage } from "../usageMetrics";
 import * as vscode from "vscode";
@@ -38,7 +37,7 @@ import { getDefaultRequestThinkingMode } from "../thinkingPolicy";
 
 // VS Code may emit one user message per tool result. Messages expects a single
 // reply to each assistant batch, with all results before any other user content.
-function groupToolResults(messages: readonly AnthropicMessage[]): AnthropicMessage[] {
+export function groupToolResults(messages: readonly AnthropicMessage[]): AnthropicMessage[] {
 	const grouped: AnthropicMessage[] = [];
 	for (let i = 0; i < messages.length; i++) {
 		const message = messages[i];
@@ -72,6 +71,7 @@ function groupToolResults(messages: readonly AnthropicMessage[]): AnthropicMessa
 }
 
 export interface AnthropicApiOptions {
+	readonly requireSignedThinking?: boolean;
 	readonly thinkingReplayStore?: ThinkingReplayStore;
 	readonly pendingThinkingTurn?: PendingThinkingTurn;
 	readonly emitThinkingParts?: boolean;
@@ -84,6 +84,7 @@ interface MessageConversionOptions {
 }
 
 export class AnthropicApi extends CommonApi {
+	private readonly requireSignedThinking: boolean;
 	private readonly thinkingReplayStore?: ThinkingReplayStore;
 	private readonly pendingThinkingTurn?: PendingThinkingTurn;
 	private readonly emitThinkingParts: boolean;
@@ -94,6 +95,7 @@ export class AnthropicApi extends CommonApi {
 
 	constructor(options: AnthropicApiOptions = {}) {
 		super();
+		this.requireSignedThinking = options.requireSignedThinking ?? false;
 		this.thinkingReplayStore = options.thinkingReplayStore;
 		this.pendingThinkingTurn = options.pendingThinkingTurn;
 		this.emitThinkingParts = options.emitThinkingParts ?? true;
@@ -235,7 +237,7 @@ export class AnthropicApi extends CommonApi {
 		const reasoningProfile = resolveReasoningDialectProfile({ modelId, transport: "anthropic" });
 
 		// Add tools configuration
-		const stableDefinitions = isClaudeModel(modelId) || replayProtocol(modelId) === "anthropic";
+		const stableDefinitions = isClaudeModel(modelId) || reasoningProfile.replayScope === "all-assistant-messages";
 		const toolConfig = convertToolsToOpenAI(options, undefined, stableDefinitions);
 		if (toolConfig.tools) {
 			const tools = reasoningProfile.family === "kimi" ? sanitizeKimiOpenAITools(toolConfig.tools) : toolConfig.tools;
@@ -367,6 +369,11 @@ export class AnthropicApi extends CommonApi {
 
 		if (chunk.type === "message_delta" && chunk.delta) {
 			this.mergeUsage(chunk.usage);
+			if (
+				this.requireSignedThinking &&
+				["max_tokens", "model_context_window_exceeded"].includes(chunk.delta.stop_reason ?? "")
+			)
+				this.abortReplayTurn();
 			return;
 		}
 
@@ -506,6 +513,15 @@ export class AnthropicApi extends CommonApi {
 			this.openReplayBlocks.delete(index);
 			if (open === undefined) {
 				this.abortReplayTurn();
+			} else if (
+				typeof open === "object" &&
+				this.requireSignedThinking &&
+				open.type === "thinking" &&
+				!open.signature?.trim()
+			) {
+				// Keep the visible reply and tool IDs so a completed regeneration
+				// cannot silently reuse the signature of an older identical reply.
+				this.thinkingReplayStore.discardAnthropicBlocks(turnId);
 			} else if (typeof open === "object" && (open.type === "redacted_thinking" || open.thinking || open.signature)) {
 				this.thinkingReplayStore.appendAnthropicBlock(turnId, open);
 			}

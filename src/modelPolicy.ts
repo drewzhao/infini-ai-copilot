@@ -41,7 +41,10 @@ export function resolveReplayControls(
 	const mode = { profile, configuredThinkingMode };
 	const defaultRequestThinkingMode = getDefaultRequestThinkingMode(mode);
 	const profileDefaultDisablesThinking = defaultRequestThinkingMode === "disabled";
-	const explicit = profile.canDisableThinking && settings.explicitDisable;
+	const explicit =
+		(profile.canDisableThinking && settings.explicitDisable) ||
+		(profile.replayRisk === "anthropic-signed-best-effort" &&
+			(settings.explicitDisable || configuredThinkingMode === "disabled"));
 	const forceDisableThinking = explicit || shouldDisableThinking(id, settings.disabled);
 	const effectiveForceDisableThinking = forceDisableThinking || profileDefaultDisablesThinking;
 	const userOptedIntoRoundTrip =
@@ -178,7 +181,19 @@ export function resolveModelPolicy(
 		agent?.imageInput && agent.imageInput.includes(route.transport) && agent.origin
 	);
 
-	const dialect = resolveReasoningDialectProfile({ modelId: model.id, transport: route.transport });
+	let dialect = resolveReasoningDialectProfile({ modelId: model.id, transport: route.transport });
+	// The service decides whether to think. Restore only signed blocks it actually
+	// returned, without adding thinking flags or blocking chats started before capture.
+	if (dialect.family === "claude" && route.transport === "anthropic" && agent?.replay?.transport === "anthropic") {
+		dialect = {
+			...dialect,
+			id: "claude-anthropic-signed",
+			replayRisk: "anthropic-signed-best-effort",
+			replayScope: agent.replay.scope,
+			replayRequiredByDefault: true,
+			allowsMissingReplayPayload: true,
+		};
+	}
 	const profile: typeof dialect =
 		reasoningSupported === false
 			? {
@@ -198,11 +213,18 @@ export function resolveModelPolicy(
 				}
 			: dialect;
 	const replay = agent?.replay;
+	// Messages can support full replay even if the catalog prefers Chat Completions.
+	const fullMessagesReplay =
+		cloud &&
+		route.transport === "anthropic" &&
+		profile.replayScope === "all-assistant-messages" &&
+		profile.replayCarrier === "anthropic_thinking_block";
 	const hasReplayProfile =
 		protocol?.toolCalling !== false &&
-		replay?.transport === route.transport &&
-		profile.replayScope === replay.scope &&
-		profile.replayCarrier === replay.carrier;
+		(fullMessagesReplay ||
+			(replay?.transport === route.transport &&
+				profile.replayScope === replay.scope &&
+				profile.replayCarrier === replay.carrier));
 	return {
 		id: model.id,
 		route,

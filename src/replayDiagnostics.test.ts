@@ -36,6 +36,22 @@ const decision = { allowThinkingRoundTrip: true, failLocalReason: undefined };
 const reply = { role: "assistant", content: "private message", reasoning_content: "private thought" };
 const calls = { ...reply, tool_calls: [{ id: "secret-a" }, { id: "secret-b" }] };
 describe("Outgoing reasoning diagnostics", () => {
+	it("distinguishes a Claude signature with empty text from a missing or unsigned block", () => {
+		const info = sample(true);
+		const policy = { ...info, profile: { ...info.profile, replayRisk: "anthropic-signed-best-effort" as const } };
+		const measure = (thinking: string, signature?: string) =>
+			replaySnapshot(policy, preflight, decision, true, [
+				{ role: "assistant", content: [{ type: "thinking", thinking, signature }] },
+			]);
+		const signed = measure("", "private-signature");
+		assert.equal(signed.coverage, "complete");
+		assert.equal(signed.signatureOnlyBlocks, 1);
+		assert.deepEqual(signed.signedThinkingBlocks, { eligible: 1, included: 0 });
+		assert.doesNotMatch(JSON.stringify(signed), /private/);
+		assert.equal(measure("unsigned").coverage, "missing");
+		assert.equal(measure("").coverage, "missing");
+		assert.equal(measure("visible", "private").signedThinkingBlocks?.included, 1);
+	});
 	it("counts actual messages instead of lookups, empty turns or individual parallel calls", () => {
 		const snapshot = replaySnapshot(sample(), { ...preflight, emptyTurnIndexes: [2] }, decision, true, [
 			reply,

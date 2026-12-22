@@ -1,4 +1,4 @@
-import { requestLines } from "./requestReport";
+import { replayTurnCounts, requestLines } from "./requestReport";
 import * as vscode from "vscode";
 import type { ErrorCategory } from "./errorActions";
 import type { GenStudioChatModelProvider } from "./provider";
@@ -35,7 +35,9 @@ function category(value?: string): string {
 
 function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 	const coverage = {
-		complete: vscode.l10n.t("All eligible turns in the supplied history include reasoning."),
+		complete: snapshot.signatureOnlyBlocks
+			? vscode.l10n.t("All eligible turns include reasoning blocks or signatures.")
+			: vscode.l10n.t("All eligible turns in the supplied history include reasoning."),
 		partial: vscode.l10n.t("Some turns have no matching reasoning. The original chat is unchanged."),
 		missing: vscode.l10n.t("No matching reasoning was found for these turns."),
 		unknown: vscode.l10n.t("Reasoning replay could not be verified for this model."),
@@ -66,12 +68,9 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 		lines.push(vscode.l10n.t("Session identity unavailable. Cross-restart replay is disabled for this request."));
 	}
 	if (snapshot.delivery === "blocked") return lines;
-	// Coverage for an unidentified session is not evidence that pre-restart turns were restored.
-	const measured = snapshot.identified && ["complete", "partial", "missing"].includes(snapshot.coverage);
+	const messages = snapshot.protocol === "Messages";
 	const encrypted = snapshot.protocol === "Responses";
 	const gemini = snapshot.protocol === "Gemini";
-	const count = (n: ReplaySnapshot["tools"]) =>
-		measured && n.eligible ? n.included + "/" + n.eligible : String(n.included);
 	lines.push(
 		snapshot.thinking === "off"
 			? vscode.l10n.t("Thinking disabled by request")
@@ -84,8 +83,7 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 				? vscode.l10n.t("Gemini turns with a thoughtSignature in the request")
 				: vscode.l10n.t("Reasoning in the request body")
 	);
-	if (snapshot.ordinary) lines.push("  " + vscode.l10n.t("Replies without tools: {0}", count(snapshot.ordinary)));
-	lines.push("  " + vscode.l10n.t("Tool turns: {0}", count(snapshot.tools)));
+	for (const line of replayTurnCounts(snapshot, messages)) lines.push("  " + line);
 	const { skippedRejectedSignatures, omittedEmptySignatures } = signatureOmissionCounts(snapshot);
 	if (skippedRejectedSignatures) {
 		lines.push(
@@ -110,7 +108,10 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 				vscode.l10n.t("Thinking blocks with both text and a signature: {0}", eligible ? included + "/" + eligible : "0")
 		);
 	}
-	if (snapshot.empty) {
+	if (snapshot.signatureOnlyBlocks) {
+		lines.push("  " + vscode.l10n.t("Signed thinking blocks with empty text: {0}", snapshot.signatureOnlyBlocks));
+	}
+	if (!messages && snapshot.empty) {
 		lines.push(
 			"  " +
 				(encrypted
@@ -120,7 +121,9 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 						: vscode.l10n.t("Turns with no reasoning in the original response (excluded): {0}", snapshot.empty))
 		);
 	}
-	if (snapshot.identified || snapshot.coverage !== "complete") lines.push(coverage[snapshot.coverage]);
+	if (snapshot.coverage !== "complete" || (snapshot.identified && (!messages || snapshot.ordinary))) {
+		lines.push(coverage[snapshot.coverage]);
+	}
 	return lines;
 }
 

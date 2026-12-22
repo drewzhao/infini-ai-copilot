@@ -62,7 +62,14 @@ const vscode = {
 	window: { showWarningMessage: async () => {}, showErrorMessage: async () => {} },
 };
 
-async function openProvider({ baseUrl, workspace, servingWindow, key, apiKey = "local-replay-only" }) {
+async function openProvider({
+	baseUrl,
+	workspace,
+	servingWindow,
+	key,
+	diagnostics = false,
+	apiKey = "local-replay-only",
+}) {
 	if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw Error("Local replay server required");
 	Object.assign(settings, {
 		"genstudio.modelDiscoveryUrl": baseUrl + "/v1/models",
@@ -79,6 +86,7 @@ async function openProvider({ baseUrl, workspace, servingWindow, key, apiKey = "
 	});
 	const { GenStudioChatModelProvider } = require("../../out/provider");
 	const { initializeWindowReplay } = require("../../out/windowReplay");
+	const { DiagnosticArchive } = require("../../out/diagnosticArchive");
 	// The chat and marker files stay put while another window can serve the next request.
 	const workspaceRoot = servingWindow ? join(workspace, "window-" + servingWindow) : workspace;
 	const globalRoot = join(workspace, "global");
@@ -95,7 +103,10 @@ async function openProvider({ baseUrl, workspace, servingWindow, key, apiKey = "
 	const provider = new GenStudioChatModelProvider(
 		"genstudio-replay-test",
 		{ show() {}, hide() {} },
-		{ appendLine() {} }
+		{ appendLine() {} },
+		undefined,
+		"test",
+		diagnostics ? new DiagnosticArchive(globalRoot, secrets, warn) : undefined
 	);
 	const dispose = () => {
 		provider.dispose();
