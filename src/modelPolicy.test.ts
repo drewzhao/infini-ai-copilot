@@ -173,7 +173,7 @@ describe("Model policy", () => {
 			assert.equal(custom.protocolSource, "user");
 			assert.equal(
 				resolveModelPolicy(m, m, route === messages ? chat : messages, settings).hasReplayProfile,
-				id === "kimi-k3" || id === "kimi-k3.1-pro"
+				id === "kimi-k3" || id === "kimi-k3.1-pro" || id === "qwen4-max"
 			);
 			assert.equal(resolveModelPolicy(m, { ...m, id: id + "-new" }, route, settings).hasReplayProfile, false);
 		});
@@ -376,6 +376,8 @@ describe("Model policy", () => {
 			"glm-5.30",
 			"qwen3.60-27b",
 			"qwen3.8-test",
+			"qwen4-max-preview",
+			"qwen4-max-vl",
 			"minimax-music",
 			"mimo-v20",
 			"future-model",

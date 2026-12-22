@@ -43,7 +43,8 @@ function response(block, answer) {
 	return events.map((e) => "event: " + e.type + "\ndata: " + JSON.stringify(e) + "\n\n").join("");
 }
 
-for (const id of ["kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"]) {
+const legacyToolOnlyModels = ["kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"];
+for (const id of [...legacyToolOnlyModels, "qwen4-max"]) {
 	test(id + " Messages restores ordinary and tool thinking across encrypted provider reloads", async (t) => {
 		const workspace = await mkdtemp(join(tmpdir(), "genstudio-messages-ordinary-"));
 		t.after(() => rm(workspace, { recursive: true, force: true }));
@@ -134,6 +135,7 @@ for (const id of ["kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"]) {
 		assert.equal(record.promptCache.history, "appended");
 		assert.equal(record.promptCache.read, "hit");
 
+		if (!legacyToolOnlyModels.includes(id)) return;
 		// Simulate the previous Messages policy in a separate conversation. It
 		// recorded tool calls but never captured the matching ordinary reply.
 		const oldChat = randomUUID();

@@ -150,18 +150,19 @@ describe("GenStudio diagnostics", () => {
 		assert.match(text, /original response .*: 1/);
 		assert.match(text, /do not confirm/);
 	});
-	it("labels encrypted Responses turns and reports partial and missing coverage", () => {
+	it("labels both encrypted and plaintext Responses reasoning and reports partial and missing coverage", () => {
 		const text = report({
 			latestReplay: { ...last, protocol: "Responses", coverage: "partial", ordinary: { included: 1, eligible: 3 } },
 		});
-		assert.match(text, /Encrypted reasoning in the request body \(encrypted_content\)/);
+		assert.match(text, /Responses turns with encrypted_content or reasoning_text in the request/);
 		assert.match(text, /Replies without tools: 1\/3/);
-		assert.match(text, /no encrypted reasoning in the original response \(excluded\): 1/);
+		assert.match(text, /neither encrypted_content nor reasoning_text \(excluded\): 1/);
 		assert.doesNotMatch(text, /Thinking blocks with/);
 		const missing = report({
 			latestReplay: { ...last, coverage: "missing", tools: { included: 0, eligible: 2 }, ordinary: undefined },
 		});
 		assert.match(missing, /Tool turns: 0\/2/);
+		assert.doesNotMatch(missing, /encrypted_content|reasoning_text/);
 	});
 	it("reports Gemini signature coverage for the actual retry and keeps summaries out of the report", () => {
 		const text = report({

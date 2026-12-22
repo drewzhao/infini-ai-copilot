@@ -244,7 +244,7 @@ export function resolveModelPolicy(
 		agent.replay.carrier === dialect.replayCarrier &&
 		dialect.replayScope === "tool-call-assistant-messages" &&
 		dialect.canEnableThinking &&
-		(dialect.family === "deepseek" || dialect.family === "mimo")
+		(dialect.family === "deepseek" || dialect.family === "mimo" || dialect.family === "qwen")
 	) {
 		dialect = {
 			...dialect,
@@ -271,6 +271,16 @@ export function resolveModelPolicy(
 			canEnableThinking: true,
 			replayRisk: "reasoning-content-required-after-tool-call",
 			replayScope: agent.replay.scope,
+			replayRequiredByDefault: true,
+			allowsMissingReplayPayload: true,
+		};
+	}
+	// The Messages endpoint returns plain thinking blocks. Do not apply Chat's
+	// enable_thinking or preserve_thinking controls on this route.
+	if (cloud && model.id === "qwen4-max" && route.transport === "anthropic") {
+		dialect = {
+			...dialect,
+			replayScope: "all-assistant-messages",
 			replayRequiredByDefault: true,
 			allowsMissingReplayPayload: true,
 		};

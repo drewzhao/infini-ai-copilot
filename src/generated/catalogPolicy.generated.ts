@@ -31,6 +31,7 @@ export const policies: Readonly<Record<string, CatalogPolicy>> = {
 	"minimax-m4": {"context":1048576,"tools":["anthropic"],"preferred":"anthropic"},
 	"qwen3.6-35b-a3b": {"context":262144,"tools":["openai"],"preferred":"openai"},
 	"qwen3.8-max": {"context":1048576,"tools":["responses"],"preferred":"responses"},
+	"qwen4-max": {"context":1048576,"tools":["openai","anthropic","responses"],"preferred":"openai","replay":{"transport":"openai","carrier":"reasoning_content","scope":"all-assistant-messages"}},
 	"xing4.1-preview": {"context":1048576,"output":196608,"tools":["openai"],"preferred":"openai"},
 };
 

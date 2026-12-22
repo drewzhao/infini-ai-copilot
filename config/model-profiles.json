@@ -182,6 +182,20 @@
       ],
       "preferred": "responses"
     },
+    "qwen4-max": {
+      "context": 1048576,
+      "tools": [
+        "openai",
+        "anthropic",
+        "responses"
+      ],
+      "preferred": "openai",
+      "replay": {
+        "transport": "openai",
+        "carrier": "reasoning_content",
+        "scope": "all-assistant-messages"
+      }
+    },
     "xing4.1-preview": {
       "context": 1048576,
       "output": 196608,

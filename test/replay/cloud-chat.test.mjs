@@ -49,8 +49,14 @@ for (const id of cloudChatModels) {
 			assert.equal(sent.length, turn);
 			const body = sent.at(-1);
 			assert.equal(body.model, id);
-			assert.deepEqual(body.thinking, { type: modelConfiguration?.thinkingMode ?? "enabled" });
-			assert.equal(body.enable_thinking, undefined);
+			if (id === "qwen4-max") {
+				assert.equal(body.enable_thinking, modelConfiguration?.thinkingMode !== "disabled");
+				assert.equal(body.preserve_thinking, body.enable_thinking ? true : undefined);
+				assert.equal(body.thinking, undefined);
+			} else {
+				assert.deepEqual(body.thinking, { type: modelConfiguration?.thinkingMode ?? "enabled" });
+				assert.equal(body.enable_thinking, undefined);
+			}
 			return body;
 		}
 
