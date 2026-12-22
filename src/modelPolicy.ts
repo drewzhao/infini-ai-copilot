@@ -236,6 +236,45 @@ export function resolveModelPolicy(
 	);
 
 	let dialect = resolveReasoningDialectProfile({ modelId: model.id, transport: route.transport });
+	// Promote existing tool-only adapters only for exact, reviewed cloud pairs.
+	// Preserve the dialect ID so tool history from an older build still resolves.
+	if (
+		route.transport === "openai" &&
+		agent?.replay?.transport === "openai" &&
+		agent.replay.carrier === dialect.replayCarrier &&
+		dialect.replayScope === "tool-call-assistant-messages" &&
+		dialect.canEnableThinking &&
+		(dialect.family === "deepseek" || dialect.family === "mimo")
+	) {
+		dialect = {
+			...dialect,
+			defaultThinking: "on",
+			defaultRequestThinkingMode: "enabled",
+			replayRisk: "reasoning-content-required-for-all-assistant-messages",
+			replayScope: agent.replay.scope,
+			replayRequiredByDefault: true,
+			allowsMissingReplayPayload: true,
+		};
+	}
+	// Only the reviewed cloud Messages route opts out of the DeepSeek V4 guard.
+	// A tool result can be followed by a text reply with no thinking block.
+	if (
+		model.id === "deepseek-v4.1-flash-1017" &&
+		route.transport === "anthropic" &&
+		agent?.replay?.transport === "anthropic"
+	) {
+		dialect = {
+			...dialect,
+			id: "deepseek-v4.1-flash-1017-anthropic",
+			defaultThinking: "on",
+			defaultRequestThinkingMode: "enabled",
+			canEnableThinking: true,
+			replayRisk: "reasoning-content-required-after-tool-call",
+			replayScope: agent.replay.scope,
+			replayRequiredByDefault: true,
+			allowsMissingReplayPayload: true,
+		};
+	}
 	// The service decides whether to think. Restore only signed blocks it actually
 	// returned, without adding thinking flags or blocking chats started before capture.
 	if (dialect.family === "claude" && route.transport === "anthropic" && agent?.replay?.transport === "anthropic") {

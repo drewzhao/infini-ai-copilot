@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { models } from "./mock-server/index.mjs";
+import { models, providerModels } from "./mock-server/index.mjs";
 import { runSession } from "./scenarios/session.mjs";
 import { report } from "./reports/index.mjs";
 
@@ -23,8 +23,9 @@ if (values.help) {
 	);
 	process.exit(0);
 }
-if (values.model && !models.includes(values.model)) throw Error("Unsupported model");
-const ids = values.model ? [values.model] : models;
+const supported = values.observe ? models : providerModels;
+if (values.model && !supported.includes(values.model)) throw Error("Unsupported model");
+const ids = values.model ? [values.model] : supported;
 const sessions = Number(values.sessions),
 	restarts = Number(values.restarts);
 if (![sessions, restarts].every((n) => Number.isInteger(n) && n >= 1 && n <= 10))

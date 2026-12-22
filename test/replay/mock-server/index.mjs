@@ -6,7 +6,12 @@ import { messagesFixture } from "../fixtures/messages/index.mjs";
 import { readTurn, verifyHistory } from "../wire-verifier/index.mjs";
 
 export const models = ["kimi-k3", "kimi-k3.1-pro", "deepseek-v4.1-flash-1214", "glm-5.3", "glm-5.4"];
-export const protocolFor = (id) => (id.startsWith("glm-") ? "messages" : "chat");
+// Stable/interactive tests configure a private loopback deployment. Only the
+// provider workers can emulate cloud defaults while keeping all I/O on loopback.
+export const cloudMessagesModel = "deepseek-v4.1-flash-1017";
+export const cloudChatModels = ["deepseek-v4.1-flash", "deepseek-v4-pro-0813", "deepseek-v4-pro", "mimo-v2.6-pro"];
+export const providerModels = [...models, cloudMessagesModel, ...cloudChatModels];
+export const protocolFor = (id) => (id.startsWith("glm-") || id === cloudMessagesModel ? "messages" : "chat");
 export function catalog(ids) {
 	return {
 		object: "list",
@@ -117,6 +122,11 @@ export async function testServer({ id, live, steps }) {
 			error = "Unexpected model, protocol, retry or request count";
 			throw Error(error);
 		}
+		const enabled = body.thinking?.type === "enabled";
+		if (cloudChatModels.includes(id) && !enabled) {
+			error = "Expected thinking enabled by default";
+			throw Error(error);
+		}
 		if (body.prompt_cache_key !== undefined || !checkAffinity(sessionId, undefined, !!step.reset)) {
 			error = "Unexpected session affinity";
 			throw Error(error);
@@ -144,7 +154,7 @@ export async function testServer({ id, live, steps }) {
 		error = undefined;
 		ledger.push(result);
 		return sse;
-	});
+	}, [id]);
 	return {
 		...server,
 		checks,

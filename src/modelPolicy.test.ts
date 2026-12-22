@@ -1,6 +1,6 @@
 import assert from "assert/strict";
 import { enrichModelForDeployment, enrichModelWithBuiltInMetadata } from "./catalogMetadata";
-import { resolveModelPolicy, resolveReplayControls, type PolicySettings } from "./modelPolicy";
+import { recommendedThinking, resolveModelPolicy, resolveReplayControls, type PolicySettings } from "./modelPolicy";
 import { normalizeGenStudioModelsResponse } from "./modelDiscovery";
 import { DEFAULT_DISABLE_THINKING_PATTERNS, DEFAULT_ENABLE_THINKING_ROUND_TRIP_PATTERNS } from "./thinkingMode";
 import { DEFAULT_TOOL_CALLING_MODEL_PATTERNS } from "./modelCapabilities";
@@ -34,6 +34,80 @@ const responses: ModelRoute = { ...chat, transport: "responses", endpointKind: "
 const routeFor = { anthropic: messages, openai: chat, responses };
 
 describe("Model policy", () => {
+	it("overrides the DeepSeek V4 guard only on the reviewed cloud 1017 Messages route", () => {
+		const id = "deepseek-v4.1-flash-1017";
+		const m = raw(id);
+		const policy = resolveModelPolicy(m, m, messages, settings);
+		assert.equal(policies[id].preferred, "anthropic");
+		assert.equal(policy.profile.defaultThinking, "on");
+		assert.equal(policy.profile.allowsMissingReplayPayload, true);
+		assert.equal(resolveReplayControls(policy).defaultRequestThinkingMode, "enabled");
+		assert.equal(resolveReplayControls(policy).replayRequiredByProfile, true);
+		assert.equal(resolveReplayControls(policy, "enabled").enabled, true);
+		for (const other of [
+			resolveModelPolicy(m, m, chat, settings),
+			resolveModelPolicy(m, m, messages, settings, false),
+			resolveModelPolicy(m, m, { ...messages, baseUrl: "https://private.invalid" }, settings),
+			...["deepseek-v4.1-flash-1214", id + "-preview", "deepseek-v4-pro"].map((name) =>
+				resolveModelPolicy(raw(name), raw(name), messages, settings)
+			),
+		]) {
+			assert.equal(resolveReplayControls(other).disabled, true);
+			assert.equal(resolveReplayControls(other).enabled, false);
+			assert.equal(other.profile.canEnableThinking, false);
+		}
+		const denied = { ...m, protocolCapabilities: { anthropic: { reasoning: false } } };
+		const blocked = resolveModelPolicy(denied, m, messages, settings);
+		assert.equal(blocked.hasReplayProfile, false);
+		assert.equal(resolveReplayControls(blocked, "enabled").enabled, false);
+		assert.equal(blocked.profile.currentTurnControl.kind, "none");
+	});
+
+	for (const id of ["deepseek-v4.1-flash", "deepseek-v4-pro-0813", "deepseek-v4-pro", "mimo-v2.6-pro"]) {
+		it(id + " promotes only the verified Chat route and honors explicit choices", () => {
+			const m = raw(id);
+			const policy = resolveModelPolicy(m, m, chat, settings);
+			assert.equal(policies[id].preferred, "openai");
+			assert.equal(policy.profile.allowsMissingReplayPayload, true);
+			assert.deepEqual(resolveReplayControls(policy).diagnostic, { effective: "enabled", source: "profile" });
+			assert.deepEqual(resolveReplayControls(policy, "disabled").diagnostic, {
+				effective: "disabled",
+				source: "picker",
+			});
+			assert.equal(resolveReplayControls(policy, "enabled").enabled, true);
+			const locked = { ...settings, explicitDisable: true, disabled: ["*"] };
+			const blocked = resolveModelPolicy(m, m, chat, locked);
+			assert.equal(resolveReplayControls(blocked, "enabled").thinkingMode, "disabled");
+			assert.equal(resolveReplayControls(recommendedThinking(blocked)!).diagnostic.source, "restored");
+			const denied = { ...m, protocolCapabilities: { openai: { reasoning: false } } };
+			const unavailable = resolveModelPolicy(denied, denied, chat, locked);
+			assert.deepEqual(resolveReplayControls(unavailable, "enabled").diagnostic, {
+				effective: "disabled",
+				source: "service",
+			});
+			for (const p of [
+				unavailable,
+				resolveModelPolicy(m, m, messages, locked),
+				resolveModelPolicy(m, m, chat, locked, false),
+				resolveModelPolicy(m, m, { ...chat, baseUrl: "https://private.invalid" }, locked),
+			]) {
+				assert.equal(p.hasReplayProfile, false);
+				assert.equal(recommendedThinking(p), undefined);
+			}
+		});
+	}
+	it("keeps the fallback guard for unverified Chat adapters", () => {
+		for (const id of ["deepseek-v4-flash-0731", "deepseek-v4-preview", "mimo-v2-flash"]) {
+			const m = raw(id);
+			const policy = resolveModelPolicy(m, m, chat, settings);
+			const controls = resolveReplayControls(policy, "enabled");
+			assert.equal(controls.thinkingMode, "disabled", id);
+			assert.equal(controls.enabled, false);
+			assert.equal(controls.diagnostic.source, "builtin");
+			assert.equal(controls.diagnostic.pattern, id.startsWith("deepseek") ? "deepseek-v4*" : id);
+		}
+	});
+
 	it("recognizes full Messages replay independently of the preferred transport", () => {
 		for (const id of ["kimi-k3", "kimi-k3.1-pro", "minimax-m4", "minimax-m2.7"]) {
 			const m = raw(id);
@@ -92,9 +166,6 @@ describe("Model policy", () => {
 			["qwen3.6-27b", "openai"],
 			["kimi-k2.7-code", "openai"],
 			["kimi-k3-test", "openai"],
-			["deepseek-v4-pro-0813", "openai"],
-			["deepseek-v4.1-flash", "openai"],
-			["mimo-v2.6-pro", "openai"],
 		] as const) {
 			const m = raw(id);
 			const model = enrichModelWithBuiltInMetadata(m);
