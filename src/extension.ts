@@ -12,6 +12,7 @@ import { registerReplayCacheCommands } from "./views/replayCache";
 import { registerGenStudioUsageDashboard } from "./views/usageDashboard";
 import { registerGenStudioLanguageStatus } from "./views/languageStatusItem";
 import { getThinkingReplayStoreMode } from "./thinkingMode";
+import { LegacyThinking } from "./legacyThinking";
 import { thinkingReplayStore } from "./thinkingReplayStore";
 import { initializeWindowReplay, copilotReplayStore } from "./windowReplay";
 
@@ -58,6 +59,25 @@ async function configureThinkingReplayStore(context: vscode.ExtensionContext, ou
 
 let diagnosticArchive: DiagnosticArchive | undefined;
 
+async function confirmThinkingDefaults(source: string, models: readonly string[]) {
+	const restore = { title: vscode.l10n.t("Restore Recommended Settings") };
+	const keep = { title: vscode.l10n.t("Keep My Settings"), isCloseAffordance: true };
+	const choice = await vscode.window.showInformationMessage(
+		vscode.l10n.t("Restore recommended thinking settings for these models?"),
+		{
+			modal: true,
+			detail: vscode.l10n.t(
+				"Your user setting {0} turns off thinking or replay for these models.\n\n{1}\n\nGenStudio can make an exception for just these models on supported routes in this VS Code profile. Settings files stay unchanged. A different list or a workspace override takes precedence.",
+				source,
+				models.join("\n")
+			),
+		},
+		restore,
+		keep
+	);
+	return choice === restore;
+}
+
 export async function activate(context: vscode.ExtensionContext) {
 	// Build a descriptive User-Agent to help quantify API usage
 	const extVersion = context.extension.packageJSON.version ?? "unknown";
@@ -83,13 +103,24 @@ export async function activate(context: vscode.ExtensionContext) {
 			.catch(() => logWarn(output, "Could not clear Messages prompt cache comparisons."));
 	if (getThinkingReplayStoreMode() === "memory") void clearPrefixes();
 	void diagnosticArchive.load();
+	const legacyThinking = new LegacyThinking(context.globalState, {
+		inspect: (brand) => vscode.workspace.getConfiguration(brand).inspect("disableThinkingForModels"),
+		confirm: confirmThinkingDefaults,
+		restored() {
+			provider.rebuildCachedModelMetadata();
+		},
+		failed() {
+			void vscode.window.showWarningMessage(vscode.l10n.t("Could not save your thinking preference for this profile."));
+		},
+	});
 	const provider = new GenStudioChatModelProvider(
 		ua,
 		tokenCountStatusBarItem,
 		output,
 		deployments,
 		extVersion,
-		diagnosticArchive
+		diagnosticArchive,
+		legacyThinking
 	);
 	// Register the GenStudio provider under the vendor id used in package.json
 	context.subscriptions.push(
@@ -114,6 +145,7 @@ export async function activate(context: vscode.ExtensionContext) {
 		vscode.workspace.onDidChangeConfiguration((event) => {
 			const affected = (key: string) =>
 				event.affectsConfiguration(key) || event.affectsConfiguration(key.replace(/^genstudio\./, "infiniai."));
+			if (affected("genstudio.disableThinkingForModels")) legacyThinking.reload();
 			if (DISCOVERY_CONFIGURATION_KEYS.some((key) => affected(key))) {
 				provider.refreshModels();
 			} else if (MODEL_METADATA_CONFIGURATION_KEYS.some((key) => affected(key))) {

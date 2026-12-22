@@ -30,7 +30,7 @@ import {
 
 import { CommonApi } from "../commonApi";
 import { applyOpenAIModelConfiguration, resolveGenStudioModelConfiguration } from "../modelConfiguration";
-import { resolveReasoningDialectProfile } from "../reasoningDialect";
+import { resolveReasoningDialectProfile, type ReasoningDialectProfile } from "../reasoningDialect";
 import { applyReasoningRequestControls } from "../reasoningRequest";
 import { readSseEvents } from "../sse";
 import { StreamParseError, sanitizeForLog } from "../utils";
@@ -229,7 +229,8 @@ export class OpenaiApi extends CommonApi {
 		um: GenStudioModelInfo | undefined,
 		options: ProvideLanguageModelChatResponseOptions,
 		replayPreflightSafe = false,
-		maxOutputTokens?: number
+		maxOutputTokens?: number,
+		resolved?: { profile: ReasoningDialectProfile; thinkingMode?: "disabled" | "enabled" }
 	): any {
 		const orb = rb as Record<string, unknown>;
 		// // temperature
@@ -306,7 +307,7 @@ export class OpenaiApi extends CommonApi {
 		}
 
 		const modelId = um?.id ?? (typeof orb.model === "string" ? orb.model : "");
-		const reasoningProfile = resolveReasoningDialectProfile({ modelId, transport: "openai" });
+		const reasoningProfile = resolved?.profile ?? resolveReasoningDialectProfile({ modelId, transport: "openai" });
 
 		// tools
 		const toolConfig = convertToolsToOpenAI(
@@ -324,9 +325,10 @@ export class OpenaiApi extends CommonApi {
 			orb.tool_choice = toolConfig.tool_choice;
 		}
 
+		const configuration = resolveGenStudioModelConfiguration(options, { maxOutputTokens });
 		applyOpenAIModelConfiguration(
 			orb,
-			resolveGenStudioModelConfiguration(options, { maxOutputTokens }),
+			resolved ? { ...configuration, thinkingMode: resolved.thinkingMode } : configuration,
 			reasoningProfile,
 			{
 				useDefaultReasoningEffort: replayPreflightSafe,
@@ -362,7 +364,7 @@ export class OpenaiApi extends CommonApi {
 
 		// The provider already applied the model policy and checked the history.
 		// A caller without a verified replay path still gets the safety defaults.
-		const guarded = shouldDisableThinking(modelId, getDisableThinkingPatterns());
+		const guarded = !resolved && shouldDisableThinking(modelId, getDisableThinkingPatterns());
 		if (
 			guarded &&
 			(!replayPreflightSafe || reasoningProfile.replayRisk === "none" || isThinkingExplicitlyDisabled(modelId))

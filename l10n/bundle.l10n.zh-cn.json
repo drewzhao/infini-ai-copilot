@@ -1,4 +1,9 @@
 {
+ "Restore Recommended Settings": "恢复推荐设置",
+ "Keep My Settings": "保留我的设置",
+ "Restore recommended thinking settings for these models?": "要为这些模型恢复推荐的思考设置吗？",
+ "Your user setting {0} turns off thinking or replay for these models.\n\n{1}\n\nGenStudio can make an exception for just these models on supported routes in this VS Code profile. Settings files stay unchanged. A different list or a workspace override takes precedence.": "用户设置 {0} 关闭了以下模型的思考模式或推理回传。\n\n{1}\n\nGenStudio 可以在当前 VS Code 配置文件中仅为这些模型添加例外。例外仅适用于已支持的路由，不会改写设置文件。如果你修改了列表或设置了工作区规则，扩展会优先采用新设置。",
+ "Could not save your thinking preference for this profile.": "无法在当前 VS Code 配置文件中保存思考偏好。",
  "Model profile default": "模型配置默认值",
  "Model picker": "模型选择器",
  "Restored recommended settings": "已恢复推荐设置",

@@ -44,7 +44,13 @@ import { OpenaiApi } from "./openai/openaiApi";
 import type { OpenAIChatMessage } from "./openai/openaiTypes";
 import { prepareTokenCount } from "./provideToken";
 import { hasThinkingPartApi } from "./proposedApi";
-import { resolveModelPolicy, resolveReplayControls, type ResolvedModelPolicy } from "./modelPolicy";
+import type { LegacyThinking } from "./legacyThinking";
+import {
+	recommendedThinking,
+	resolveModelPolicy,
+	resolveReplayControls,
+	type ResolvedModelPolicy,
+} from "./modelPolicy";
 import { applyReasoningRequestControls, buildReplayPreservationRequestControls } from "./reasoningRequest";
 import { applyAnthropicThinkingReplay, applyThinkingReplay, decideThinkingReplayRequest } from "./thinkingReplay";
 import { openAIReplayPrefix } from "./replayFingerprint";
@@ -91,7 +97,7 @@ import {
 import { runToolProbe } from "./toolProbe";
 import { observeSse, stopSse } from "./sse";
 import { diagnosticModel, RequestHistory, RequestRun, type RequestSummary } from "./requestDiagnostics";
-import { copyDiagnosticReport, showRecoveryError } from "./requestReport";
+import { copyDiagnosticReport, showRecoveryError, formatThinkingDiagnostic } from "./requestReport";
 import type { DiagnosticArchive } from "./diagnosticArchive";
 import { VertexOutputGate } from "./vertex/outputGate";
 import { GeminiSignatureError, VertexApi } from "./vertex/vertexApi";
@@ -436,7 +442,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		private readonly output: GenStudioLogger,
 		private readonly deployments?: Deployments,
 		private readonly extensionVersion = "unknown",
-		private readonly archive?: DiagnosticArchive
+		private readonly archive?: DiagnosticArchive,
+		private readonly legacyThinking?: LegacyThinking
 	) {}
 
 	private defaultProfile() {
@@ -553,7 +560,15 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const group = this.registerProviderCredential(apiKey, key, profile);
 		const cached = this._cacheByKey.get(key);
 		if (cached && this.isCacheFresh(cached)) {
-			return this.modelsBoundToGroup(this.filterHiddenModels(cached.infos), group);
+			const visible = this.filterHiddenModels(cached.infos);
+			if (this.legacyThinking && cached.policies) {
+				const conflicts = visible.filter(({ id }) => {
+					const policy = cached.policies.get(id);
+					return policy && recommendedThinking(policy);
+				});
+				void this.legacyThinking.review(conflicts.map(({ id }) => id));
+			}
+			return this.modelsBoundToGroup(visible, group);
 		}
 
 		const lastGood = this._lastGoodCacheByKey.get(key);
@@ -1150,7 +1165,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		profile = this.defaultProfile()
 	): ResolvedModelPolicy {
 		const cfg = getGenStudioConfiguration(vscode.workspace);
-		return resolveModelPolicy(
+		const source = this.legacyThinking?.source(model.id);
+		const policy = resolveModelPolicy(
 			raw,
 			model,
 			route,
@@ -1164,10 +1180,18 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				disabled: getEffectiveDisableThinkingPatterns(cfg),
 				enabledReplay: getThinkingRoundTripPatterns(cfg),
 				explicitDisable: isThinkingExplicitlyDisabled(model.id, cfg),
+				disableRule: source
+					? {
+							source: source === "infiniai.disableThinkingForModels" ? "infiniai" : "genstudio",
+							scope: this.legacyThinking?.scope(model.id),
+							pattern: this.legacyThinking?.pattern(model.id),
+						}
+					: undefined,
 				longDecodeMaxTokens: cfg.get<number>("gemini.longDecodeMaxTokens", 0),
 			},
 			isCloudProfile(profile)
 		);
+		return this.legacyThinking?.isRestored(model.id) ? (recommendedThinking(policy) ?? policy) : policy;
 	}
 	private policySummary(policy: ResolvedModelPolicy, stale = false): string {
 		const controls = resolveReplayControls(policy);
@@ -1219,6 +1243,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			policy.supportedTransports?.length
 				? vscode.l10n.t("Declared protocols: {0}", policy.supportedTransports.map(endpointKindForTransport).join(", "))
 				: "",
+			...(policy.route.transport === "openai" || policy.route.transport === "anthropic"
+				? [formatThinkingDiagnostic(controls.diagnostic, policy.id)]
+				: []),
 			scope,
 			vscode.l10n.t(
 				"Context and output limit sources: {0} / {1}",
@@ -1247,9 +1274,15 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			model,
 			providerMaxOutput ?? maxOutput,
 			route.transport,
-			translateModelConfiguration
+			translateModelConfiguration,
+			policy.profile
 		);
-		if (policy.reasoningSupported === false && modelConfigSchema) {
+		// Suppress controls that a service restriction or an effective rule
+		// would override even with Enabled selected in the picker.
+		if (
+			(policy.reasoningSupported === false || resolveReplayControls(policy, "enabled").disabled) &&
+			modelConfigSchema
+		) {
 			delete modelConfigSchema.properties.reasoningEffort;
 			delete modelConfigSchema.properties.thinkingMode;
 		}
@@ -1410,11 +1443,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		policy: ResolvedModelPolicy,
 		run: RequestRun
 	): Promise<void> {
-		const {
-			route,
-			profile: reasoningProfile,
-			settings: { disabled: disableThinkingPatterns, enabledReplay: roundTripPatterns },
-		} = policy;
+		const { route, profile: reasoningProfile } = policy;
 		const converter = new OpenaiApi();
 		const openaiMessages = converter.convertMessages(messages, { includeReasoningInRequest: false });
 
@@ -1427,8 +1456,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			effectiveForceDisableThinking,
 			userOptedIntoRoundTrip,
 			replayRequiredByProfile,
-			profileDefaultDisablesThinking,
+			thinkingMode,
+			diagnostic,
 		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
+		run.thinking(diagnostic);
 		const {
 			endpoint,
 			headers,
@@ -1520,9 +1551,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				: undefined;
 		let openaiApi: OpenaiApi;
 		try {
-			const suppressResponseThinking =
-				(modelConfiguration.thinkingMode === "disabled" && reasoningProfile.canDisableThinking) ||
-				(effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip);
+			const suppressResponseThinking = thinkingMode === "disabled" || policy.reasoningSupported === false;
 			openaiApi = new OpenaiApi({
 				thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
 				pendingThinkingTurn,
@@ -1540,11 +1569,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				genStudioModel,
 				options,
 				replayDecision.allowThinkingRoundTrip,
-				policy.providerMaxOutput ?? model.maxOutputTokens
+				policy.providerMaxOutput ?? model.maxOutputTokens,
+				{ profile: reasoningProfile, thinkingMode }
 			);
-			if (effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip) {
-				applyReasoningRequestControls(requestBody, reasoningProfile, { thinkingMode: "disabled" });
-			}
 			const replayPreservationControls = buildReplayPreservationRequestControls({
 				allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
 				profile: reasoningProfile,
@@ -1559,15 +1586,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			const requestInitiator = (options as { requestInitiator?: unknown }).requestInitiator;
 			const thinkingDisabled = requestBodyHasDisabledThinking(requestBody);
 			if (thinkingDisabled) {
-				const source =
-					modelConfiguration.thinkingMode === "disabled"
-						? "modelConfiguration"
-						: forceDisableThinking
-							? "safetyPattern"
-							: profileDefaultDisablesThinking
-								? "profileDefault"
-								: "requestBody";
-				logInfo(this.output, `Thinking disabled for request model=${sanitizeForLog(model.id, 120)} source=${source}`);
+				logInfo(
+					this.output,
+					`Thinking disabled for request model=${sanitizeForLog(model.id, 120)} source=${diagnostic.source}`
+				);
 			}
 			logDebug(
 				this.output,
@@ -1591,8 +1613,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					`roundTripReset=${replayDecision.resetThinkingHistory === true} ` +
 					`roundTripResetReason=${sanitizeForLog(replayDecision.resetReason ?? "none", 40)} ` +
 					`thinkingDisabled=${thinkingDisabled} ` +
-					`disablePatterns=${sanitizeForLog(disableThinkingPatterns.join(","), 300)} ` +
-					`roundTripPatterns=${sanitizeForLog(roundTripPatterns.join(","), 300)} ` +
+					`thinkingSource=${diagnostic.source} ` +
 					`assistantToolCalls=${thinkingSummary.assistantToolCallCount} ` +
 					`assistantReasoning=${thinkingSummary.assistantReasoningCount} ` +
 					`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
@@ -1647,11 +1668,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		policy: ResolvedModelPolicy,
 		run: RequestRun
 	): Promise<void> {
-		const {
-			route,
-			profile: reasoningProfile,
-			settings: { disabled: disableThinkingPatterns, enabledReplay: roundTripPatterns },
-		} = policy;
+		const { route, profile: reasoningProfile } = policy;
 		const converter = new AnthropicApi();
 		const { messages: anthropicMessages, system } = converter.convertInput(messages, {
 			includeReasoningInRequest: false,
@@ -1665,11 +1682,12 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const {
 			defaultRequestThinkingMode,
 			forceDisableThinking,
-			effectiveForceDisableThinking,
 			userOptedIntoRoundTrip,
 			replayRequiredByProfile,
-			profileDefaultDisablesThinking,
+			thinkingMode,
+			diagnostic,
 		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
+		run.thinking(diagnostic);
 		const {
 			endpoint,
 			headers,
@@ -1692,7 +1710,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			},
 			genStudioModel,
 			options,
-			policy.providerMaxOutput ?? model.maxOutputTokens
+			policy.providerMaxOutput ?? model.maxOutputTokens,
+			reasoningProfile
 		);
 		const signed = reasoningProfile.replayRisk === "anthropic-signed-best-effort";
 		const replayPreflight = applyAnthropicThinkingReplay({
@@ -1747,9 +1766,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				: undefined;
 		let anthropicApi: AnthropicApi;
 		try {
-			const suppressResponseThinking =
-				(modelConfiguration.thinkingMode === "disabled" && reasoningProfile.canDisableThinking) ||
-				(effectiveForceDisableThinking && !replayDecision.allowThinkingRoundTrip);
+			const suppressResponseThinking = thinkingMode === "disabled" || policy.reasoningSupported === false;
 			anthropicApi = new AnthropicApi({
 				requireSignedThinking: signed,
 				thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
@@ -1781,15 +1798,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			const requestInitiator = (options as { requestInitiator?: unknown }).requestInitiator;
 			const thinkingDisabled = requestBodyHasDisabledThinking(requestBody as unknown as Record<string, unknown>);
 			if (thinkingDisabled) {
-				const source =
-					modelConfiguration.thinkingMode === "disabled"
-						? "modelConfiguration"
-						: forceDisableThinking
-							? "safetyPattern"
-							: profileDefaultDisablesThinking
-								? "profileDefault"
-								: "requestBody";
-				logInfo(this.output, `Thinking disabled for request model=${sanitizeForLog(model.id, 120)} source=${source}`);
+				logInfo(
+					this.output,
+					`Thinking disabled for request model=${sanitizeForLog(model.id, 120)} source=${diagnostic.source}`
+				);
 			}
 			logDebug(
 				this.output,
@@ -1811,8 +1823,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					`roundTripMissingAssistantMessages=${replayPreflight.missingAssistantMessageIndexes.length} ` +
 					`roundTripConflictingAssistantMessages=${replayPreflight.conflictingAssistantMessageIndexes.length} ` +
 					`thinkingDisabled=${thinkingDisabled} ` +
-					`disablePatterns=${sanitizeForLog(disableThinkingPatterns.join(","), 300)} ` +
-					`roundTripPatterns=${sanitizeForLog(roundTripPatterns.join(","), 300)} ` +
+					`thinkingSource=${diagnostic.source} ` +
 					`assistantToolCalls=${thinkingSummary.assistantToolCallCount} ` +
 					`assistantReasoning=${thinkingSummary.assistantReasoningCount} ` +
 					`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
@@ -2483,6 +2494,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			longDecodeMaxTokens: cfg.get<number>("gemini.longDecodeMaxTokens", 0),
 			disabled: cfg.get("disableThinkingForModels", []),
 			explicit: cfg.inspect?.("disableThinkingForModels"),
+			currentRule: vscode.workspace.getConfiguration("genstudio").inspect?.("disableThinkingForModels"),
+			restored: this.legacyThinking?.restoredModels(),
 			replay: cfg.get("enableThinkingRoundTripForModels", []),
 		});
 		const toolConfig = JSON.stringify({
