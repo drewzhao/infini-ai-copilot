@@ -178,6 +178,9 @@ selection rules. To use multiple gateways, [add a deployment](#add-a-deployment-
   those values before moving trusted addresses and rules to **User Settings**.
 - `genstudio.modelDiscoveryTimeoutMs`: Full model-discovery timeout, including response-body download and parsing. Defaults to 15 seconds.
 - `genstudio.modelCacheTtlMs`: Model discovery cache TTL in milliseconds. Set `0` to refresh every request.
+- `genstudio.claudePromptCacheTtl` requests a prompt cache lifetime of `"5m"` (default) or `"1h"` for Claude
+  over Anthropic Messages only. It leaves model discovery and local reasoning replay unchanged.
+  You can [check cache writes and reads](#review-or-remove-local-usage-records) in diagnostics.
 - `genstudio.modelRoutes` sets protocol preferences for the default groups. The first matching `pattern`
   selects the `transport`. See [Routing and protocol switching](#routing-and-protocol-switching).
 - `genstudio.imageInputModels`: Force-enable image input for matching model IDs. Supports `*` wildcards.
@@ -560,12 +563,23 @@ data was unavailable. Gemini reports cache reads through `cachedContentTokenCoun
 For Claude over Anthropic Messages, the extension sorts tool definitions by name. If VS Code lists
 the same tools in a different order after a reload, the request still starts with the same definitions.
 The extension marks tools, system instructions and up to two recent user messages or tool results
-for prompt caching. You can check **Cache read share** to see how much input the service reused.
+for prompt caching. It preserves any cache breakpoints already in the request.
+
+If you often pause for more than five minutes between turns, open **User Settings**, search for
+`genstudio.claudePromptCacheTtl` and select `1h`. The extension sets `cache_control.ttl` to
+`"1h"` on the breakpoints it adds and sends `anthropic-beta: extended-cache-ttl-2025-04-11`.
+The default `"5m"` omits both the explicit TTL and this beta flag. One-hour writes may cost more.
+GenStudio pricing for these writes is unconfirmed.
 
 For any model using Anthropic Messages, open **GenStudio: Show Diagnostics** to compare a request
 with the last completed request for that model in the same chat. Check for changes to tools, tool choice,
 system instructions, reasoning settings or earlier messages. A question mark means the service did not
-report a usable count. Only Claude requests show a possible expiry after a gap of five minutes or more.
+report a usable count.
+
+For Claude, the report shows the requested TTL and how many tokens the service read from the cache.
+When the service provides a breakdown, you can also see how many tokens it wrote to each cache
+(5 minutes or 1 hour). Requesting an hour does not guarantee a cache hit throughout that hour.
+The time between requests alone cannot explain a miss.
 
 For example, if only new messages were appended and cache reads dropped to zero within seconds, the
 cause is still unknown. Use **GenStudio: Copy Diagnostic Report** to share the comparison and available

@@ -27,6 +27,9 @@ New replies can build up reasoning history. The extension cannot recover reasoni
 - Restore signed thinking from replies and tool calls on GenStudio Cloud for Claude Fable 5 and 5.1,
   Opus 5, Opus 4.6–4.8 and Sonnet 4.6 over Messages. These Claude 4 models now use adaptive thinking
   by default. The extension respects your choice to disable it.
+- Set `genstudio.claudePromptCacheTtl` to `"1h"` to request one-hour prompt caching for Claude over
+  Anthropic Messages. The default remains `"5m"`. Diagnostics show the requested lifetime, cache read
+  tokens and, when available, separate write counts for each lifetime.
 - Use `qwen4-max` with Agent tools. Chat Completions is the default and retains reasoning across turns.
   Messages and Responses are also available. Replay diagnostics now count plaintext Responses reasoning.
 - Review affected models before restoring recommended thinking settings for a legacy user rule.
