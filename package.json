@@ -443,6 +443,13 @@
 					"maximum": 120000,
 					"description": "%configuration.modelDiscoveryTimeoutMs.description%"
 				},
+				"genstudio.claudePromptCacheTtl": {
+					"type": "string",
+					"scope": "application",
+					"default": "5m",
+					"enum": ["5m", "1h"],
+					"description": "%configuration.claudePromptCacheTtl.description%"
+				},
 				"genstudio.modelCacheTtlMs": {
 					"type": "number",
 					"default": 300000,

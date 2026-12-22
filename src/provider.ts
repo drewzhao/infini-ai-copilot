@@ -17,7 +17,7 @@ import {
 } from "vscode";
 
 import { AnthropicApi, groupToolResults } from "./anthropic/anthropicApi";
-import { withPromptCaching } from "./anthropic/promptCaching";
+import { preparePromptCaching } from "./anthropic/promptCaching";
 import { cacheRead, MessagesCacheTracker } from "./anthropic/cacheDiagnostics";
 import type {
 	AnthropicContentBlock,
@@ -1780,7 +1780,17 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			if (replayDecision.allowThinkingRoundTrip)
 				requestBody.messages = signed ? requestMessages : groupToolResults(requestMessages);
 			// Place breakpoints on the final wire layout, after replay and parallel result grouping.
-			requestBody = withPromptCaching(requestBody);
+			const { body, requestedTtl } = preparePromptCaching(
+				requestBody,
+				getGenStudioConfiguration(vscode.workspace).get("claudePromptCacheTtl")
+			);
+			requestBody = body;
+			if (requestedTtl) run.requestedCacheTtl(requestedTtl);
+			if (requestedTtl === "1h") {
+				headers["anthropic-beta"] = [headers["anthropic-beta"], "extended-cache-ttl-2025-04-11"]
+					.filter(Boolean)
+					.join(",");
+			}
 			if (suppressResponseThinking) {
 				applyReasoningRequestControls(requestBody as unknown as Record<string, unknown>, reasoningProfile, {
 					thinkingMode: "disabled",
@@ -1842,6 +1852,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			const complete = anthropicApi.responseComplete && !run.outputLimited;
 			if (!complete) run.incomplete();
 			else if (!token.isCancellationRequested && cache === this.messagesCache) {
+				const usage = run.wire?.usage;
 				// Archive and SecretStorage latency must not delay the next tool call.
 				// The report commands await the archive queue before taking a snapshot.
 				void cache
@@ -1851,7 +1862,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 							body: requestBody,
 							start: run.attemptStartedAt,
 							end: Date.now(),
-							read: cacheRead(run.wire?.usage?.cachedTokens),
+							requestedTtl,
+							read: cacheRead(usage?.cachedTokens),
 						},
 						// A mode change can outrun the async replay-store reconfiguration.
 						!this.archive || getThinkingReplayStoreMode() === "memory" ? undefined : this.archive
@@ -1859,7 +1871,19 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					.then((observation) => {
 						if (cache !== this.messagesCache) return;
 						run.promptCache(observation);
-						logInfo(this.output, "Prompt cache " + JSON.stringify({ id: run.id, ...observation }));
+						logInfo(
+							this.output,
+							"Prompt cache " +
+								JSON.stringify({
+									id: run.id,
+									requestedTtl,
+									...observation,
+									readTokens: usage?.cachedTokens,
+									writeTokens: usage?.cacheWriteTokens,
+									write5mTokens: usage?.cacheWrite5mTokens,
+									write1hTokens: usage?.cacheWrite1hTokens,
+								})
+						);
 					})
 					.catch(() => {});
 			}

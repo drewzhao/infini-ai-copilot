@@ -232,12 +232,20 @@ describe("Window request diagnostics", () => {
 		const { history, report, select, writes } = setup();
 		const run = new RequestRun("claude");
 		run.route("claude", "anthropic");
+		run.requestedCacheTtl("1h");
 		run.begin("initial");
 		const wire = run.headers(200, new Headers())!;
 		wire.observe(
 			JSON.stringify({
 				type: "message_start",
-				message: { usage: { input_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 40 } },
+				message: {
+					usage: {
+						input_tokens: 10,
+						cache_read_input_tokens: 0,
+						cache_creation_input_tokens: 40,
+						cache_creation: { ephemeral_5m_input_tokens: 40, ephemeral_1h_input_tokens: 0 },
+					},
+				},
 			})
 		);
 		wire.observe(JSON.stringify({ type: "message_stop" }));
@@ -249,18 +257,21 @@ describe("Window request diagnostics", () => {
 			systemChanged: false,
 			settingsChanged: false,
 			gapMs: 1000,
-			pastDefaultTtl: false,
+			previousRequestedTtl: "5m",
+			pastRequestedTtl: false,
 		} as const;
 		history.add(run.finish());
 		run.promptCache(observation);
 		const line = () => report.requestLines(history.snapshot()).join("\n");
 		assert.match(line(), /Prompt cache read 0 \/ written 40.*Only new messages appended.*Reason unknown/);
+		assert.match(line(), /Requested cache TTL 1h.*Reported writes \(5m \/ 1h\) 40 \/ 0.*Previous requested TTL 5m/);
 		await select(0);
+		assert.equal(JSON.parse(writes[0]).request.requestedCacheTtl, "1h");
 		assert.deepEqual(JSON.parse(writes[0]).request.promptCache, observation);
-		run.promptCache({ ...observation, gapMs: 301000, pastDefaultTtl: true, toolsChanged: true });
+		run.promptCache({ ...observation, gapMs: 301000, pastRequestedTtl: true, toolsChanged: true });
 		assert.match(line(), /Tool definitions changed.*301s.*may have expired/);
 		assert.doesNotMatch(line(), /Reason unknown/);
-		run.promptCache({ ...observation, read: "unknown", gapMs: 301000, pastDefaultTtl: true });
+		run.promptCache({ ...observation, read: "unknown", gapMs: 301000, pastRequestedTtl: true });
 		assert.doesNotMatch(line(), /may have expired|Reason unknown/);
 	});
 	it("shows a long gap without assuming a cache lifetime for other Messages models", () => {

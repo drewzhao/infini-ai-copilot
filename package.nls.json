@@ -41,6 +41,7 @@
 	"configuration.delay.description": "Minimum time in milliseconds between the end of one chat request and the start of the next.",
 	"configuration.modelDiscoveryUrl.description": "Full URL for the model list. Usually ends in /v1/models.",
 	"configuration.modelDiscoveryTimeoutMs.description": "Maximum time in milliseconds for the complete model discovery response, including body parsing.",
+	"configuration.claudePromptCacheTtl.description": "Requested prompt cache lifetime for Claude over Anthropic Messages. Defaults to 5 minutes. Choosing 1 hour may increase cache write costs. Actual retention depends on the service.",
 	"configuration.modelCacheTtlMs.description": "How long to cache discovered models. Set 0 to refresh every request.",
 	"configuration.hiddenModels.description": "GenStudio provider filter: model IDs omitted before VS Code receives the provider list. This is separate from VS Code Manage Models visibility. Omitted models remain visible in the GenStudio Models view and can be included again there.",
 	"configuration.hiddenModelPatterns.description": "GenStudio provider filter: model ID patterns omitted before VS Code receives the provider list. This is separate from VS Code Manage Models visibility. Supports '*' wildcards and case-insensitive matching. Defaults omit image/video generation families such as vidu, seedream, seedance, image, diffusion, hailuo, and kling.",

@@ -28,13 +28,21 @@ const label = (r: RequestSummary) =>
 
 function cacheDetails(r: RequestSummary) {
 	const cache = r.promptCache;
-	if (!cache) return;
+	if (!cache && !r.requestedCacheTtl) return;
 	const usage = r.attempts.at(-1)?.stream?.usage;
-	const tokens = vscode.l10n.t(
-		"Prompt cache read {0} / written {1}",
-		usage?.cachedTokens ?? "?",
-		usage?.cacheWriteTokens ?? "?"
-	);
+	const tokens = [
+		r.requestedCacheTtl && vscode.l10n.t("Requested cache TTL {0}", r.requestedCacheTtl),
+		vscode.l10n.t("Prompt cache read {0} / written {1}", usage?.cachedTokens ?? "?", usage?.cacheWriteTokens ?? "?"),
+		(usage?.cacheWrite5mTokens !== undefined || usage?.cacheWrite1hTokens !== undefined) &&
+			vscode.l10n.t(
+				"Reported writes (5m / 1h) {0} / {1}",
+				usage?.cacheWrite5mTokens ?? "?",
+				usage?.cacheWrite1hTokens ?? "?"
+			),
+	]
+		.filter(Boolean)
+		.join(" · ");
+	if (!cache) return tokens;
 	if (cache.comparison !== "compared") {
 		const reason = {
 			no_session: vscode.l10n.t("No session ID"),
@@ -62,8 +70,13 @@ function cacheDetails(r: RequestSummary) {
 		tokens,
 		...changes,
 		vscode.l10n.t("Request interval {0}s", Math.floor(cache.gapMs / 1000)),
-		cache.read === "zero" && cache.pastDefaultTtl && vscode.l10n.t("Cache may have expired (5 min default)"),
-		cache.read === "zero" && !cache.pastDefaultTtl && unchanged && vscode.l10n.t("Reason unknown"),
+		cache.previousRequestedTtl &&
+			cache.previousRequestedTtl !== r.requestedCacheTtl &&
+			vscode.l10n.t("Previous requested TTL {0}", cache.previousRequestedTtl),
+		cache.read === "zero" &&
+			cache.pastRequestedTtl &&
+			vscode.l10n.t("Cache may have expired since the previous request"),
+		cache.read === "zero" && !cache.pastRequestedTtl && unchanged && vscode.l10n.t("Reason unknown"),
 	]
 		.filter(Boolean)
 		.join(" · ");

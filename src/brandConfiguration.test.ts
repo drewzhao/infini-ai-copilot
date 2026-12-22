@@ -43,6 +43,24 @@ function settings(entries: Record<string, Setting>, withInspect = true) {
 	return { config, writes };
 }
 
+describe("Claude prompt caching", () => {
+	it("allows only user settings to request longer retention", () => {
+		for (const globalValue of [undefined, "5m", "1h"]) {
+			const override = globalValue === "1h" ? "5m" : "1h";
+			const { config } = settings({
+				"genstudio.claudePromptCacheTtl": {
+					defaultValue: "5m",
+					globalValue,
+					workspaceValue: override,
+					workspaceFolderValue: override,
+				},
+				"infiniai.claudePromptCacheTtl": { globalValue: override },
+			});
+			assert.equal(config.get("claudePromptCacheTtl"), globalValue ?? "5m");
+		}
+	});
+});
+
 describe("Gemini long decode", () => {
 	it("requires user opt-in and ignores workspace or legacy limits", () => {
 		const option = "gemini.longDecodeMaxTokens";
