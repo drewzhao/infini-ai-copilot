@@ -6,6 +6,7 @@ import { signatureOmissionCounts } from "./replayDiagnostics";
 import {
 	comparePrefix,
 	prunePrefixes,
+	safeCacheRequest,
 	type PrefixRecord,
 	type PrefixInput,
 	type PromptCacheObservation,
@@ -61,6 +62,7 @@ function snapshot(r: RequestSummary): RequestSummary {
 		...pick(r, "kind", "extensionVersion", "vscodeVersion", "id", "startedAt", "durationMs"),
 		...pick(r, "model", "protocol", "outcome", "errorCode", "omittedAttempts", "requestedCacheTtl"),
 		thinking: r.thinking && diagnosticThinking(r.thinking, r.model),
+		cacheRequest: safeCacheRequest(r.cacheRequest),
 		attempts: r.attempts.map((a) => ({
 			...pick(a, "attempt", "trigger", "startedAt", "durationMs", "headersMs", "httpStatus", "trace"),
 			...pick(a, "errorCode", "retryDecision", "outcome"),

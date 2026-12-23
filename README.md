@@ -1,19 +1,14 @@
 # GenStudio Provider for Copilot
 
-[简体中文](README.zh.md) · [What’s new in 0.7.4](CHANGELOG.md) · 2026-12-22
+[简体中文](README.zh.md) · [What’s new in 0.7.5](CHANGELOG.md) · 2026-12-23
 
 Use your GenStudio API key to chat with a model in VS Code or ask an Agent to work with your project files.
 For [supported models](#thinking-mode), the extension can restore reasoning from replies and tool calls when
 you reopen the same chat after restarting VS Code. No system environment variables are required.
 
-**New in 0.7.4** · On GenStudio Cloud, more DeepSeek and MiMo models now
-[restore reasoning](#thinking-mode) for ordinary replies and tool calls after restart.
-The model picker and requests use the same settings. When a legacy setting disables
-thinking, you can review affected models before restoring the recommended defaults.
-
-For any model using Anthropic Messages, use **GenStudio: Show Diagnostics** to check replay
-counts separately for ordinary replies and tool calls and to
-[check what changed between requests](#review-or-remove-local-usage-records).
+**New in 0.7.5** · For chats using Anthropic Messages, **GenStudio: Show Diagnostics** explains
+how a new chat can already have a cache hit. **GenStudio: Copy Diagnostic Report** now includes
+[where the extension placed cache breakpoints](#review-or-remove-local-usage-records).
 
 See [upgrade instructions](#upgrade-from-an-older-version) for existing installations.
 
@@ -576,6 +571,10 @@ with the last completed request for that model in the same chat. Check for chang
 system instructions, reasoning settings or earlier messages. A question mark means the service did not
 report a usable count.
 
+For example, a new chat may show a cache read even when there is no earlier request to compare.
+The service may have reused a matching prompt from another chat. The read count alone cannot
+identify which chat populated the cache.
+
 For Claude, the report shows the requested TTL and how many tokens the service read from the cache.
 When the service provides a breakdown, you can also see how many tokens it wrote to each cache
 (5 minutes or 1 hour). Requesting an hour does not guarantee a cache hit throughout that hour.
@@ -583,7 +582,10 @@ The time between requests alone cannot explain a miss.
 
 For example, if only new messages were appended and cache reads dropped to zero within seconds, the
 cause is still unknown. Use **GenStudio: Copy Diagnostic Report** to share the comparison and available
-trace IDs with support.
+trace IDs with support. For Messages chats, `request.cacheRequest` lists the breakpoint locations
+in order. Two `user` entries mean that two user content blocks have cache markers. The report also
+shows whether the HTTP `session-id` header and the `metadata.user_id` field were present. It omits
+both values.
 
 For comparisons across reloads, the extension encrypts fingerprints, timestamps and message counts locally
 for up to 50 sessions. It discards records aged 24 hours or more on activation, read or write. These records

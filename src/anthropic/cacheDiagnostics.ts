@@ -4,6 +4,50 @@ import type { DiagnosticArchive } from "../diagnosticArchive";
 import { isClaudeModel } from "./promptCaching";
 import type { AnthropicRequestBody, CacheControl, PromptCacheTtl } from "./anthropicTypes";
 
+const locations = ["top_level", "tools", "system", "user", "assistant"] as const;
+type CacheLocation = (typeof locations)[number];
+export interface MessagesCacheRequest {
+	sessionIdHeader: "present" | "absent";
+	metadataUserId: "present" | "absent";
+	breakpoints: CacheLocation[];
+}
+
+// Read only the final wire layout. A property inside a tool schema or argument
+// named cache_control is not a breakpoint. Keep duplicate locations in order.
+export function describeCacheRequest(body: AnthropicRequestBody, hasSessionHeader: boolean): MessagesCacheRequest {
+	const breakpoints: CacheLocation[] = [];
+	if (body.cache_control) breakpoints.push("top_level");
+	for (const tool of body.tools ?? []) if (tool.cache_control) breakpoints.push("tools");
+	if (Array.isArray(body.system)) {
+		for (const block of body.system) if (block.cache_control) breakpoints.push("system");
+	}
+	for (const message of body.messages) {
+		if (!Array.isArray(message.content)) continue;
+		for (const block of message.content) {
+			if ("cache_control" in block && block.cache_control) breakpoints.push(message.role);
+		}
+	}
+	return {
+		sessionIdHeader: hasSessionHeader ? "present" : "absent",
+		metadataUserId: body.metadata?.user_id !== undefined ? "present" : "absent",
+		breakpoints,
+	};
+}
+
+// Rebuild from an allowlist at both the archive and clipboard boundaries.
+export function safeCacheRequest(value?: MessagesCacheRequest): MessagesCacheRequest | undefined {
+	if (!value) return;
+	const { sessionIdHeader, metadataUserId, breakpoints } = value;
+	if (
+		(sessionIdHeader !== "present" && sessionIdHeader !== "absent") ||
+		(metadataUserId !== "present" && metadataUserId !== "absent") ||
+		!Array.isArray(breakpoints) ||
+		!breakpoints.every((location) => locations.includes(location))
+	)
+		return;
+	return { sessionIdHeader, metadataUserId, breakpoints: [...breakpoints] };
+}
+
 /** Only these observations leave the comparison. They do not identify a cache server or prove eviction. */
 export type PromptCacheObservation = { read: "hit" | "zero" | "unknown" } & (
 	| { comparison: "no_session" | "no_baseline" | "overlap" | "unavailable" }

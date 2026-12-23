@@ -18,7 +18,7 @@ import {
 
 import { AnthropicApi, groupToolResults } from "./anthropic/anthropicApi";
 import { preparePromptCaching } from "./anthropic/promptCaching";
-import { cacheRead, MessagesCacheTracker } from "./anthropic/cacheDiagnostics";
+import { cacheRead, describeCacheRequest, MessagesCacheTracker } from "./anthropic/cacheDiagnostics";
 import type {
 	AnthropicContentBlock,
 	AnthropicMessage,
@@ -1843,6 +1843,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					`assistantToolCallsMissingReasoning=${thinkingSummary.assistantToolCallMissingReasoningCount}`
 			);
 			finish = snapshot(requestBody.messages, requestBody);
+			run.cacheRequest(describeCacheRequest(requestBody, headers["session-id"] !== undefined));
 			anthropicApi.startTiming();
 			const response = await this.postJsonWithRetry(run, endpoint, headers, requestBody, token);
 			if (!response.body) {

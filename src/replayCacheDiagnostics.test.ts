@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
 	cacheRead,
+	describeCacheRequest,
 	MessagesCacheTracker,
 	comparePrefix,
 	prunePrefixes,
@@ -46,6 +47,22 @@ function input(start: number, scopeKey = "memory:session-one"): PrefixInput {
 }
 
 describe("Messages cache diagnostics", () => {
+	it("counts only wire breakpoints and leaves tool arguments, reasoning and content untouched", () => {
+		const { body } = input(1);
+		const marker = { type: "ephemeral" } as const;
+		body.cache_control = marker;
+		body.tools![0].cache_control = marker;
+		body.messages.push({ role: "assistant", content: [{ type: "text", text: "private", cache_control: marker }] });
+		const before = JSON.stringify(body);
+		assert.deepEqual(describeCacheRequest(body, true), {
+			sessionIdHeader: "present",
+			metadataUserId: "absent",
+			breakpoints: ["top_level", "tools", "user", "assistant"],
+		});
+		assert.equal(JSON.stringify(body), before);
+		assert.deepEqual(describeCacheRequest({ model: "model", messages: [] }, false).breakpoints, []);
+	});
+
 	it("compares any Messages model without inferring a Claude cache lifetime", () => {
 		for (const model of ["glm-5.3", "kimi-k3", "minimax-m4", "deepseek-v4.1-flash-1214", "custom-model"]) {
 			const records: PrefixRecord[] = [];

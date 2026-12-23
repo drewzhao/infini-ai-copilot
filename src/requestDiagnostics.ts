@@ -1,4 +1,4 @@
-import type { PromptCacheObservation } from "./anthropic/cacheDiagnostics";
+import type { MessagesCacheRequest, PromptCacheObservation } from "./anthropic/cacheDiagnostics";
 import type { PromptCacheTtl } from "./anthropic/anthropicTypes";
 import { formatGatewayTraceContext } from "./gatewayTrace";
 import { randomUUID } from "crypto";
@@ -115,6 +115,7 @@ export interface RequestSummary {
 	attempts: Attempt[];
 	omittedAttempts: number;
 	thinking?: ThinkingDiagnostic;
+	cacheRequest?: MessagesCacheRequest;
 	promptCache?: PromptCacheObservation;
 	requestedCacheTtl?: PromptCacheTtl;
 	replay?: Pick<
@@ -249,6 +250,9 @@ export class RequestRun {
 	}
 	requestedCacheTtl(ttl: PromptCacheTtl) {
 		this.summary.requestedCacheTtl = ttl;
+	}
+	cacheRequest(request: MessagesCacheRequest) {
+		this.summary.cacheRequest = request;
 	}
 	promptCache(observation: PromptCacheObservation) {
 		this.summary.promptCache = observation;

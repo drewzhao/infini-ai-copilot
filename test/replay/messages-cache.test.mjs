@@ -68,6 +68,11 @@ test("Messages cache baselines follow the selected route and survive reopening e
 			assert.equal(body.model, id);
 			const record = (await session.provider.getRequestHistory()).recent[0];
 			assert.equal(record.requestedCacheTtl, undefined, id);
+			assert.deepEqual(record.cacheRequest, {
+				sessionIdHeader: "present",
+				metadataUserId: "absent",
+				breakpoints: ["system", "user"],
+			});
 			return { body, parts, cache: record.promptCache };
 		} finally {
 			session.dispose();

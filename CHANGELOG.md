@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.5] - 2026-12-23
+
+### Changed
+
+- **GenStudio: Show Diagnostics** now explains why it cannot compare two Anthropic Messages
+  requests in the same chat. If the service reports a cache read before the extension has a
+  local comparison, the report explains that another chat may have populated the cache.
+- **GenStudio: Copy Diagnostic Report** now lists the cache breakpoint locations for Messages
+  chats and indicates whether the HTTP `session-id` header and `metadata.user_id` were present.
+  The report omits both values. These details also survive a reload for saved failures.
+- Added regression coverage for Claude requests across chats and provider reloads. The extension
+  keeps the same request format, cache lifetimes and session handling. No settings changes are needed.
+
 ## [0.7.4] - 2026-12-22
 
 **Upgrading from 0.7.3?** Reload each open VS Code window. Keep your provider groups and API keys.

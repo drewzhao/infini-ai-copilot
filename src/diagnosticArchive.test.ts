@@ -73,6 +73,13 @@ describe("Local diagnostic archive", () => {
 		const run = new RequestRun("claude-example");
 		run.route("claude-example", "anthropic");
 		run.requestedCacheTtl("1h");
+		const cacheRequest = {
+			sessionIdHeader: "present",
+			metadataUserId: "absent",
+			breakpoints: ["tools", "system", "user", "user"],
+		} satisfies NonNullable<RequestSummary["cacheRequest"]>;
+		const untrusted = { ...cacheRequest, sessionId: "private" };
+		run.cacheRequest(untrusted);
 		run.begin("initial");
 		const usage = {
 			cache_read_input_tokens: 0,
@@ -84,6 +91,7 @@ describe("Local diagnostic archive", () => {
 		await open().add(run.finish());
 		const [restored] = await open().load();
 		assert.equal(restored.requestedCacheTtl, "1h");
+		assert.deepEqual(restored.cacheRequest, cacheRequest);
 		assert.deepEqual(restored.attempts[0].stream?.usage, {
 			cachedTokens: 0,
 			cacheWriteTokens: 17,
