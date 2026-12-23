@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,4 +95,77 @@ test("cloud requests isolate anonymous affinity by conversation and model across
 		assert.equal(session, null);
 		assert.equal(cache, undefined);
 	}
+});
+
+test("Claude Messages keeps session identity out of the cacheable request body", async (t) => {
+	const id = "claude-sonnet-5-5";
+	const workspace = await mkdtemp(join(tmpdir(), "genstudio-claude-affinity-"));
+	t.after(() => rm(workspace, { recursive: true, force: true }));
+	const key = randomBytes(32);
+	const chats = [randomUUID(), randomUUID(), randomUUID()];
+	const sent = [];
+	t.mock.method(host.workspace, "getConfiguration", () => ({ get: (_, fallback) => fallback, inspect: () => ({}) }));
+	t.mock.method(globalThis, "fetch", async (url, init) => {
+		if (init.method === "GET")
+			return Response.json({
+				object: "list",
+				data: [{ id, object: "model", model_type: "大语言模型", supported_protocols: ["messages"] }],
+			});
+		assert.equal(url, "https://cloud.infini-ai.com/maas/v1/messages");
+		const headers = new Headers(init.headers);
+		const wire = JSON.stringify([...headers]) + init.body;
+		for (const chat of chats) assert.ok(!wire.includes(chat));
+		sent.push({ session: headers.get("session-id"), body: init.body });
+		return new Response(messagesFixture({ empty: true, answer: "OK" }), {
+			headers: { "Content-Type": "text/event-stream" },
+		});
+	});
+
+	const { System, User } = host.LanguageModelChatMessageRole;
+	const message = (role, value) => ({ role, content: [new host.LanguageModelTextPart(value)] });
+	const tools = ["read_record", "list_records"].map((name) => ({
+		name,
+		description: "Find records",
+		inputSchema: { type: "object", properties: {} },
+	}));
+	async function firstTurn(conversationId, prompt = "Review the records.") {
+		const session = await host.openProvider({ workspace, key, baseUrl: "http://127.0.0.1:1" });
+		const before = sent.length;
+		try {
+			await session.provider.provideLanguageModelChatResponse(
+				session.models.find((m) => m.id === id),
+				[message(System, "Use the supplied records."), message(User, prompt)],
+				{
+					modelOptions: { _conversationId: conversationId, _enableThinking: true },
+					tools,
+					toolMode: host.LanguageModelChatToolMode.Auto,
+				},
+				{ report() {} },
+				session.token
+			);
+			assert.equal(sent.length, before + 1);
+			return sent.at(-1);
+		} finally {
+			session.dispose();
+		}
+	}
+
+	const first = await firstTurn(chats[0]);
+	const next = await firstTurn(chats[1]);
+	const changed = await firstTurn(chats[2], "Assess the records.");
+	for (const request of [first, next, changed]) assert.match(request.session, /^[a-f0-9]{32}$/);
+	assert.equal(new Set([first.session, next.session, changed.session]).size, 3);
+	assert.equal(next.body, first.body);
+	assert.deepEqual(await firstTurn(chats[0]), first);
+	assert.deepEqual(await firstTurn(undefined), { session: null, body: first.body });
+
+	const body = JSON.parse(first.body);
+	assert.equal(body.model, id);
+	assert.equal(body.metadata, undefined);
+	const user = body.messages[0].content[0];
+	for (const block of [body.tools.at(-1), body.system.at(-1), user])
+		assert.deepEqual(block.cache_control, { type: "ephemeral" });
+	assert.equal(user.text, "Review the records.");
+	user.text = "Assess the records.";
+	assert.equal(changed.body, JSON.stringify(body));
 });
