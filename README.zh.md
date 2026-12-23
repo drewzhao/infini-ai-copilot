@@ -1,14 +1,12 @@
 # GenStudio Provider for Copilot
 
-[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.4 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md) · 2026-12-22
+[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.5 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md) · 2026-12-23
 
 在 VS Code 中添加 GenStudio API Key 后，您可以在 Chat 中向模型提问，也可以让 Agent 读取和修改项目文件。
 
 重启 VS Code 后，您可以打开原来的对话继续工作。使用[支持推理回传的模型](#为思考模型避免-http-400)时，扩展会把与此前回复和工具调用相匹配的推理内容发回模型，无需设置系统环境变量。
 
-**0.7.4 更新**　通过 GenStudio 公有云接入的更多 DeepSeek 和 MiMo 模型支持在重启后[回传普通回复和工具调用的推理内容](#为思考模型避免-http-400)。模型选择器和实际请求采用同一套设置。如果旧配置关闭了思考模式，您可以先查看受影响的模型，再决定是否恢复推荐设置。
-
-通过 Anthropic Messages 接入的所有模型都支持缓存诊断。运行 **GenStudio: 查看诊断信息**，可以分别查看普通回复和工具调用的推理回传轮数，还能[查看两次请求之间有哪些变化](#查看本地用量)。已安装旧版的用户请参见[从旧版本升级](#从旧版本升级)。
+**0.7.5 更新**　通过 Anthropic Messages 接入时，运行 **GenStudio: 查看诊断信息**，可以了解为什么新对话也可能命中缓存。运行 **GenStudio: 复制排障信息**，还可以[查看缓存标记的位置](#查看本地用量)。已安装旧版的用户请参见[从旧版本升级](#从旧版本升级)。
 
 ## 文档导航
 
@@ -364,9 +362,13 @@ Token 数量来自服务端返回的用量。缺失的数据会单独标记。�
 
 通过 Anthropic Messages 使用任意模型时，运行 **GenStudio: 查看诊断信息**，找到对应的请求。扩展会与同一会话中该模型上次完成的请求进行比对，列出工具定义、工具选择方式、系统指令、推理设置和历史消息的变化。问号表示服务端未提供可用的计数。
 
+例如，刚开始新对话时，扩展提示本会话暂无可比较的上次请求，缓存读取量却大于 0。这两项数据可以同时出现。服务端可能复用了其他对话中相同的提示词前缀。仅凭读取量无法判断缓存来自哪次对话。
+
 使用 Claude 时，您还可以查看请求的缓存时长和缓存读取量。如果服务端返回了写入明细，报告会分别显示写入 5 分钟和 1 小时缓存的 Token 数。请求缓存 1 小时并不保证在此期间一定能命中缓存。仅凭两次请求的间隔也无法判断未命中的原因。
 
 例如，两次请求只隔了几秒，扩展仅追加了新消息，缓存读取量却降到 0。此时单凭客户端记录还无法确定原因。运行 **GenStudio: 复制排障信息**，可以将比对结果和服务端返回的 Trace ID（如有）一起提供给技术支持。
+
+对于 Messages 对话，排障信息中的 `request.cacheRequest` 按顺序列出缓存标记的位置。例如，出现两次 `user` 表示有两个用户消息内容块带有缓存标记。排障信息还会显示请求是否包含 HTTP 请求头 `session-id` 和请求体字段 `metadata.user_id`，并省略两者的值。
 
 为方便重载窗口后继续比对，扩展会在本机加密保存最多 50 个会话的请求指纹、时间和消息条数。比对记录不含提示词原文或签名。扩展在启动、读取或写入时清理满 24 小时的记录。选择仅在内存中保存推理历史后，扩展只在当前窗口内比对。
 
