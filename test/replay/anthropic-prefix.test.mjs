@@ -85,6 +85,11 @@ test("discovered Claude model keeps the Messages prefix across provider reloads"
 	const { body: reloaded } = await request([list, read]);
 	assert.equal(beta, null);
 	assert.equal(record.requestedCacheTtl, "5m");
+	assert.deepEqual(record.cacheRequest, {
+		sessionIdHeader: "present",
+		metadataUserId: "absent",
+		breakpoints: ["tools", "system", "user", "user"],
+	});
 	await t.test("both system messages survive in order with an ephemeral breakpoint", () => {
 		for (const body of [first, reloaded]) {
 			assert.ok(Array.isArray(body.system), "missing top-level system blocks");
@@ -143,6 +148,7 @@ test("discovered Claude model keeps the Messages prefix across provider reloads"
 		}
 		assert.deepEqual(extended.body, expected);
 		assert.equal(extended.record.requestedCacheTtl, "1h");
+		assert.deepEqual(extended.record.cacheRequest, record.cacheRequest);
 		const reported = extended.record.attempts.at(-1).stream.usage;
 		assert.equal(reported.cachedTokens, 512);
 		assert.equal(reported.cacheWrite5mTokens, 128);

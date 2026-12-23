@@ -144,6 +144,12 @@ test("Claude Messages keeps session identity out of the cacheable request body",
 				session.token
 			);
 			assert.equal(sent.length, before + 1);
+			const record = (await session.provider.getRequestHistory()).recent[0];
+			assert.deepEqual(record.cacheRequest, {
+				sessionIdHeader: conversationId ? "present" : "absent",
+				metadataUserId: "absent",
+				breakpoints: ["tools", "system", "user"],
+			});
 			return sent.at(-1);
 		} finally {
 			session.dispose();

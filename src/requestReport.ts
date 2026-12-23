@@ -1,4 +1,5 @@
 import * as vscode from "vscode";
+import { safeCacheRequest } from "./anthropic/cacheDiagnostics";
 import {
 	diagnosticThinking,
 	type RequestHistory,
@@ -178,6 +179,7 @@ export async function copyDiagnosticReport(record: RequestSummary, version: stri
 	// Preserve the versions that produced the failure even after an update.
 	const { extensionVersion = version, vscodeVersion = vscode.version, ...request } = record;
 	if (request.thinking) request.thinking = diagnosticThinking(request.thinking, request.model);
+	if (request.cacheRequest) request.cacheRequest = safeCacheRequest(request.cacheRequest);
 	try {
 		await vscode.env.clipboard.writeText(JSON.stringify({ extensionVersion, vscodeVersion, request }, null, 2));
 	} catch {

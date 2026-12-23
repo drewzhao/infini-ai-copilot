@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { describeCacheRequest } from "./anthropic/cacheDiagnostics";
 import { RequestHistory, RequestRun, type RequestSummary } from "./requestDiagnostics";
 
 function setup() {
@@ -227,6 +228,36 @@ describe("Window request diagnostics", () => {
 		const saved = report.requestLines({ recent: [], failures: [previous] }).join("\n");
 		assert.match(saved, /Replies without tools are outside the replay scope.*Tool turns: 1/);
 		assert.doesNotMatch(saved, /Tool turns: 1\/1|excluded/);
+	});
+	it("copies only the observed Messages header and metadata presence and cache marker locations", async () => {
+		const { history, select, writes } = setup();
+		const run = new RequestRun("claude-example");
+		run.route("claude-example", "anthropic");
+		const marker = { type: "ephemeral" } as const;
+		const request = describeCacheRequest(
+			{
+				model: "claude-example",
+				metadata: { user_id: "private user" },
+				system: [{ type: "text", text: "private instructions", cache_control: marker }],
+				messages: [{ role: "user", content: [{ type: "text", text: "private prompt", cache_control: marker }] }],
+			},
+			false
+		);
+		run.cacheRequest(request);
+		run.begin("initial");
+		run.headers(400, new Headers());
+		history.add(run.finish(new Error("private error")));
+		Object.assign(request, { sessionId: "private id" });
+		await select(0);
+		assert.deepEqual(JSON.parse(writes[0]).request.cacheRequest, {
+			sessionIdHeader: "absent",
+			metadataUserId: "present",
+			breakpoints: ["system", "user"],
+		});
+		assert.doesNotMatch(writes[0], /private/);
+		Object.assign(request, { breakpoints: ["private content"] });
+		await select(0);
+		assert.doesNotMatch(writes[1], /private|cacheRequest/);
 	});
 	it("reports zero reads without guessing a cache miss cause or exposing request data", async () => {
 		const { history, report, select, writes } = setup();
