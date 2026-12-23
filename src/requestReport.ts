@@ -46,11 +46,16 @@ function cacheDetails(r: RequestSummary) {
 	if (!cache) return tokens;
 	if (cache.comparison !== "compared") {
 		const reason = {
-			no_session: vscode.l10n.t("No session ID"),
-			no_baseline: vscode.l10n.t("No earlier request on record"),
+			no_session: vscode.l10n.t("No session ID available to compare request prefixes"),
+			no_baseline: vscode.l10n.t("No earlier request available for comparison in this chat"),
 			overlap: vscode.l10n.t("Requests overlapped"),
 			unavailable: vscode.l10n.t("Comparison unavailable"),
 		}[cache.comparison];
+		// Local history can be missing after a reload or cleanup. A cache read
+		// alone cannot identify the chat that populated the server's cache.
+		if (cache.comparison === "no_baseline" && cache.read === "hit") {
+			return [tokens, reason, vscode.l10n.t("The service may have reused cached input from another chat")].join(" · ");
+		}
 		return [tokens, reason].join(" · ");
 	}
 	const changes = [
@@ -77,7 +82,10 @@ function cacheDetails(r: RequestSummary) {
 		cache.read === "zero" &&
 			cache.pastRequestedTtl &&
 			vscode.l10n.t("Cache may have expired since the previous request"),
-		cache.read === "zero" && !cache.pastRequestedTtl && unchanged && vscode.l10n.t("Reason unknown"),
+		cache.read === "zero" &&
+			!cache.pastRequestedTtl &&
+			unchanged &&
+			vscode.l10n.t("The extension could not determine why the cache was missed"),
 	]
 		.filter(Boolean)
 		.join(" · ");

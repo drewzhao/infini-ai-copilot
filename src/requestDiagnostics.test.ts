@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { describeCacheRequest } from "./anthropic/cacheDiagnostics";
+import { cacheRead, describeCacheRequest } from "./anthropic/cacheDiagnostics";
 import { RequestHistory, RequestRun, type RequestSummary } from "./requestDiagnostics";
 
 function setup() {
@@ -229,6 +229,34 @@ describe("Window request diagnostics", () => {
 		assert.match(saved, /Replies without tools are outside the replay scope.*Tool turns: 1/);
 		assert.doesNotMatch(saved, /Tool turns: 1\/1|excluded/);
 	});
+	it("distinguishes a missing local comparison from zero or unknown server cache reads", () => {
+		const { report } = setup();
+		function line(comparison: "no_baseline" | "no_session" | "overlap" | "unavailable", read?: number) {
+			const run = new RequestRun("claude-example");
+			run.route("claude-example", "anthropic");
+			run.begin("initial");
+			const wire = run.headers(200, new Headers())!;
+			const usage = { cache_read_input_tokens: read, cache_creation_input_tokens: 12 };
+			wire.observe(JSON.stringify({ type: "message_start", message: { usage } }));
+			wire.observe(JSON.stringify({ type: "message_stop" }));
+			run.promptCache({ comparison, read: cacheRead(read) });
+			return report.requestLines({ recent: [run.finish()], failures: [] }).join("\n");
+		}
+		assert.match(
+			line("no_baseline", 6045),
+			/Prompt cache read 6045 \/ written 12.*No earlier request available for comparison in this chat.*may have reused cached input from another chat/
+		);
+		assert.match(line("no_session", 123), /read 123 .*No session ID available to compare request prefixes/);
+		assert.match(line("no_baseline"), /read \? \/ written 12/);
+		for (const detail of [
+			line("no_baseline", 0),
+			line("no_baseline"),
+			line("no_session", 123),
+			line("overlap", 123),
+			line("unavailable", 123),
+		])
+			assert.doesNotMatch(detail, /another chat|why the cache was missed/);
+	});
 	it("copies only the observed Messages header and metadata presence and cache marker locations", async () => {
 		const { history, select, writes } = setup();
 		const run = new RequestRun("claude-example");
@@ -294,16 +322,16 @@ describe("Window request diagnostics", () => {
 		history.add(run.finish());
 		run.promptCache(observation);
 		const line = () => report.requestLines(history.snapshot()).join("\n");
-		assert.match(line(), /Prompt cache read 0 \/ written 40.*Only new messages appended.*Reason unknown/);
+		assert.match(line(), /Prompt cache read 0 \/ written 40.*Only new messages appended.*why the cache was missed/);
 		assert.match(line(), /Requested cache TTL 1h.*Reported writes \(5m \/ 1h\) 40 \/ 0.*Previous requested TTL 5m/);
 		await select(0);
 		assert.equal(JSON.parse(writes[0]).request.requestedCacheTtl, "1h");
 		assert.deepEqual(JSON.parse(writes[0]).request.promptCache, observation);
 		run.promptCache({ ...observation, gapMs: 301000, pastRequestedTtl: true, toolsChanged: true });
 		assert.match(line(), /Tool definitions changed.*301s.*may have expired/);
-		assert.doesNotMatch(line(), /Reason unknown/);
+		assert.doesNotMatch(line(), /why the cache was missed/);
 		run.promptCache({ ...observation, read: "unknown", gapMs: 301000, pastRequestedTtl: true });
-		assert.doesNotMatch(line(), /may have expired|Reason unknown/);
+		assert.doesNotMatch(line(), /may have expired|why the cache was missed/);
 	});
 	it("shows a long gap without assuming a cache lifetime for other Messages models", () => {
 		const { history, report } = setup();
@@ -324,7 +352,7 @@ describe("Window request diagnostics", () => {
 		});
 		history.add(run.finish());
 		const line = report.requestLines(history.snapshot()).join("\n");
-		assert.match(line, /Prompt cache read 0 \/ written \?.*480s.*Reason unknown/);
+		assert.match(line, /Prompt cache read 0 \/ written \?.*480s.*why the cache was missed/);
 		assert.doesNotMatch(line, /may have expired/);
 	});
 	it("distinguishes a provider stream error from a model returning the wrong simulated tool", () => {
