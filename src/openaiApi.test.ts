@@ -276,7 +276,7 @@ describe("OpenaiApi.prepareRequestBody thinking-mode guard", () => {
 		}
 	});
 
-	it("keeps the selected effort for verified replay and honors explicit pattern disables", () => {
+	it("keeps the selected effort and honors disable patterns only for toggleable models", () => {
 		for (const model of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
 			const prepare = (disableThinkingForModels: string[], replaySafe: boolean) => {
 				const { openai, withVscode } = loadOpenaiApi({ disableThinkingForModels });
@@ -294,13 +294,17 @@ describe("OpenaiApi.prepareRequestBody thinking-mode guard", () => {
 				);
 			};
 			const enabled = prepare([], true);
-			assert.deepEqual(enabled.thinking, { type: "enabled" }, model);
 			assert.equal(enabled.reasoning_effort, "high", model);
 			assert.equal(enabled.tool_choice, "required", model);
 			const disabled = prepare([model], true);
-			assert.deepEqual(disabled.thinking, { type: "disabled" }, model);
-			assert.equal(disabled.reasoning_effort, undefined, model);
-			if (model.startsWith("deepseek")) {
+			if (model === "kimi-k3.1-pro") {
+				assert.equal(enabled.thinking, undefined);
+				assert.equal(disabled.thinking, undefined);
+				assert.equal(disabled.reasoning_effort, "high");
+			} else {
+				assert.deepEqual(enabled.thinking, { type: "enabled" });
+				assert.deepEqual(disabled.thinking, { type: "disabled" });
+				assert.equal(disabled.reasoning_effort, undefined);
 				assert.deepEqual(prepare([], false).thinking, { type: "disabled" });
 				assert.deepEqual(prepare(["deepseek-v4*"], true).thinking, { type: "disabled" });
 			}

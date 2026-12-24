@@ -58,19 +58,36 @@ describe("model configuration schema", () => {
 		assert.deepEqual(schema.properties.thinkingMode.enum, ["unset", "disabled", "enabled"]);
 	});
 
-	it("offers optional effort choices for K3.1 Pro and Flash 1214 without forcing an effort", () => {
-		for (const id of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
-			const schema = buildGenStudioModelConfigurationSchema(modelInfo({ id }), 8192);
-			assert.deepEqual(schema.properties.thinkingMode.enum, ["unset", "disabled", "enabled"]);
-			assert.deepEqual(schema.properties.reasoningEffort.enum, ["unset", "low", "medium", "high", "max"]);
-			assert.equal(schema.properties.reasoningEffort.default, "unset");
-			const body: Record<string, unknown> = { model: id };
-			applyOpenAIModelConfiguration(body, { thinkingMode: "enabled" }, undefined, { useDefaultReasoningEffort: true });
-			assert.deepEqual({ ...body }, { model: id, thinking: { type: "enabled" } });
-			applyOpenAIModelConfiguration(body, { thinkingMode: "enabled", reasoningEffort: "high" });
-			assert.equal(body.reasoning_effort, "high");
-			applyOpenAIModelConfiguration(body, { thinkingMode: "disabled", reasoningEffort: "high" });
-			assert.deepEqual(body, { model: id, thinking: { type: "disabled" } });
+	it("offers optional effort choices for Flash 1214 without forcing an effort", () => {
+		const id = "deepseek-v4.1-flash-1214";
+		const schema = buildGenStudioModelConfigurationSchema(modelInfo({ id }), 8192);
+		assert.deepEqual(schema.properties.thinkingMode.enum, ["unset", "disabled", "enabled"]);
+		assert.deepEqual(schema.properties.reasoningEffort.enum, ["unset", "low", "medium", "high", "max"]);
+		assert.equal(schema.properties.reasoningEffort.default, "unset");
+		const body: Record<string, unknown> = { model: id };
+		applyOpenAIModelConfiguration(body, { thinkingMode: "enabled" }, undefined, { useDefaultReasoningEffort: true });
+		assert.deepEqual({ ...body }, { model: id, thinking: { type: "enabled" } });
+		applyOpenAIModelConfiguration(body, { thinkingMode: "enabled", reasoningEffort: "high" });
+		assert.equal(body.reasoning_effort, "high");
+		applyOpenAIModelConfiguration(body, { thinkingMode: "disabled", reasoningEffort: "high" });
+		assert.deepEqual(body, { model: id, thinking: { type: "disabled" } });
+	});
+
+	it("ignores stale K3.1 Pro thinking and Medium choices without overriding valid Chat efforts", () => {
+		const id = "kimi-k3.1-pro";
+		const schema = buildGenStudioModelConfigurationSchema(modelInfo({ id }), 8192, "openai");
+		assert.equal(schema.properties.thinkingMode, undefined);
+		assert.deepEqual(schema.properties.reasoningEffort.enum, ["unset", "low", "high", "max"]);
+		assert.equal(schema.properties.reasoningEffort.default, "unset");
+		for (const thinkingMode of ["enabled", "disabled", undefined] as const) {
+			for (const reasoningEffort of ["low", "high", "max", "medium", undefined] as const) {
+				const body = { model: id };
+				applyOpenAIModelConfiguration(body, { thinkingMode, reasoningEffort }, undefined, {
+					useDefaultReasoningEffort: true,
+				});
+				const supported = reasoningEffort && reasoningEffort !== "medium";
+				assert.deepEqual(body, supported ? { model: id, reasoning_effort: reasoningEffort } : { model: id });
+			}
 		}
 	});
 

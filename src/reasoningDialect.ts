@@ -349,13 +349,11 @@ function openAIProfile(modelId: string): ReasoningDialectProfile {
 		});
 	}
 
-	// Both exact Chat Completions endpoints accept explicit on/off, string required
-	// tool choice, and history with gaps. Keep effort server-selected by default.
-	if (modelId === "kimi-k3.1-pro" || modelId === "deepseek-v4.1-flash-1214") {
+	if (modelId === "deepseek-v4.1-flash-1214") {
 		return profile({
 			id: `${modelId}-openai`,
 			transport: "openai",
-			family: modelId === "kimi-k3.1-pro" ? "kimi" : "deepseek",
+			family: "deepseek",
 			defaultThinking: "on",
 			currentTurnControl: { kind: "thinking-type" },
 			replayCarrier: "reasoning_content",
@@ -372,9 +370,11 @@ function openAIProfile(modelId: string): ReasoningDialectProfile {
 		});
 	}
 
-	if (modelId === "kimi-k3") {
+	// K3 always reasons. Keep both dialect IDs stable for previously saved turns.
+	if (modelId === "kimi-k3" || modelId === "kimi-k3.1-pro") {
+		const pro = modelId === "kimi-k3.1-pro";
 		return profile({
-			id: "kimi-k3-forced-preserved",
+			id: pro ? "kimi-k3.1-pro-openai" : "kimi-k3-forced-preserved",
 			transport: "openai",
 			family: "kimi",
 			defaultThinking: "forced",
@@ -390,7 +390,8 @@ function openAIProfile(modelId: string): ReasoningDialectProfile {
 			requiredToolChoiceControl: "required-string",
 			reasoningEffortControl: "openai-reasoning-effort",
 			reasoningEffortLevels: ["low", "high", "max"],
-			defaultReasoningEffort: "max",
+			// Automatic on Pro leaves the effort to the service in interactive chat.
+			defaultReasoningEffort: pro ? undefined : "max",
 		});
 	}
 

@@ -56,6 +56,20 @@ describe("Model policy", () => {
 		}
 	});
 
+	it("keeps forced K3.1 Pro replay despite stale settings and respects an explicit service opt-out", () => {
+		const m = raw("kimi-k3.1-pro");
+		const legacy = { ...settings, explicitDisable: true, disabled: ["kimi-*"], enabledReplay: [] };
+		const policy = resolveModelPolicy(m, m, chat, legacy);
+		const controls = resolveReplayControls(policy, "disabled");
+		assert.equal(controls.forceDisableThinking, false);
+		assert.equal(controls.replayRequiredByProfile, true);
+		assert.equal(controls.enabled, true);
+		assert.deepEqual(controls.diagnostic, { effective: "enabled", source: "profile" });
+		const denied = { ...m, protocolCapabilities: { openai: { reasoning: false } } };
+		const blocked = resolveModelPolicy(denied, m, chat, legacy);
+		assert.equal(resolveReplayControls(blocked).enabled, false);
+	});
+
 	it("overrides the DeepSeek V4 guard only on the reviewed cloud 1017 Messages route", () => {
 		const id = "deepseek-v4.1-flash-1017";
 		const m = raw(id);
