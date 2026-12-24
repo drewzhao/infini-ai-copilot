@@ -101,6 +101,53 @@ async function setup(t, id, respond) {
 	return { ask, posts, visible, recent: async () => (await provider.getRequestHistory()).recent[0] };
 }
 
+test("cancelling the retry notification stops the wait and suppresses Copilot follow-ups", async (t) => {
+	// Install the missing VS Code test APIs before the provider first imports the host.
+	const original = host.CancellationTokenSource;
+	host.ProgressLocation = { Notification: 15 };
+	host.CancellationTokenSource = class {
+		change = new host.EventEmitter();
+		token = { isCancellationRequested: false, onCancellationRequested: this.change.event };
+		cancel() {
+			this.token.isCancellationRequested = true;
+			this.change.fire();
+		}
+		dispose() {
+			this.change.dispose();
+		}
+	};
+	t.after(() => {
+		host.CancellationTokenSource = original;
+		delete host.ProgressLocation;
+		delete host.window.withProgress;
+	});
+	const notices = [];
+	host.window.withProgress = (options, task) => {
+		notices.push(options);
+		const ui = new host.CancellationTokenSource();
+		const waiting = task({}, ui.token);
+		ui.cancel();
+		return waiting;
+	};
+	const { ask, posts, recent } = await setup(t, chat, () => limited(undefined, { "retry-after": "2" }));
+	await assert.rejects(ask(), host.CancellationError);
+	const originalRun = await recent();
+	assert.equal(originalRun.outcome, "cancelled");
+	assert.deepEqual(originalRun.attempts[0].transportDecision, {
+		reason: "rate_limit",
+		action: "cancelled",
+		delayMs: 2000,
+		source: "retry-after",
+	});
+	for (let i = 0; i < 5; i++) await assert.rejects(ask());
+	assert.equal((await recent()).id, originalRun.id);
+	assert.equal(posts.length, 1);
+	assert.equal(notices.length, 1);
+	assert.equal(notices[0].location, host.ProgressLocation.Notification);
+	assert.equal(notices[0].cancellable, true);
+	assert.match(notices[0].title, /2s.*2\/2/);
+});
+
 for (const [id, [path, reasoning]] of Object.entries(routes)) {
 	test(id + " retries the same tool result and reasoning exactly once after a 429", async (t) => {
 		const first = "00-11111111111111111111111111111111-1111111111111111-01";
@@ -192,6 +239,23 @@ for (const [action, reason, reply] of [
 		assert.equal(attempts[0].transportDecision.action, action);
 	});
 }
+
+test("Copilot's five repeated callbacks for the same failure do not restart the retry budget", async (t) => {
+	const { ask, posts, recent } = await setup(t, chat, () => limited());
+	await assert.rejects(ask());
+	assert.equal(posts.length, 2);
+	assert.equal((await recent()).attempts.at(-1).transportDecision.action, "exhausted");
+	// While the original failure is still remembered, unrelated requests must proceed.
+	await assert.rejects(ask([prompt()], randomUUID()));
+	assert.equal(posts.length, 4);
+	await assert.rejects(ask([prompt("Read the next marker.")]));
+	assert.equal(posts.length, 6);
+	for (let i = 0; i < 5; i++) await assert.rejects(ask());
+	assert.equal(posts.length, 6);
+	// After the outer retry sequence, the user can press Retry immediately.
+	await assert.rejects(ask());
+	assert.equal(posts.length, 8);
+});
 
 test("an interrupted HTTP 200 after visible output must not resend the prompt", async (t) => {
 	const { ask, posts, visible, recent } = await setup(t, responses, () =>

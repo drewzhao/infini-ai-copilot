@@ -1,4 +1,5 @@
 import assert from "assert/strict";
+import { BridgeRetries, RepeatedBridgeFailure } from "./bridgeRetries";
 import { exhaustedQuota, retryHint, transportPolicy } from "./transportRetry";
 
 describe("transport retry decisions", () => {
@@ -98,5 +99,37 @@ describe("transport retry decisions", () => {
 			assert.equal(exhaustedQuota(429, s), false, s);
 		const body = { error: { code: "quota_exceeded", message: "Try again in 2s" } };
 		assert.equal(exhaustedQuota(429, JSON.stringify(body)), false);
+	});
+});
+
+describe("Copilot BYOK retry guard", () => {
+	const session = { "session-id": "chat", Authorization: "Bearer credential" };
+	it("requires a session and matches the exact provider, credential, endpoint, body and tools", () => {
+		const guard = new BridgeRetries();
+		const key = guard.key("a", "/messages", session, "prompt")!;
+		assert.ok(key);
+		assert.equal(guard.key("a", "/messages", {}, "prompt"), undefined);
+		guard.remember(key, "run", 429, false, 1);
+		for (const k of [
+			guard.key("b", "/messages", session, "prompt"),
+			guard.key("a", "/responses", session, "prompt"),
+			guard.key("a", "/messages", { ...session, Authorization: "changed" }, "prompt"),
+			guard.key("a", "/messages", { ...session, "session-id": "new" }, "prompt"),
+			guard.key("a", "/messages", session, "prompt+tool"),
+		])
+			assert.doesNotThrow(() => guard.check(k!, 2));
+		assert.throws(() => guard.check(key, 29999), RepeatedBridgeFailure);
+		assert.doesNotThrow(() => guard.check(key, 30001));
+	});
+	it("forgets five callbacks, cancellations and old records without retaining prompts", () => {
+		const guard = new BridgeRetries();
+		const key = guard.key("a", "/messages", session, "secret prompt")!;
+		assert.doesNotMatch(key, /secret|credential|chat/);
+		guard.remember(key, "run", undefined, true, 0);
+		for (let i = 0; i < 5; ++i) assert.throws(() => guard.check(key, i + 1), RepeatedBridgeFailure);
+		guard.check(key, 10);
+		guard.remember(key, "run", 429, false, 0);
+		guard.clear();
+		guard.check(key, 1);
 	});
 });
