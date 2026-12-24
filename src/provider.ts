@@ -2140,6 +2140,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		token: CancellationToken,
 		trigger: "initial" | "signature_retry" | "empty_text_retry" | "continuation" | "resume" = "initial"
 	): Promise<Response> {
+		// Build once. Backoff must not regenerate a tool id, update timestamps or
+		// re-run SDK conversion on already accepted tool results.
+		const payload = JSON.stringify(body);
 		const retry = createRetryConfig();
 		if (trigger === "signature_retry") retry.enabled = false;
 		if (trigger === "empty_text_retry") retry.max_attempts = Math.max(1, (retry.max_attempts ?? 1) - run.attemptCount);
@@ -2156,7 +2159,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 							method: "POST",
 							redirect: "error",
 							headers,
-							body: JSON.stringify(body),
+							body: payload,
 						},
 						token
 					);
@@ -2182,7 +2185,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			},
 			retry,
 			token,
-			this.output
+			this.output,
+			(decision) => run.transportDecision(decision)
 		);
 	}
 

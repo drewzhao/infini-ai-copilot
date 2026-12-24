@@ -69,6 +69,27 @@ describe("Local diagnostic archive", () => {
 		assert.equal((await second.prefixes(sample(2200)))?.comparison, "no_baseline");
 		assert.deepEqual(await first.load(), []);
 	});
+	it("persists safe retry decisions, final outcome and trace IDs without provider error text", async () => {
+		const run = new RequestRun("model");
+		const error = Object.assign(new Error("private error"), { name: "RateLimitError" });
+		run.begin("initial");
+		run.headers(429, new Headers({ "x-request-id": "a".repeat(32) }));
+		run.failedAttempt(error);
+		run.transportDecision({ reason: "rate_limit", action: "retry", delayMs: 650, source: "backoff" });
+		run.begin("transport_retry");
+		run.headers(429, new Headers({ "x-request-id": "b".repeat(32) }));
+		run.failedAttempt(error);
+		run.transportDecision({ reason: "rate_limit", action: "exhausted" });
+		const failed = run.finish(error);
+		const expected = JSON.parse(JSON.stringify(failed));
+		Object.assign(failed.attempts[0].transportDecision!, { raw: "private header" });
+		Object.assign(failed.attempts[1].transportDecision!, { source: "private source", delayMs: "private" });
+		await open().add(failed);
+		const [restored] = await open().load();
+		assert.equal(restored.outcome, "failed");
+		assert.equal(restored.attempts[1].transportDecision?.action, "exhausted");
+		assert.deepEqual(restored, expected);
+	});
 	it("retains requested TTL and reported write counts for interrupted Messages streams after restart", async () => {
 		const run = new RequestRun("claude-example");
 		run.route("claude-example", "anthropic");

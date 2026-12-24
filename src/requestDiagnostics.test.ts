@@ -95,6 +95,72 @@ function failure() {
 }
 
 describe("Window request diagnostics", () => {
+	it("keeps each trace and the retry decision when a rate-limited request succeeds", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("model");
+		const first = "a".repeat(32);
+		const second = "b".repeat(32);
+		run.route("model", "openai");
+		run.begin("initial");
+		run.headers(429, new Headers({ "x-request-id": first }));
+		run.failedAttempt(Object.assign(new Error("private body"), { name: "RateLimitError" }));
+		const retry = { action: "retry", reason: "rate_limit", source: "retry-after-ms", delayMs: 1250 } as const;
+		run.transportDecision({ ...retry });
+		run.begin("transport_retry");
+		run.headers(200, new Headers({ "x-request-id": second }));
+		const completed = run.finish();
+		history.add(completed);
+		assert.equal(history.snapshot().failures.length, 0);
+		assert.match(report.requestLines(history.snapshot()).join("\n"), /HTTP 429 → Completed after retry · HTTP 200/);
+		assert.equal(completed.usage.retries.requests, 1);
+		Object.assign(completed.attempts[0].transportDecision!, { raw: "private header" });
+		await select(0);
+		const { request } = JSON.parse(writes[0]);
+		assert.equal(request.outcome, "completed");
+		assert.deepEqual(request.attempts[0].transportDecision, retry);
+		assert.equal(request.attempts[0].trace, "x-request-id=" + first);
+		assert.equal(request.attempts[1].trace, "x-request-id=" + second);
+		assert.equal(request.attempts[1].transportDecision, undefined);
+		assert.doesNotMatch(writes[0], /private/);
+	});
+	it("distinguishes cancelling the planned wait from a second network attempt", () => {
+		const { report } = setup();
+		for (const explicit of [false, true]) {
+			const run = new RequestRun("model");
+			run.begin("initial");
+			run.headers(429, new Headers());
+			run.failedAttempt(Object.assign(new Error(), { name: "RateLimitError" }));
+			const waiting = { reason: "rate_limit", source: "retry-after", delayMs: 8000 } as const;
+			run.transportDecision({ ...waiting, action: "retry" });
+			if (explicit) run.transportDecision({ reason: "rate_limit", action: "cancelled" });
+			const record = run.finish(undefined, true);
+			assert.equal(record.outcome, "cancelled");
+			assert.equal(record.attempts[0].outcome, "failed");
+			assert.equal(record.usage.retries.requests, 0);
+			assert.deepEqual(record.attempts[0].transportDecision, { ...waiting, action: "cancelled" });
+			assert.match(report.requestLines({ recent: [record], failures: [] }).join("\n"), /Retry cancelled/);
+		}
+	});
+	it("shows the terminal decision and keeps Gemini recovery separate from transport retries", () => {
+		const { report } = setup();
+		const run = new RequestRun("model");
+		run.route("model", "vertex");
+		run.begin("initial");
+		run.headers(200, new Headers());
+		run.decision("retry");
+		run.failedAttempt(Object.assign(new Error(), { name: "GeminiSignatureError" }));
+		run.begin("signature_retry");
+		run.headers(429, new Headers());
+		const error = Object.assign(new Error(), { name: "RateLimitError" });
+		run.failedAttempt(error);
+		run.transportDecision({ reason: "quota", action: "stop" });
+		const record = run.finish(error);
+		assert.equal(record.attempts[0].retryDecision, "retry");
+		assert.equal(record.attempts[0].transportDecision, undefined);
+		assert.equal(record.attempts[1].retryDecision, undefined);
+		assert.equal(record.outcome, "failed");
+		assert.match(report.requestLines({ recent: [record], failures: [] }).join("\n"), /Quota exhausted/);
+	});
 	it("shows and copies the effective thinking mode with the winning setting and scope", async () => {
 		const { history, report, select, writes } = setup();
 		const run = new RequestRun("deepseek-v4-flash");

@@ -62,6 +62,19 @@ export interface TransportDecision {
 	readonly source?: (typeof delaySources)[number];
 }
 
+// Keep transport policy separate from Gemini's protocol-specific recovery.
+// In particular, never archive raw provider error text or a Retry-After header.
+export function diagnosticTransport(value?: TransportDecision): TransportDecision | undefined {
+	if (!value || !transportReasons.includes(value.reason) || !transportActions.includes(value.action)) return;
+	const { reason, action, delayMs, source } = value;
+	return {
+		reason,
+		action,
+		...(delayMs !== undefined && Number.isFinite(delayMs) && delayMs >= 0 && { delayMs }),
+		...(source && delaySources.includes(source) && { source }),
+	};
+}
+
 interface Attempt {
 	attempt: number;
 	trigger: Trigger;
@@ -74,6 +87,7 @@ interface Attempt {
 	parsedGemini?: { calls: number; firstCallSigned?: boolean; signatureElsewhere: boolean };
 	errorCode?: Code;
 	retryDecision?: Decision;
+	transportDecision?: TransportDecision;
 	outcome: Outcome;
 }
 type Totals = {
@@ -346,6 +360,15 @@ export class RequestRun {
 	decision(reason: Decision) {
 		if (this.current) this.current.retryDecision = reason;
 	}
+	// The transport decides whether to retry after failedAttempt closes the attempt.
+	transportDecision(info: TransportDecision) {
+		const last = this.summary.attempts.at(-1);
+		if (this.current || last?.outcome !== "failed") return;
+		const previous = last.transportDecision;
+		last.transportDecision = diagnosticTransport(
+			info.action === "cancelled" && previous?.action === "retry" ? { ...previous, action: "cancelled" } : info
+		);
+	}
 	output() {
 		this.delivery.firstOutputMs ??= Date.now() - this.started;
 	}
@@ -381,6 +404,8 @@ export class RequestRun {
 		this.current = undefined;
 	}
 	finish(error?: unknown, cancelled = false) {
+		const pending = this.summary.attempts.at(-1)?.transportDecision;
+		if (cancelled && pending?.action === "retry") this.transportDecision({ ...pending, action: "cancelled" });
 		if (error !== undefined || cancelled) {
 			this.summary.outcome = cancelled ? "cancelled" : "failed";
 			this.summary.errorCode = cancelled

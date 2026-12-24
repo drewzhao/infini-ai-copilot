@@ -12,7 +12,7 @@ import {
 	type PromptCacheObservation,
 } from "./anthropic/cacheDiagnostics";
 import { withReplayLock } from "./replayFileLock";
-import { diagnosticThinking, type RequestSummary } from "./requestDiagnostics";
+import { diagnosticThinking, diagnosticTransport, type RequestSummary } from "./requestDiagnostics";
 import type { StreamSnapshot } from "./streamDiagnostics";
 
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -66,6 +66,7 @@ function snapshot(r: RequestSummary): RequestSummary {
 		attempts: r.attempts.map((a) => ({
 			...pick(a, "attempt", "trigger", "startedAt", "durationMs", "headersMs", "httpStatus", "trace"),
 			...pick(a, "errorCode", "retryDecision", "outcome"),
+			transportDecision: diagnosticTransport(a.transportDecision),
 			stream: a.stream && stream(a.stream),
 			parsedGemini: a.parsedGemini && pick(a.parsedGemini, "calls", "firstCallSigned", "signatureElsewhere"),
 		})),
