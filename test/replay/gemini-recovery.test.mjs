@@ -35,7 +35,8 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 	}));
 	const id = "gemini-4-argon";
 	const posts = [],
-		visible = [];
+		visible = [],
+		usageParts = [];
 	let replies;
 	t.mock.method(globalThis, "fetch", async (_url, request = {}) => {
 		if ((request.method ?? "GET") === "GET")
@@ -68,21 +69,27 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 			configuration,
 			messages = [prompt],
 			session = randomUUID(),
+			bridge = false,
 			cancelToken = token,
 			report,
 			tools = [{ name: "read", description: "Read the fixture" }],
 		} = {}
 	) => {
-		posts.length = visible.length = 0;
+		posts.length = visible.length = usageParts.length = 0;
 		replies = [...responses];
 		settings = { retry: { enabled: true, max_attempts: 3, interval_ms: 1 }, ...configuration };
 		return instance.provider.provideLanguageModelChatResponse(
 			instance.models[0],
 			messages,
-			{ modelOptions: { _conversationId: session }, tools, toolMode: host.LanguageModelChatToolMode.Auto },
+			{
+				modelOptions: { _conversationId: session, ...(bridge && { _enableThinking: true }) },
+				tools,
+				toolMode: host.LanguageModelChatToolMode.Auto,
+			},
 			{
 				report(part) {
-					visible.push(part);
+					if (part instanceof host.LanguageModelDataPart && part.mimeType === "usage") usageParts.push(part);
+					else visible.push(part);
 					report?.(part);
 				},
 			},
@@ -221,6 +228,12 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 			assert.equal(run.attempts[1].stream.firstCallSignature, "present");
 			assert.equal(run.attempts[0].trace, "x-request-id=000000000000000001");
 			assert.equal(run.attempts[1].trace, "x-request-id=000000000000000002");
+			// Billing includes the failed attempt. The host receives the successful prompt exactly once.
+			assert.deepEqual(
+				usageParts.map((p) => JSON.parse(Buffer.from(p.data).toString())),
+				[{ prompt_tokens: 13, completion_tokens: 9, completion_tokens_details: { reasoning_tokens: 2 } }]
+			);
+			assert.equal(run.delivery.otherParts, 0);
 			assert.equal(run.usage.failed.inputTokens, 13);
 			assert.equal(run.usage.retries.inputTokens, 13);
 			assert.doesNotMatch(JSON.stringify(run), /discard-me|keep-me|fresh-signature/);
@@ -299,6 +312,58 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 		assert.equal((await recent()).errorCode, "GEMINI_HISTORY_SIGNATURE_MISSING");
 		assert.equal(warning.mock.callCount(), 1);
 		assert.match(warning.mock.calls[0].arguments[0], /check earlier tool results/i);
+	});
+
+	await t.test("Copilot retries of one missing history signature remain errors but warn only once", async (t) => {
+		const warning = t.mock.method(host.window, "showWarningMessage");
+		const session = randomUUID();
+		const messages = [
+			prompt,
+			{ role: 2, content: [new host.LanguageModelToolCallPart("done", "read", { index: 1 })] },
+			{ role: 1, content: [new host.LanguageModelToolResultPart("done", [new host.LanguageModelTextPart("result")])] },
+		];
+		const fail = async (options = {}) => {
+			await assert.rejects(send([], { messages, session, bridge: true, ...options }), /check earlier tool results/i);
+			assert.equal(posts.length, 0);
+			assert.deepEqual(visible, []);
+			assert.deepEqual(usageParts, []);
+			const report = await recent();
+			assert.equal(report.errorCode, "GEMINI_HISTORY_SIGNATURE_MISSING");
+			assert.deepEqual(report.replay.tools, { eligible: 1, included: 0 });
+			assert.equal(report.replay.coverage, "missing");
+			return report.id;
+		};
+		const original = await fail();
+		for (let i = 0; i < 5; i++) assert.equal(await fail(), original);
+		assert.equal(warning.mock.callCount(), 1);
+		assert.notEqual(await fail(), original);
+		await fail({ session: randomUUID() });
+		await fail({ tools: [{ name: "different", description: "different tool" }] });
+		await fail({
+			messages: [
+				prompt,
+				messages[1],
+				{ role: 1, content: [new host.LanguageModelToolResultPart("done", [new host.LanguageModelTextPart("changed")])] },
+			],
+		});
+		await fail({ bridge: false });
+		assert.equal(warning.mock.callCount(), 6);
+
+		// New signed history in this session must be usable immediately.
+		await send([stop(fresh)], { session, bridge: true });
+		const call = visible.find((p) => p instanceof host.LanguageModelToolCallPart);
+		await send([stop({ text: "done" })], {
+			session,
+			bridge: true,
+			messages: [
+				prompt,
+				{ role: 2, content: [call] },
+				{ role: 1, content: [new host.LanguageModelToolResultPart(call.callId, [new host.LanguageModelTextPart("result")])] },
+			],
+		});
+		assert.equal(posts.length, 1);
+		assert.deepEqual(posts[0].contents[1].parts, [fresh]);
+		assert.equal((await recent()).outcome, "completed");
 	});
 
 	await t.test("a second invalid generation cannot submit tools or trigger a third request", async (t) => {

@@ -1,7 +1,11 @@
 import assert from "assert/strict";
 import { ReplayDiagnostics, replaySnapshot } from "./replayDiagnostics";
 import { resolveReasoningDialectProfile } from "./reasoningDialect";
-import type { ThinkingReplayPreflight } from "./thinkingReplay";
+import { applyThinkingReplay, type ThinkingReplayPreflight } from "./thinkingReplay";
+import { ThinkingReplayStore, type ThinkingReplayEntry } from "./thinkingReplayStore";
+import { openAIReplayPrefix } from "./replayFingerprint";
+import { resolveModelPolicy } from "./modelPolicy";
+import type { OpenAIChatMessage } from "./openai/openaiTypes";
 
 function sample(anthropic = false) {
 	const id = anthropic ? "glm-5.4" : "kimi-k3";
@@ -175,5 +179,120 @@ describe("Outgoing reasoning diagnostics", () => {
 		assert.equal(d.lastHistory?.tools.included, 1);
 		send([calls])("cancelled");
 		assert.equal(d.lastHistory?.delivery, "cancelled");
+	});
+});
+
+describe("Chat replay diagnostics after history compaction", () => {
+	const model = { id: "qwen4-max", object: "model", owned_by: "infini", created: 1 };
+	const route = {
+		...sample().route,
+		transport: "openai",
+		endpointKind: "chat.completions",
+		baseUrl: "https://cloud.infini-ai.com/maas/v1",
+	} as const;
+	const policy = resolveModelPolicy(model, model, route, {
+		tools: {},
+		images: {},
+		disabled: [],
+		enabledReplay: [],
+		explicitDisable: false,
+	});
+	const input = { modelId: model.id, profile: policy.profile };
+	const original = { role: "user" as const, content: "read file" };
+	const summary = { role: "user" as const, content: "summary" };
+	const plain = { role: "assistant" as const, content: "private-marker" };
+	const trigger = { role: "user" as const, content: "continue" };
+	const scope = "v3:" + "3".repeat(64);
+	let store: ThinkingReplayStore;
+	let records: readonly ThinkingReplayEntry[];
+	let now: number;
+	const load = async () => {
+		store = new ThinkingReplayStore({ now: () => now, ttlMs: 1000 });
+		await store.initialize({
+			load: async () => records,
+			append: async (more) => {
+				records = [...records, ...more];
+			},
+			save: async (list) => {
+				records = list;
+			},
+			clear: async () => {
+				records = [];
+			},
+		});
+	};
+	const capture = async (messages: OpenAIChatMessage[], answer: string, thought?: string) => {
+		const { turnId } = store.beginTurn({
+			modelId: model.id,
+			profileId: input.profile.id,
+			transport: "openai",
+			carrier: "reasoning_content",
+			replayScopeKey: scope,
+			...openAIReplayPrefix(messages),
+			captureAssistantMessages: true,
+			allowsMissingReplayPayload: true,
+		});
+		if (thought) store.appendReasoning(turnId, thought);
+		store.appendAssistantContent(turnId, answer);
+		await store.commit(turnId);
+	};
+	const inspect = (messages: OpenAIChatMessage[], replayScopeKey = scope) => {
+		const before = applyThinkingReplay({ ...input, messages, replayScopeKey, store });
+		return { before, snapshot: replaySnapshot(policy, before, decision, true, before.messages) };
+	};
+	beforeEach(async () => {
+		now = 10;
+		records = [];
+		await load();
+		await capture([trigger, original], plain.content);
+	});
+	it("does not count a shorter edited branch as a verified empty observation", async () => {
+		assert.doesNotMatch(JSON.stringify(records), /private-marker/);
+		await load();
+		const history = [summary, plain, trigger];
+		const { before, snapshot } = inspect(history);
+		assert.deepEqual(before.messages, history);
+		assert.deepEqual(before.missingAssistantMessageIndexes, [1]);
+		assert.equal(before.allRequiredReasoningReplayed, false);
+		assert.equal(snapshot.empty, 0);
+		assert.equal(snapshot.coverage, "missing");
+		await capture(history, "second", "private-thought");
+		const after = inspect([...history, { role: "assistant", content: "second" }]);
+		assert.equal(after.snapshot.empty, 0);
+		assert.equal(after.snapshot.coverage, "partial");
+		assert.deepEqual(after.snapshot.ordinary, { included: 1, eligible: 2 });
+		assert.equal(after.before.messages[1].reasoning_content, undefined);
+		assert.equal(after.before.messages[3].reasoning_content, "private-thought");
+		assert.doesNotMatch(JSON.stringify(after.snapshot), /private/);
+	});
+	it("keeps genuine gaps visible across branch changes and repeated text", async () => {
+		assert.equal(inspect([summary, plain, trigger, plain]).snapshot.coverage, "missing");
+		assert.equal(inspect([trigger, summary, plain]).snapshot.coverage, "missing");
+		assert.equal(inspect([trigger, original, summary, plain]).snapshot.coverage, "missing");
+		const another = { ...plain, content: "other answer" };
+		await capture([trigger, original], another.content, "private-thought");
+		const changed = inspect([summary, another]);
+		assert.equal(changed.snapshot.coverage, "missing");
+		assert.equal(changed.before.messages[1].reasoning_content, undefined);
+		assert.equal(inspect([summary, plain, trigger, another]).snapshot.coverage, "missing");
+		await capture([trigger], plain.content, "private-thought");
+		const repeated = inspect([summary, plain]);
+		assert.equal(repeated.snapshot.coverage, "missing");
+		assert.equal(repeated.snapshot.empty, 0);
+		assert.equal(inspect([trigger, original, plain]).snapshot.empty, 1);
+	});
+	it("rejects ambiguous, expired, unscoped and legacy evidence", async () => {
+		const history = [summary, plain];
+		assert.equal(inspect(history, "v3:" + "2".repeat(64)).snapshot.coverage, "missing");
+		assert.equal(inspect(history, "").snapshot.coverage, "missing");
+		now += 2000;
+		assert.equal(inspect(history).snapshot.coverage, "missing");
+		now = 10;
+		await capture([trigger], plain.content);
+		assert.equal(inspect(history).snapshot.coverage, "missing");
+		records = records.slice(0, 1);
+		await load();
+		assert.equal(inspect(history).snapshot.coverage, "missing");
+		assert.equal(inspect([trigger, original, plain]).snapshot.empty, 1);
 	});
 });

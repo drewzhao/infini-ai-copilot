@@ -121,9 +121,11 @@ export function vertexUsage(usage: unknown): TokenUsage | undefined {
 	const prompt = count(raw.promptTokenCount);
 	if (prompt === undefined) return undefined;
 	const cached = count(raw.cachedContentTokenCount);
+	const thoughts = count(raw.thoughtsTokenCount);
 	return {
 		inputTokens: prompt + (count(raw.toolUsePromptTokenCount) ?? 0),
-		outputTokens: (count(raw.candidatesTokenCount) ?? 0) + (count(raw.thoughtsTokenCount) ?? 0),
+		outputTokens: (count(raw.candidatesTokenCount) ?? 0) + (thoughts ?? 0),
+		...(thoughts !== undefined && { reasoningTokens: thoughts }),
 		...(cached !== undefined && cached <= prompt ? { cachedTokens: cached } : {}),
 	};
 }

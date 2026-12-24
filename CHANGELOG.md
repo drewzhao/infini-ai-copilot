@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.7] - 2026-12-24
+
+### Changed
+
+- Report completed turns’ token counts to the VS Code Copilot harness so it can use
+  measured input and output when estimating context. Cached input and reasoning stay
+  within the reported totals. Multi-request Gemini continuations keep local billing
+  totals separate from the host's context estimate.
+- Limit regular Chat Completions replies to the advertised budget, honoring lower
+  host or user limits. The model picker now shows the effective ceiling and an Automatic option.
+- Show Chat Completions cache reads, writes and the five-minute and one-hour write
+  breakdown when reported. Diagnostics distinguish requested cache settings from
+  returned usage. The default caching policy is unchanged.
+
+- Show summary requests, compacted history, input and output limits, and replay
+  coverage in diagnostics. Include thinking tokens when Messages reports them.
+
+### Fixed
+
+- Correct the Chat Completions controls for `kimi-k3.1-pro`. Thinking is always on.
+  Ignore old thinking switches and unsupported `Medium` effort selections while
+  preserving saved reasoning. For initial and revised Copilot titles only, use
+  `Low` effort and allow up to 256 tokens for reasoning and title text combined.
+  Diagnostics show both Copilot's 32-token limit and the limit sent to the model.
+- Disable thinking for recognized Copilot title requests on supported Qwen Chat
+  Completions models so the 32-token budget goes to the title. Keep chat settings
+  unchanged. Discard incomplete titles and log title failures separately without
+  interrupting the conversation.
+- Restore reasoning for retained replies, tool calls and their follow-ups after
+  automatic compaction across Chat Completions, Messages, Responses and Gemini.
+  Match the exact summary and original turn in the same session. Skip ambiguous
+  matches, changed tool results and history replaced by the summary.
+- Handle consecutive compactions when Copilot keeps a pending prompt both in
+  the summary's user list and as a separate message.
+- Report missing Gemini tool signatures before sending a request. Group duplicate
+  warnings from Copilot retries while allowing newly available signatures to recover.
+
 ## [0.7.6] - 2026-12-24
 
 ### Changed

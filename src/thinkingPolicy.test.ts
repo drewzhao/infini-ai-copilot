@@ -69,20 +69,19 @@ describe("profile-aware thinking policy", () => {
 		);
 	});
 
-	it("enables verified whole-history replay by default and suppresses it when disabled", () => {
-		for (const modelId of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
-			const profile = resolveReasoningDialectProfile({ modelId, transport: "openai" });
-			assert.equal(shouldHonorThinkingRoundTripForProfile({ profile }), true, modelId);
-			assert.equal(shouldRequireThinkingReplayByProfile({ profile, forceDisableThinking: false }), true, modelId);
-			const disabled = { profile, configuredThinkingMode: "disabled" as const, forceDisableThinking: false };
-			assert.equal(shouldHonorThinkingRoundTripForProfile(disabled), false, modelId);
-			assert.equal(shouldRequireThinkingReplayByProfile(disabled), false, modelId);
-			assert.equal(shouldCaptureDisabledThinkingObservation({ ...disabled, allowThinkingRoundTrip: false }), true);
-		}
+	it("enables Flash 1214 whole-history replay by default and suppresses it when disabled", () => {
+		const modelId = "deepseek-v4.1-flash-1214";
+		const profile = resolveReasoningDialectProfile({ modelId, transport: "openai" });
+		assert.equal(shouldHonorThinkingRoundTripForProfile({ profile }), true, modelId);
+		assert.equal(shouldRequireThinkingReplayByProfile({ profile, forceDisableThinking: false }), true, modelId);
+		const disabled = { profile, configuredThinkingMode: "disabled" as const, forceDisableThinking: false };
+		assert.equal(shouldHonorThinkingRoundTripForProfile(disabled), false, modelId);
+		assert.equal(shouldRequireThinkingReplayByProfile(disabled), false, modelId);
+		assert.equal(shouldCaptureDisabledThinkingObservation({ ...disabled, allowThinkingRoundTrip: false }), true);
 	});
 
 	it("always requires preserved replay for forced Kimi K2.7 and K3 profiles", () => {
-		for (const modelId of ["kimi-k2.7-code", "kimi-k3"]) {
+		for (const modelId of ["kimi-k2.7-code", "kimi-k3", "kimi-k3.1-pro"]) {
 			const profile = resolveReasoningDialectProfile({ modelId, transport: "openai" });
 
 			assert.equal(shouldHonorThinkingRoundTripForProfile({ profile }), true, modelId);

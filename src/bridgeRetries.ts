@@ -12,10 +12,14 @@ interface TerminalFailure {
 }
 
 export class RepeatedBridgeFailure extends Error {
-	constructor(readonly previous: TerminalFailure) {
+	constructor(
+		readonly previous: TerminalFailure,
+		preflightMessage?: string
+	) {
 		const reason = previous.cancelled ? "cancelled" : previous.status ? `HTTP ${previous.status}` : "network error";
 		super(
-			`GenStudio request stopped (${reason}). Duplicate retry skipped. See GenStudio: Show Diagnostics (${previous.id}).`
+			preflightMessage ??
+				`GenStudio request stopped (${reason}). Duplicate retry skipped. See GenStudio: Show Diagnostics (${previous.id}).`
 		);
 	}
 }
@@ -37,7 +41,35 @@ export class BridgeRetries {
 			.digest("hex");
 	}
 
-	check(key: string, now = Date.now()) {
+	// VS Code maps provider errors to 502. Check only after Gemini has actually
+	// failed preflight again: a late replay-store update must still be able to
+	// recover the very next callback. Suppress duplicate diagnostics, not the
+	// error propagated to the host. Never cache history or the error text.
+	checkGeminiHistory(
+		group: string,
+		url: string,
+		headers: Record<string, string>,
+		history: unknown,
+		tools: unknown,
+		id: string,
+		message: string,
+		now = Date.now()
+	) {
+		if (!headers["session-id"]) return;
+		let payload: string;
+		try {
+			payload = JSON.stringify(["gemini-history-signature", history, tools]);
+		} catch {
+			// A non-serializable tool schema must not mask the original error.
+			return;
+		}
+		const key = this.key(group, url, headers, payload);
+		if (!key) return;
+		this.check(key, now, message);
+		this.remember(key, id, undefined, false, now);
+	}
+
+	check(key: string, now = Date.now(), preflightMessage?: string) {
 		const previous = this.recent.get(key);
 		if (!previous) return;
 		if (now >= previous.expires) {
@@ -47,7 +79,7 @@ export class BridgeRetries {
 		// Do not extend the cooldown on each callback. The next real turn,
 		// even with identical text, can run immediately after the fifth retry.
 		if (--previous.remaining === 0) this.recent.delete(key);
-		throw new RepeatedBridgeFailure(previous);
+		throw new RepeatedBridgeFailure(previous, preflightMessage);
 	}
 
 	remember(key: string, id: string, status: number | undefined, cancelled: boolean, now = Date.now()) {

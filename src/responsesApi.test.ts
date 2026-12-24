@@ -300,7 +300,12 @@ describe("Responses SSE", () => {
 				event("response.output_text.delta", { delta: "完" }) +
 				event("response.output_text.done", { text: "完成" }) +
 				completed([thought, reply], {
-					usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 64 }, output_tokens: 4 },
+					usage: {
+						input_tokens: 100,
+						input_tokens_details: { cached_tokens: 64 },
+						output_tokens: 4,
+						output_tokens_details: { reasoning_tokens: 2 },
+					},
 				}).trim(),
 			parts
 		);
@@ -312,6 +317,7 @@ describe("Responses SSE", () => {
 		assert.deepEqual(response.usage, {
 			inputTokens: 100,
 			outputTokens: 4,
+			reasoningTokens: 2,
 			cachedTokens: 64,
 			ttftMs: response.usage?.ttftMs,
 		});

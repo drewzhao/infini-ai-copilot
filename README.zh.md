@@ -1,12 +1,12 @@
 # GenStudio Provider for Copilot
 
-[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.6 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md)
+[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.7 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md)
 
 在 VS Code 中添加 GenStudio API Key 后，您可以在 Chat 中向模型提问，也可以让 Agent 读取和修改项目文件。
 
 重启 VS Code 后，您可以打开原来的对话继续工作。使用[支持推理回传的模型](#为思考模型避免-http-400)时，扩展会把与此前回复和工具调用相匹配的推理内容发回模型，无需设置系统环境变量。
 
-**0.7.6 更新**　请求受限时，通知会显示等待时间和下次尝试的序号。您可以[取消重试或查看重试结果](#处理请求限流)。已安装旧版的用户请参见[从旧版本升级](#从旧版本升级)。
+**0.7.7 更新**　扩展会将服务端返回的 Token 用量传给 Copilot，帮助它估算长会话中还剩多少上下文空间。使用 Chat Completions 时，如果服务端返回缓存用量，可以在诊断报告中查看读取量和写入量。已安装旧版的用户请参见[从旧版本升级](#从旧版本升级)。
 
 ## 文档导航
 
@@ -164,14 +164,14 @@ npm run build
 
 在 **Manage Models** 中可以查看和调整模型设置。
 
-- **Max output tokens** 用于限制回复长度，最高可设为模型支持的输出上限。已保存的值超过当前上限时，扩展会忽略该值。
+- **Max output tokens** 用于限制回复长度。使用 Chat Completions 时，**Automatic** 会采用 VS Code 显示的输出预算。普通对话中，如果 Copilot 要求的上限更低，以较低的值为准。你可以选择更小的值。以前保存的较大值也不会超过当前预算。其他协议沿用各自的模型上限。
 - **输入和输出预算**共用一个上下文窗口。默认情况下，扩展最多为输出预留四分之一的上下文，上限为 32,768 个 Token。通过原生协议使用 Gemini 4 时，上限为 65,536 个 Token。模型的输出上限更低时，以模型为准。除 Gemini 原生协议外，未获取到输出上限时，按 4,096 计算。其余 Token 留给输入。例如，上下文长度为 128,000、输出上限为 64,000 时，VS Code 显示的输入和输出预算分别为 96,000 和 32,000。请求中实际发送的输出限制取决于协议和 **Max output tokens** 设置。
-- **Reasoning effort** 用于设置推理强度。通过 Chat Completions 使用 `kimi-k3.1-pro` 或 `deepseek-v4.1-flash-1214` 时，可选择 `Low`、`Medium`、`High` 或 `Max`。保留 **Automatic** 时，扩展会省略 `reasoning_effort`，由服务端决定推理强度。
+- **Reasoning effort** 用于设置推理强度。通过 Chat Completions 使用 `kimi-k3.1-pro` 时，可选择 `Low`、`High` 或 `Max`。扩展会忽略以前为该模型保存的 `Medium`。使用 `deepseek-v4.1-flash-1214` 时，还可选择 `Medium`。这两款模型在普通对话中选择 **Automatic** 时，扩展会省略 `reasoning_effort`，由服务端决定推理强度。
   使用同一协议时，`kimi-k3`、GLM-5.3 和 GLM-5.3-flash 提供 `Low`、`High` 和 `Max`，默认值为 `Max`。
   `deepseek-v4.1-flash` 和 `deepseek-v4-pro-0813` 提供 `Low`、`High` 和 `Max`，开启思考后默认使用 `High`。
   `deepseek-v4-pro`、`deepseek-v4-flash` 与 GLM-5.2 提供 `High` 和 `Max`。
   通过 Messages 使用 DeepSeek V3.2 时，可选择 `Low`、`Medium` 或 `High`。
-- **Thinking mode** 用于开启或关闭思考模式。通过 Chat Completions 使用 `kimi-k3.1-pro` 或 `deepseek-v4.1-flash-1214` 时，默认开启思考。这两款模型和 Kimi K2.5、K2.6、`deepseek-v4.1-flash` 一样，可以在 **Manage Models** 中选择 `Enabled` 或 `Disabled`。使用同一协议时，Kimi K2.7 Code、`kimi-k3`、GLM-5.3 和 GLM-5.3-flash 不提供此开关。使用 GenStudio 默认服务地址时，Claude Opus 4.6、4.7、4.8 和 Sonnet 4.6 默认启用自适应推理。要关闭推理，请选择 `Disabled`。`claude-sonnet-4-5-20250929` 使用 budgeted extended thinking。
+- **Thinking mode** 用于开启或关闭思考模式。通过 Chat Completions 使用 `deepseek-v4.1-flash-1214` 时，默认开启思考。该模型和 Kimi K2.5、K2.6、`deepseek-v4.1-flash` 一样，可以在 **Manage Models** 中选择 `Enabled` 或 `Disabled`。使用同一协议时，Kimi K2.7 Code、`kimi-k3`、`kimi-k3.1-pro`、GLM-5.3 和 GLM-5.3-flash 不提供此开关。使用 GenStudio 默认服务地址时，Claude Opus 4.6、4.7、4.8 和 Sonnet 4.6 默认启用自适应推理。要关闭推理，请选择 `Disabled`。`claude-sonnet-4-5-20250929` 使用 budgeted extended thinking。
 
 VS Code 在模型发现返回配置 schema 后渲染这些控制项。修改后的值从下一次请求开始生效，不会追溯到
 已经发送的请求。Agents 窗口当前不会渲染该 schema；需要非自动值时，请先在普通 **Manage Models**
@@ -245,6 +245,8 @@ VS Code 在模型发现返回配置 schema 后渲染这些控制项。修改后�
 
 `qwen4-max` 默认使用 Chat Completions，开启推理并保留推理历史。您也可以为它选择 Messages 或 Responses。
 
+Copilot 通过 Chat Completions 生成或润色会话标题时，会将输出上限设为 32 个 token。扩展会为这类请求关闭 `qwen4-max` 的推理。`kimi-k3.1-pro` 始终开启推理，扩展会将推理强度设为 `Low`，并允许推理和标题合计使用最多 256 个 token。如果您或模型设置了更低的上限，扩展仍会遵守。普通对话不受影响。若标题生成不完整，Copilot 会保留原来的标题。您可以在请求诊断中分别查看标题生成和润色的结果。
+
 例如，通过 Messages 使用上表中的 GLM 模型时，Agent 可能同时读取两个文件。扩展会把两份结果放在同一条消息中发回模型，并保留各自的调用 ID，方便模型区分每份内容来自哪个文件。
 
 要更改已有的协议设置，请运行 **GenStudio: 切换模型协议**。切换协议后，请新建会话。原来通过 Chat Completions 保存的推理正文无法用来还原 Messages 所需的签名。
@@ -278,6 +280,8 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 要检查普通回复或工具调用的推理回传情况，请运行 **GenStudio: 查看诊断信息**。当前窗口的最近一次请求可能来自其他对话或后台任务。如果报告单独列出了最近一次包含助手历史消息的请求，请先查看这条记录，核对模型和协议。
 
 例如，“工具调用 2/3 轮”表示本次请求需要带回 3 轮工具调用的推理内容，实际带回了 2 轮。使用 Messages 时，报告会分别统计同时包含正文和签名的推理块，以及带签名但正文为空的推理块。使用 Responses 时，报告统计的是带有 `encrypted_content` 的轮次。收到完整回复也可能只回传了部分推理内容。
+
+Copilot 自动压缩对话后，请查看第一条包含压缩后历史的请求。对于摘要后保留的回复，扩展会核对原来的会话历史和工具结果，匹配成功后再回传推理内容。已经用摘要替代的对话不会重新发送。诊断中的输入和输出上限表示模型单次请求的 Token 预算，具体何时压缩由 Copilot 决定。
 
 ### 各协议使用的推理字段
 

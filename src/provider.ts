@@ -1,4 +1,7 @@
 import { randomUUID } from "crypto";
+import { copilotTitlePurpose, CopilotTitleBuffer } from "./copilotTitle";
+import { copilotUsage } from "./copilotUsage";
+import type { TokenUsage } from "./usageMetrics";
 import { BridgeRetries, RepeatedBridgeFailure } from "./bridgeRetries";
 import { canonicalResponsesMessage } from "./responses/codec";
 import { defaultProfile, isCloudProfile, type ProviderProfile } from "./providerProfile";
@@ -38,6 +41,7 @@ import {
 } from "./modelDiscovery";
 import {
 	appendModelConfigurationSummaryToTooltip,
+	applyChatCompletionsOutputBudget,
 	buildGenStudioModelConfigurationSchema,
 	resolveGenStudioModelConfiguration,
 } from "./modelConfiguration";
@@ -54,6 +58,7 @@ import {
 } from "./modelPolicy";
 import { applyReasoningRequestControls, buildReplayPreservationRequestControls } from "./reasoningRequest";
 import { applyAnthropicThinkingReplay, applyThinkingReplay, decideThinkingReplayRequest } from "./thinkingReplay";
+import { prepareCompactionBinding, prepareMessagesBinding } from "./copilotCompaction";
 import { openAIReplayPrefix } from "./replayFingerprint";
 import { anthropicReplayPrefix } from "./anthropicReplay";
 import { windowReplay } from "./windowReplay";
@@ -105,7 +110,7 @@ import { GeminiSignatureError, VertexApi } from "./vertex/vertexApi";
 import { nativeReplay } from "./nativeReplay";
 import { isGenStudioCloudRoute } from "./verifiedReplay";
 import { RejectedEmptySignatures, signatureRetryDecision, retryWithoutEmptyTextSignatures } from "./vertex/retry";
-import { vertexCodec, vertexContents } from "./vertex/codec";
+import { GeminiHistorySignatureError, vertexCodec, vertexContents } from "./vertex/codec";
 import {
 	GEMINI_STREAM_LIMIT,
 	isNativeGeminiModel,
@@ -633,17 +638,24 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		progress: Progress<vscode.LanguageModelResponsePart>,
 		token: CancellationToken
 	): Promise<void> {
-		void updateContextStatusBar(messages, model, this.statusBarItem).catch((err) => {
-			logDebug(
-				this.output,
-				`Status bar update failed: ${sanitizeForLog(err instanceof Error ? err.message : String(err))}`
-			);
-		});
+		const purpose = copilotTitlePurpose(messages, options);
+		if (!purpose) {
+			void updateContextStatusBar(messages, model, this.statusBarItem).catch((err) => {
+				logDebug(
+					this.output,
+					`Status bar update failed: ${sanitizeForLog(err instanceof Error ? err.message : String(err))}`
+				);
+			});
+		}
 
 		const binding = this._modelCredentials.get(model);
 		const run = new RequestRun(binding?.modelId ?? model.id);
-		const streamedProgress = this.createTrackingProgress(run, progress);
-		// The BYOK bridge sets this hint. Only a session-scoped POST can qualify.
+		if (purpose) run.title(purpose);
+		const tracked = this.createTrackingProgress(run, progress);
+		const title = purpose ? new CopilotTitleBuffer() : undefined;
+		const streamedProgress = title ?? tracked;
+		let usage: TokenUsage | undefined;
+		// The BYOK bridge sets this hint. Require a session for POST and local preflight deduplication.
 		if (binding && options.modelOptions?._enableThinking === true) this.bridgeCalls.set(run, { group: binding.name });
 		let failure: unknown;
 
@@ -674,6 +686,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			);
 			const route = policy.route;
 			run.route(model.id, route.transport);
+			run.context(messages, model.maxInputTokens, model.maxOutputTokens, options.modelOptions?.max_tokens);
 			for (const message of messages)
 				for (const part of message.content) if (isToolResultPart(part)) run.delivery.historyToolResults++;
 			// An existing session can still supply tools after a settings or protocol change.
@@ -696,9 +709,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			);
 
 			if (route.transport === "responses") {
-				await this.runResponsesRequest(model, messages, options, streamedProgress, token, apiKey, policy, run);
+				usage = await this.runResponsesRequest(model, messages, options, streamedProgress, token, apiKey, policy, run);
 			} else if (route.transport === "anthropic") {
-				await this.runAnthropicRequest(
+				usage = await this.runAnthropicRequest(
 					model,
 					messages,
 					options,
@@ -710,7 +723,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					run
 				);
 			} else if (route.transport === "vertex") {
-				await this.runVertexRequest(
+				usage = await this.runVertexRequest(
 					model,
 					messages,
 					options,
@@ -722,7 +735,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					run
 				);
 			} else {
-				await this.runOpenAIRequest(
+				usage = await this.runOpenAIRequest(
 					model,
 					messages,
 					options,
@@ -734,6 +747,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					run
 				);
 			}
+			if (title && !token.isCancellationRequested) title.deliver(run, tracked);
+			this.fireUsage(model, route, usage);
 		} catch (err) {
 			failure = err ?? new Error();
 			throw err;
@@ -748,6 +763,15 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				this._lastRequestTime = Date.now();
 				const cancelled = token.isCancellationRequested || failure instanceof vscode.CancellationError;
 				const report = run.finish(failure, cancelled);
+				// Usage is metadata, not a visible response or a reason to repeat a completed tool call.
+				const counts = copilotUsage(usage, report);
+				if (counts) {
+					try {
+						progress.report(new vscode.LanguageModelDataPart(Buffer.from(JSON.stringify(counts)), "usage"));
+					} catch {
+						logDebug(this.output, "Host did not accept token usage metadata.");
+					}
+				}
 				const key = this.bridgeCalls.get(run)?.key;
 				const last = report.attempts.at(-1);
 				if (
@@ -760,7 +784,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					this.bridgeRetries.remember(key, run.id, last.httpStatus, cancelled);
 				}
 				this.recordRequest(report);
-				if (report.outcome === "failed" || report.outcome === "incomplete") {
+				if (!title && (report.outcome === "failed" || report.outcome === "incomplete")) {
 					void showRecoveryError(report, this.extensionVersion)
 						.then((shown) => {
 							if (!shown)
@@ -1299,7 +1323,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		// more space for Gemini 4 when the user opts into multi-request generation.
 		const modelConfigSchema = buildGenStudioModelConfigurationSchema(
 			model,
-			providerMaxOutput ?? maxOutput,
+			route.transport === "openai" ? maxOutput : (providerMaxOutput ?? maxOutput),
 			route.transport,
 			translateModelConfiguration,
 			policy.profile
@@ -1409,8 +1433,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		apiKey: string,
 		policy: ResolvedModelPolicy,
 		run: RequestRun
-	): Promise<void> {
-		const { route, profile } = policy;
+	): Promise<TokenUsage | undefined> {
+		const { profile } = policy;
 		const {
 			endpoint,
 			headers,
@@ -1449,8 +1473,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			const result = await processResponsesStream(response.body, progress, token, body, started);
 			if (token.isCancellationRequested) throw new vscode.CancellationError();
 			await replay.commit(result.output);
-			this.fireUsage(model, route, result.usage);
 			finish("completed");
+			return result.usage;
 		} catch (error) {
 			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
 			throw error;
@@ -1469,7 +1493,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		genStudioModel: GenStudioModelInfo | undefined,
 		policy: ResolvedModelPolicy,
 		run: RequestRun
-	): Promise<void> {
+	): Promise<TokenUsage | undefined> {
+		const isTitle = run.isTitle;
 		const { route, profile: reasoningProfile } = policy;
 		const converter = new OpenaiApi();
 		const openaiMessages = converter.convertMessages(messages, { includeReasoningInRequest: false });
@@ -1477,6 +1502,13 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const modelConfiguration = resolveGenStudioModelConfiguration(options, {
 			maxOutputTokens: resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
 		});
+		// Qwen can disable thinking to fit the host's short title budget.
+		const quietTitle =
+			isTitle &&
+			reasoningProfile.canDisableThinking &&
+			reasoningProfile.currentTurnControl.kind === "qwen-enable-thinking" &&
+			policy.reasoningSupported !== false;
+		const configuredMode = quietTitle ? "disabled" : modelConfiguration.thinkingMode;
 		const {
 			defaultRequestThinkingMode,
 			forceDisableThinking,
@@ -1484,8 +1516,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			userOptedIntoRoundTrip,
 			replayRequiredByProfile,
 			thinkingMode,
-			diagnostic,
-		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
+			diagnostic: resolvedDiagnostic,
+		} = resolveReplayControls(policy, configuredMode);
+		const diagnostic = quietTitle ? ({ effective: "disabled", source: "title" } as const) : resolvedDiagnostic;
 		run.thinking(diagnostic);
 		const {
 			endpoint,
@@ -1537,17 +1570,24 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			logWarn(this.output, sanitizeForLog(replayDecision.failLocalReason, 600));
 			throw new Error(replayDecision.failLocalReason);
 		}
+		// A retained reply after compaction may be a strict lookup miss even
+		// though a unique empty observation rules it out of replay diagnostics.
+		const emptyTurns = new Set(replayPreflight.emptyTurnIndexes);
+		const missingReplies = replayPreflight.missingAssistantMessageIndexes.filter((i) => !emptyTurns.has(i)).length;
 		if (
 			replayDecision.allowThinkingRoundTrip &&
 			!replayDecision.resetThinkingHistory &&
-			!replayPreflight.allRequiredReasoningReplayed
+			(missingReplies ||
+				replayPreflight.missingCallIds.length ||
+				replayPreflight.conflictingCallIds.length ||
+				replayPreflight.conflictingAssistantMessageIndexes.length)
 		) {
 			logWarn(
 				this.output,
 				`Thinking replay proceeding with gaps model=${sanitizeForLog(model.id, 120)} ` +
 					`missingToolCallReasoning=${replayPreflight.missingCallIds.length} ` +
 					`conflictingToolCallReasoning=${replayPreflight.conflictingCallIds.length} ` +
-					`missingAssistantReasoning=${replayPreflight.missingAssistantMessageIndexes.length} ` +
+					`missingAssistantReasoning=${missingReplies} ` +
 					`conflictingAssistantReasoning=${replayPreflight.conflictingAssistantMessageIndexes.length}`
 			);
 		}
@@ -1557,13 +1597,13 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				: openaiMessages;
 		const captureDisabledThinkingObservation = shouldCaptureDisabledThinkingObservation({
 			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
+			configuredThinkingMode: configuredMode,
 			forceDisableThinking: effectiveForceDisableThinking,
 			allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
 		});
 		let finish: ReturnType<ReplayDiagnostics["record"]> | undefined;
 		const pendingThinkingTurn =
-			replayDecision.allowThinkingRoundTrip || captureDisabledThinkingObservation
+			!isTitle && (replayDecision.allowThinkingRoundTrip || captureDisabledThinkingObservation)
 				? thinkingReplayStore.beginTurn({
 						modelId: model.id,
 						profileId: reasoningProfile.id,
@@ -1571,6 +1611,15 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 						carrier: replayCarrier,
 						replayScopeKey,
 						...(replayPreflight.capturePrefix ?? openAIReplayPrefix(openaiMessages)),
+						continuation: replayPreflight.continuation,
+						bindCompaction:
+							captureAssistantMessages &&
+							replayCarrier === "reasoning_content" &&
+							replayDecision.allowThinkingRoundTrip &&
+							reasoningProfile.allowsMissingReplayPayload &&
+							!reasoningProfile.resetThinkingHistoryOnReplayGap
+								? prepareCompactionBinding(openaiMessages)
+								: undefined,
 						captureAssistantMessages,
 						allowsMissingReplayPayload:
 							reasoningProfile.allowsMissingReplayPayload || captureDisabledThinkingObservation,
@@ -1583,6 +1632,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
 				pendingThinkingTurn,
 				emitThinkingParts: !suppressResponseThinking,
+				emitEmptyReplyFallback: !isTitle,
 				replayCarrier,
 			});
 			let requestBody: Record<string, unknown> = {
@@ -1599,12 +1649,29 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				policy.providerMaxOutput ?? model.maxOutputTokens,
 				{ profile: reasoningProfile, thinkingMode }
 			);
-			const replayPreservationControls = buildReplayPreservationRequestControls({
-				allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
-				profile: reasoningProfile,
-				configuredThinkingMode: modelConfiguration.thinkingMode,
-				resetThinkingHistory: replayDecision.resetThinkingHistory,
-			});
+			// K3.1 Pro can spend all 32 title tokens on mandatory reasoning. Replace only
+			// the recognized title hint, before applying user, model and policy limits.
+			const titlePolicy = isTitle ? reasoningProfile.chatTitle : undefined;
+			if (titlePolicy) requestBody.reasoning_effort = titlePolicy.reasoningEffort;
+			const budgetOptions = titlePolicy
+				? { modelOptions: { ...options.modelOptions, max_tokens: titlePolicy.maxTokens } }
+				: options;
+			applyChatCompletionsOutputBudget(
+				requestBody,
+				budgetOptions,
+				model.maxOutputTokens,
+				policy.budget.maxOutputTokens
+			);
+			if (titlePolicy) run.titleOutputLimit(requestBody.max_completion_tokens ?? requestBody.max_tokens);
+			run.chatCacheRequest(requestBody);
+			const replayPreservationControls =
+				!isTitle &&
+				buildReplayPreservationRequestControls({
+					allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
+					profile: reasoningProfile,
+					configuredThinkingMode: configuredMode,
+					resetThinkingHistory: replayDecision.resetThinkingHistory,
+				});
 			if (replayPreservationControls) {
 				applyReasoningRequestControls(requestBody, reasoningProfile, replayPreservationControls);
 			}
@@ -1635,7 +1702,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					`roundTripObservedEmpty=${replayPreflight.observedWithoutReplayPayloadCount} ` +
 					`roundTripMissing=${replayPreflight.missingCallIds.length} ` +
 					`roundTripConflicts=${replayPreflight.conflictingCallIds.length} ` +
-					`roundTripMissingAssistantMessages=${replayPreflight.missingAssistantMessageIndexes.length} ` +
+					`roundTripMissingAssistantMessages=${missingReplies} ` +
 					`roundTripConflictingAssistantMessages=${replayPreflight.conflictingAssistantMessageIndexes.length} ` +
 					`roundTripReset=${replayDecision.resetThinkingHistory === true} ` +
 					`roundTripResetReason=${sanitizeForLog(replayDecision.resetReason ?? "none", 40)} ` +
@@ -1681,7 +1748,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			`Response body model=${sanitizeForLog(openaiApi.lastResponseModel ?? "<absent>", 120)} ` +
 				`requestedModel=${sanitizeForLog(model.id, 120)}`
 		);
-		this.fireUsage(model, route, openaiApi.lastUsage);
+		return openaiApi.lastUsage;
 	}
 
 	private async runAnthropicRequest(
@@ -1694,7 +1761,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		genStudioModel: GenStudioModelInfo | undefined,
 		policy: ResolvedModelPolicy,
 		run: RequestRun
-	): Promise<void> {
+	): Promise<TokenUsage | undefined> {
 		const { route, profile: reasoningProfile } = policy;
 		const converter = new AnthropicApi();
 		const { messages: anthropicMessages, system } = converter.convertInput(messages, {
@@ -1791,6 +1858,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 						transport: reasoningProfile.transport,
 						replayScopeKey,
 						...(replayPreflight.capturePrefix ?? anthropicReplayPrefix(anthropicMessages)),
+						continuation: replayPreflight.continuation,
+						bindCompaction: captureAssistantMessages
+							? prepareMessagesBinding(requestMessages, signed ? requestBody : undefined)
+							: undefined,
 						captureAssistantMessages,
 						carrier: replayCarrier,
 					})
@@ -1928,7 +1999,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			`Response body model=${sanitizeForLog(anthropicApi.lastResponseModel ?? "<absent>", 120)} ` +
 				`requestedModel=${sanitizeForLog(model.id, 120)}`
 		);
-		this.fireUsage(model, route, anthropicApi.lastUsage);
+		return anthropicApi.lastUsage;
 	}
 
 	private async runVertexRequest(
@@ -1941,7 +2012,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		genStudioModel: GenStudioModelInfo | undefined,
 		policy: ResolvedModelPolicy,
 		run: RequestRun
-	): Promise<void> {
+	): Promise<TokenUsage | undefined> {
 		const { route, profile } = policy;
 		const {
 			endpoint,
@@ -2097,9 +2168,30 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			if (api.responseComplete && (conversationId || api.output.some((o) => o.callId))) await replay.commit(api.output);
 			// HTTP 200 alone is insufficient. A cancelled or truncated retry must not change future requests.
 			if (rejected && api.responseComplete && !token.isCancellationRequested) prepared.confirm?.(rejected);
-			this.fireUsage(model, route, api.lastUsage);
 			finish(api.responseComplete ? "completed" : "incomplete");
+			return api.lastUsage;
 		} catch (error) {
+			const bridge = this.bridgeCalls.get(run);
+			if (
+				error instanceof GeminiHistorySignatureError &&
+				bridge &&
+				!token.isCancellationRequested &&
+				run.attemptCount === 0
+			) {
+				this.bridgeRetries.checkGeminiHistory(
+					bridge.group,
+					endpoint,
+					headers,
+					visible,
+					options.tools,
+					run.id,
+					error.message
+				);
+			}
+			// Missing mandatory tool signatures stop serialization before the
+			// normal replay report is created. Keep the diagnostic on that turn.
+			if (!finish && error instanceof GeminiHistorySignatureError)
+				finish = this.replayStatus.record(run.replay(replay.snapshot()));
 			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
 			throw error;
 		} finally {
@@ -2107,13 +2199,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		}
 	}
 
-	private fireUsage(
-		model: LanguageModelChatInformation,
-		route: ModelRoute,
-		usage:
-			| { inputTokens: number; outputTokens: number; cachedTokens?: number; cacheWriteTokens?: number; ttftMs?: number }
-			| undefined
-	): void {
+	private fireUsage(model: LanguageModelChatInformation, route: ModelRoute, usage: TokenUsage | undefined): void {
 		if (!usage) {
 			return;
 		}
@@ -2217,7 +2303,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			retry,
 			token,
 			this.output,
-			(decision) => run.transportDecision(decision)
+			(decision) => run.transportDecision(decision),
+			run.isTitle ? "silent" : "notification"
 		);
 	}
 

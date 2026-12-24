@@ -1,13 +1,14 @@
 # GenStudio Provider for Copilot
 
-[简体中文](README.zh.md) · [What’s new in 0.7.6](CHANGELOG.md)
+[简体中文](README.zh.md) · [What’s new in 0.7.7](CHANGELOG.md)
 
 Use your GenStudio API key to chat with a model in VS Code or ask an Agent to work with your project files.
 For [supported models](#thinking-mode), the extension can restore reasoning from replies and tool calls when
 you reopen the same chat after restarting VS Code. No system environment variables are required.
 
-**New in 0.7.6** · When the service limits your request rate, GenStudio shows the wait
-and next attempt number. You can [cancel the retry or check its outcome](#handle-a-rate-limit).
+**New in 0.7.7** · GenStudio reports token usage to Copilot to help it track the remaining
+context in long chats. Chat Completions diagnostics show how much input was read from
+the cache and how much was written, when the service reports those counts.
 
 See [upgrade instructions](#upgrade-from-an-older-version) for existing installations.
 
@@ -222,8 +223,10 @@ of the next. Keep the default of `0` unless the service requires a gap. Adding a
 
 The extension exposes stable-safe model configuration through VS Code:
 
-- **Max output tokens** in **Manage Models** lets you set a response limit up to the provider's ceiling.
-  A saved value above the current limit is ignored.
+- **Max output tokens** in **Manage Models** limits the length of a reply. For Chat Completions,
+  **Automatic** uses the output budget shown in VS Code or a lower limit requested by Copilot for regular chat.
+  You can choose a smaller value. A larger saved setting cannot exceed this budget.
+  Other protocols keep their own model limits.
 - **Input and output budgets** share one context window. By default the extension reserves up to a quarter
   of the window for output, capped at 32,768 tokens (65,536 for native Gemini 4). A lower model limit
   takes precedence. Outside native Gemini, a missing output limit defaults to 4,096. The rest is available for input.
@@ -231,18 +234,18 @@ The extension exposes stable-safe model configuration through VS Code:
   32,000 output tokens. These figures describe the picker budget. The request limit depends on the protocol
   and your **Max output tokens** setting.
 - **Reasoning effort** appears in **Manage Models** and, for the selected model, in VS Code's inline **Thinking
-  Effort** control. With Chat Completions, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214` offer `Low`, `Medium`,
-  `High`, and `Max`. Leave **Automatic** selected to let the service choose the effort. The extension omits
-  `reasoning_effort` for these two models in that case.
+  Effort** control. With Chat Completions, `kimi-k3.1-pro` offers `Low`, `High`, and `Max`.
+  `deepseek-v4.1-flash-1214` also offers `Medium`. For both models, **Automatic** leaves the effort
+  to the service in regular chat. The extension ignores a previously saved `Medium` value for K3.1 Pro.
   With the same protocol, `kimi-k3`, GLM-5.3, and GLM-5.3-flash offer `Low`, `High`, and `Max` with a `Max` default.
   For `deepseek-v4.1-flash` and `deepseek-v4-pro-0813`, the choices are `Low`, `High`,
   and `Max`, with `High` as the default when thinking is enabled.
   `deepseek-v4-pro`, `deepseek-v4-flash`, and GLM-5.2 offer `High` and `Max`.
   DeepSeek V3.2 over Messages maps `Low`, `Medium`, and `High` to `output_config.effort`.
 - **Thinking mode** appears in **Manage Models** when the extension supports a toggle for that model and protocol.
-  Over Chat Completions, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214` have thinking on by default.
-  Like Kimi K2.5, Kimi K2.6 and `deepseek-v4.1-flash`, they support `Enabled` and `Disabled` through `thinking.type`.
-  Kimi K2.7 Code, `kimi-k3`, GLM-5.3, and GLM-5.3-flash have no toggle on this route.
+  Over Chat Completions, `deepseek-v4.1-flash-1214` has thinking on by default.
+  Like Kimi K2.5, Kimi K2.6 and `deepseek-v4.1-flash`, it supports `Enabled` and `Disabled` through `thinking.type`.
+  Kimi K2.7 Code, `kimi-k3`, `kimi-k3.1-pro`, GLM-5.3, and GLM-5.3-flash have no toggle on this route.
   Qwen maps to `enable_thinking`, OpenAI-compatible GLM/MiMo/DeepSeek V4 controls map to
   `thinking.type`, and Anthropic DeepSeek V3.2 maps to the Anthropic `thinking` object. On GenStudio Cloud, Claude Opus
   4.6, 4.7, 4.8 and Sonnet 4.6 use adaptive thinking by default. Select `Disabled` to turn it off. `claude-sonnet-4-5-20250929` maps `Enabled` to
@@ -347,6 +350,13 @@ back in the format the model expects. The following replay settings apply to the
 
 `qwen4-max` defaults to Chat Completions with thinking and history preservation enabled.
 You can also select Messages or Responses for this model.
+
+When Copilot requests a session title with a 32-token limit over Chat Completions, the extension
+turns off thinking for `qwen4-max`. For `kimi-k3.1-pro`, thinking is always on. The extension uses
+`Low` effort and allows up to 256 tokens for reasoning and the title combined. Lower model and user
+limits still apply. This exception covers only title generation and refinement. Copilot keeps the
+previous title if the response is incomplete.
+You can check title generation and refinement separately in request diagnostics.
 
 For example, when an Agent reads two files in parallel over Messages, the extension returns both results
 in one message. Each result keeps its call ID so the model can tell which file it came from.
@@ -569,6 +579,11 @@ If the report shows **Latest request with assistant history**, check that entry 
 **Tool turns: 2/3** means the extension sent reasoning for two of the three eligible tool turns.
 Messages counts blocks with both text and a signature separately from signed blocks with empty text. Responses counts
 turns with `encrypted_content`. A response can complete even when replay is partial.
+
+After automatic compaction, check the first request marked **Compacted history prefix detected**.
+The extension can restore reasoning for turns Copilot kept alongside the summary when it can verify
+the original history and any tool results. Turns replaced by the summary stay out of the request.
+The advertised token limits describe the model budget. Copilot decides when to compact the conversation.
 
 ### Review or remove local usage records
 

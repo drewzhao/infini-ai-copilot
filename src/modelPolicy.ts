@@ -55,7 +55,11 @@ export function resolveReplayControls(
 	// An explicit, replay-backed route default takes precedence over built-in
 	// family guards only. User and workspace patterns still win via explicit.
 	const replayDefault = profile.defaultRequestThinkingMode === "enabled" && profile.replayRequiredByDefault;
-	const guard = replayDefault ? undefined : settings.disabled.find((pattern) => shouldDisableThinking(id, [pattern]));
+	// A stale disable pattern cannot turn off a model's mandatory preserved thinking.
+	const guard =
+		replayDefault || profile.preservationControl.kind === "always-preserved"
+			? undefined
+			: settings.disabled.find((pattern) => shouldDisableThinking(id, [pattern]));
 	const forceDisableThinking = explicit || !!guard;
 	const effectiveForceDisableThinking = forceDisableThinking || profileDefaultDisablesThinking;
 	const userOptedIntoRoundTrip =
@@ -321,6 +325,7 @@ export function resolveModelPolicy(
 					reasoningEffortControl: "none",
 					reasoningEffortLevels: undefined,
 					defaultReasoningEffort: undefined,
+					chatTitle: undefined,
 				}
 			: dialect;
 	const replay = agent?.replay;

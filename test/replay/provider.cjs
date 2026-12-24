@@ -51,7 +51,11 @@ const vscode = {
 			Object.assign(this, { callId, content });
 		}
 	},
-	LanguageModelDataPart: class {},
+	LanguageModelDataPart: class {
+		constructor(data, mimeType) {
+			Object.assign(this, { data, mimeType });
+		}
+	},
 	l10n: { t: (s, ...args) => s.replace(/\{(\d+)\}/g, (_, i) => args[i]) },
 	workspace: {
 		getConfiguration: (section) => ({

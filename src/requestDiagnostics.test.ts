@@ -95,6 +95,193 @@ function failure() {
 }
 
 describe("Window request diagnostics", () => {
+	it("delivers only completed titles and withholds output-limited titles before closing the stream", () => {
+		const run = new RequestRun("model");
+		assert.equal(run.canDeliverTitle, false);
+		run.title("title-initial");
+		run.route("model", "openai");
+		run.begin("initial");
+		run.headers(200, new Headers())!.observe(JSON.stringify({ choices: [{ finish_reason: "stop" }] }));
+		assert.equal(run.canDeliverTitle, true);
+		run.incomplete();
+		assert.equal(run.canDeliverTitle, false);
+
+		for (const [protocol, event] of [
+			["openai", { choices: [{ finish_reason: "length" }] }],
+			["anthropic", { type: "message_delta", delta: { stop_reason: "max_tokens" } }],
+			["responses", { type: "response.incomplete", response: { incomplete_details: { reason: "max_output_tokens" } } }],
+			["vertex", { candidates: [{ finishReason: "MAX_TOKENS" }] }],
+		] as const) {
+			const limited = new RequestRun("model");
+			limited.title("title-refinement");
+			limited.route("model", protocol);
+			limited.begin("initial");
+			limited.headers(200, new Headers())!.observe(JSON.stringify(event));
+			assert.equal(limited.canDeliverTitle, false, protocol);
+		}
+	});
+
+	it("labels initial and revised titles in history and copies only the title policy", async () => {
+		for (const [purpose, label] of [
+			["title-initial", "Generate chat title (background)"],
+			["title-refinement", "Refine chat title (background)"],
+		] as const) {
+			const { history, report, select, writes } = setup();
+			const run = new RequestRun("qwen4-max");
+			run.route("qwen4-max", "openai");
+			run.title(purpose);
+			run.thinking({ effective: "disabled", source: "title", pattern: "private", scope: "global" });
+			run.context([{ role: 1, content: [{ value: "private prompt" }] }], 98304, 32768, 32);
+			run.begin("initial");
+			const record = run.finish();
+			history.add(record);
+			const text = report.requestLines(history.snapshot()).join("\n");
+			assert.ok(text.includes(label));
+			assert.match(text, /Thinking mode · Disabled · For chat titles only.*Host output limit 32/);
+			assert.doesNotMatch(text, /private|Tools submitted: 0/);
+			await select(0);
+			const copied = JSON.parse(writes[0]).request;
+			assert.equal(copied.kind, "chat");
+			assert.equal(copied.purpose, purpose);
+			assert.deepEqual(copied.thinking, { effective: "disabled", source: "title" });
+			assert.doesNotMatch(writes[0], /private/);
+		}
+	});
+
+	it("distinguishes the host title budget from the actual request limit", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("kimi-k3.1-pro");
+		run.route("kimi-k3.1-pro", "openai");
+		run.title("title-refinement");
+		run.context([], 98304, 32768, 32);
+		run.titleOutputLimit(256);
+		run.begin("initial");
+		history.add(run.finish());
+		const text = report.requestLines(history.snapshot()).join("\n");
+		assert.match(text, /Host output limit 32.*Title request output limit 256/);
+		await select(0);
+		const { context } = JSON.parse(writes[0]).request;
+		assert.equal(context.hostMaxTokens, 32);
+		assert.equal(context.titleMaxTokens, 256);
+	});
+
+	it("does not infer a title from the output cap or copy unknown purposes", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("model");
+		run.context([], 98304, 32768, 32);
+		const record = run.finish();
+		assert.equal(record.purpose, undefined);
+		Object.assign(record, { purpose: "private title" });
+		history.add(record);
+		const text = report.requestLines(history.snapshot()).join("\n");
+		assert.match(text, /· Chat · model/);
+		assert.doesNotMatch(text, /private|chat title/);
+		await select(0);
+		assert.equal("purpose" in JSON.parse(writes[0]).request, false);
+		const test = new RequestRun("model", "connection_test");
+		test.title("title-initial");
+		assert.equal(test.finish().purpose, undefined);
+	});
+
+	it("recognizes a second compaction, reports actual Messages counters and omits all history", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("claude");
+		run.route("claude", "anthropic");
+		const historyText =
+			"Some of the conversation history has been summarized to free up context.\n\n" +
+			"You were originally given instructions from a user over one or more turns. Here were the user messages:\nprivate prompt";
+		const instruction =
+			"Please create a detailed summary of the conversation so far. The history is being compacted private data, respond only with the summary text.";
+		run.context(
+			[
+				{ role: 1, content: [{ value: historyText }] },
+				{ role: 2, content: [{ value: "private body" }] },
+				{ role: 1, content: [{ value: instruction }] },
+			],
+			1015808,
+			32768,
+			4096
+		);
+		run.begin("initial");
+		const wire = run.headers(200, new Headers())!;
+		wire.observe(
+			JSON.stringify({
+				type: "message_start",
+				message: { usage: { input_tokens: 3, cache_read_input_tokens: 500, cache_creation_input_tokens: 2 } },
+			})
+		);
+		wire.observe(
+			JSON.stringify({
+				type: "message_delta",
+				usage: { output_tokens: 30, output_tokens_details: { thinking_tokens: 12, raw: "private" } },
+			})
+		);
+		wire.observe('{"type":"message_stop"}');
+		const req = run.finish();
+		history.add(req);
+		const text = report.requestLines(history.snapshot()).join("\n");
+		assert.match(text, /· Summarize chat history · claude/);
+		assert.match(text, /Compaction instruction detected.*Compacted history prefix detected/);
+		assert.match(text, /Advertised input\/output limits 1015808\/32768.*Host output limit 4096/);
+		assert.match(text, /Last API input\/output 505\/30.*reasoning tokens 12/);
+		assert.doesNotMatch(JSON.stringify(req), /private|currentTokens/);
+		Object.assign(req.context!, { raw: "private header" });
+		await select(0);
+		assert.doesNotMatch(writes[0], /private|currentTokens/);
+		assert.deepEqual(JSON.parse(writes[0]).request.context, {
+			maxInputTokens: 1015808,
+			maxOutputTokens: 32768,
+			hostMaxTokens: 4096,
+			summaryRequest: true,
+			compactedHistory: true,
+		});
+	});
+	it("does not treat a quoted instruction or tool output as compaction or infer missing counts", () => {
+		const run = new RequestRun("model");
+		const text =
+			"Please create a detailed summary of the conversation so far. The history is being compacted private, respond only with the summary text.";
+		run.context(
+			[
+				{ role: 1, content: [{ value: "quoted " + text }] },
+				{ role: 2, content: [{ value: text }] },
+				{ role: 1, content: [{ content: [{ value: text }] }] },
+			],
+			-1,
+			0,
+			"private"
+		);
+		assert.deepEqual(run.finish().context, {});
+	});
+	it("distinguishes replayed opaque content and signatures in the recent compacted request list", () => {
+		for (const p of ["responses", "vertex"] as const) {
+			const { history, report } = setup();
+			const run = new RequestRun("model");
+			run.route("model", p);
+			run.replay({
+				model: "model",
+				protocol: p === "responses" ? "Responses" : "Gemini",
+				createdAt: 1,
+				delivery: "sending",
+				thinking: "automatic",
+				coverage: "missing",
+				identified: true,
+				ordinary: { eligible: 1, included: 0 },
+				tools: { eligible: 0, included: 0 },
+				empty: 2,
+			});
+			run.begin("initial");
+			history.add(run.finish());
+			const text = report.requestLines(history.snapshot()).join("\n");
+			assert.match(
+				text,
+				p === "responses"
+					? /encrypted_content.*Replies without tools: 0\/1/
+					: /thoughtSignature.*Replies without tools: 0\/1/
+			);
+			assert.match(text, /\(excluded\): 2/);
+		}
+	});
+
 	it("explains a probe timeout in old failure history without assuming a deadline or a server trace", async () => {
 		const { report, writes } = setup();
 		const run = new RequestRun("kimi-k3.1-pro", "tool_test");
@@ -344,6 +531,119 @@ describe("Window request diagnostics", () => {
 		const saved = report.requestLines({ recent: [], failures: [previous] }).join("\n");
 		assert.match(saved, /Replies without tools are outside the replay scope.*Tool turns: 1/);
 		assert.doesNotMatch(saved, /Tool turns: 1\/1|excluded/);
+	});
+	it("keeps confirmed empty Chat replies separate from missing replay in the copied report", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("model");
+		run.route("model", "openai");
+		run.replay({
+			model: "model",
+			protocol: "Chat Completions",
+			createdAt: Date.now(),
+			delivery: "sending",
+			thinking: "on",
+			coverage: "none",
+			ordinary: { eligible: 0, included: 0 },
+			tools: { eligible: 0, included: 0 },
+			empty: 1,
+			identified: true,
+		});
+		run.begin("initial");
+		history.add(run.finish());
+		await select(0);
+		assert.equal(JSON.parse(writes[0]).request.replay.empty, 1);
+		assert.match(
+			report.requestLines(history.snapshot()).join("\n"),
+			/Turns with no reasoning in the original response \(excluded\): 1/
+		);
+	});
+	it("shows observed Chat cache counters without claiming an explicit TTL or prefix comparison", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("model");
+		run.route("model", "openai");
+		run.begin("initial");
+		const wire = run.headers(200, new Headers())!;
+		wire.observe(
+			JSON.stringify({
+				choices: [],
+				usage: {
+					prompt_tokens: 990,
+					completion_tokens: 10,
+					completion_tokens_details: { reasoning_tokens: 7 },
+					prompt_tokens_details: {
+						cached_tokens: 850,
+						cache_creation_input_tokens: 105,
+						cache_write_tokens: 105,
+						cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 105, other: "private" },
+					},
+				},
+			})
+		);
+		wire.observe("[DONE]");
+		history.add(run.finish());
+		const lines = report.requestLines(history.snapshot()).join("\n");
+		assert.match(lines, /Input tokens 990.*Cache read share 85.86%/);
+		assert.match(lines, /Prompt cache read 850 \/ written 105.*Reported writes \(5m \/ 1h\) 0 \/ 105/);
+		assert.doesNotMatch(lines, /Requested cache TTL|another chat|cache was missed/);
+		await select(0);
+		const record = JSON.parse(writes[0]).request;
+		assert.equal(record.usage.all.inputTokens, 990);
+		assert.deepEqual(record.attempts[0].stream.usage, {
+			inputTokens: 990,
+			outputTokens: 10,
+			reasoningTokens: 7,
+			cachedTokens: 850,
+			cacheWriteTokens: 105,
+			cacheWrite5mTokens: 0,
+			cacheWrite1hTokens: 105,
+		});
+		assert.doesNotMatch(writes[0], /private/);
+	});
+	it("separates requested Chat TTL and marker counts from observed writes", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("model");
+		run.route("model", "openai");
+		run.chatCacheRequest({
+			messages: [{ content: "private", cache_control: { type: "ephemeral" } }, { content: "private" }],
+			prompt_cache_options: { mode: "implicit", ttl: "1h", raw: "private" },
+		});
+		run.begin("initial");
+		run.headers(200, new Headers())!.observe(
+			JSON.stringify({
+				usage: {
+					prompt_tokens: 100,
+					prompt_tokens_details: {
+						cache_creation: { ephemeral_5m_input_tokens: 20, ephemeral_1h_input_tokens: 0 },
+					},
+				},
+			})
+		);
+		history.add(run.finish());
+		const text = report.requestLines(history.snapshot()).join("\n");
+		assert.match(text, /Message cache markers sent: 1.*Requested cache TTL 1h.*Reported writes \(5m \/ 1h\) 20 \/ 0/);
+		assert.doesNotMatch(text, /Cache read share/);
+		await select(0);
+		assert.doesNotMatch(writes[0], /private/);
+		const other = new RequestRun("other");
+		other.chatCacheRequest({ messages: [null, {}], prompt_cache_options: { ttl: "private" } });
+		const summary = other.finish();
+		assert.equal(summary.chatCacheMarkers, 0);
+		assert.equal(summary.requestedCacheTtl, undefined);
+	});
+	it("distinguishes zero from absent Chat cache counts and does not infer TTL", () => {
+		const { report } = setup();
+		const line = (details: unknown) => {
+			const run = new RequestRun("model");
+			run.route("model", "openai");
+			run.begin("initial");
+			run
+				.headers(200, new Headers())!
+				.observe(JSON.stringify({ usage: { prompt_tokens: 10, prompt_tokens_details: details } }));
+			return report.requestLines({ recent: [run.finish()], failures: [] }).join("\n");
+		};
+		assert.match(line({ cached_tokens: 0 }), /Prompt cache read 0 \/ written \?/);
+		assert.doesNotMatch(line({ cached_tokens: 0 }), /Reported writes|Requested cache TTL/);
+		assert.doesNotMatch(line({}), /Prompt cache read/);
 	});
 	it("distinguishes a missing local comparison from zero or unknown server cache reads", () => {
 		const { report } = setup();

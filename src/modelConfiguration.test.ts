@@ -2,6 +2,7 @@ import assert from "assert/strict";
 
 import {
 	applyAnthropicModelConfiguration,
+	applyChatCompletionsOutputBudget,
 	applyOpenAIModelConfiguration,
 	applyVertexModelConfiguration,
 	appendModelConfigurationSummaryToTooltip,
@@ -29,7 +30,7 @@ describe("model configuration schema", () => {
 		const schema = buildGenStudioModelConfigurationSchema(modelInfo(), 8192);
 
 		assert.deepEqual(schema.properties.maxOutputTokens.enum, [0, 1024, 4096, 8192]);
-		assert.deepEqual(schema.properties.maxOutputTokens.enumItemLabels, ["Model default", "1K", "4K", "8K"]);
+		assert.deepEqual(schema.properties.maxOutputTokens.enumItemLabels, ["Automatic", "1K", "4K", "8K"]);
 		assert.equal(schema.properties.maxOutputTokens.default, 0);
 		assert.equal(schema.properties.maxOutputTokens.group, undefined);
 		assert.equal(schema.properties.reasoningEffort, undefined);
@@ -57,19 +58,36 @@ describe("model configuration schema", () => {
 		assert.deepEqual(schema.properties.thinkingMode.enum, ["unset", "disabled", "enabled"]);
 	});
 
-	it("offers optional effort choices for K3.1 Pro and Flash 1214 without forcing an effort", () => {
-		for (const id of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
-			const schema = buildGenStudioModelConfigurationSchema(modelInfo({ id }), 8192);
-			assert.deepEqual(schema.properties.thinkingMode.enum, ["unset", "disabled", "enabled"]);
-			assert.deepEqual(schema.properties.reasoningEffort.enum, ["unset", "low", "medium", "high", "max"]);
-			assert.equal(schema.properties.reasoningEffort.default, "unset");
-			const body: Record<string, unknown> = { model: id };
-			applyOpenAIModelConfiguration(body, { thinkingMode: "enabled" }, undefined, { useDefaultReasoningEffort: true });
-			assert.deepEqual({ ...body }, { model: id, thinking: { type: "enabled" } });
-			applyOpenAIModelConfiguration(body, { thinkingMode: "enabled", reasoningEffort: "high" });
-			assert.equal(body.reasoning_effort, "high");
-			applyOpenAIModelConfiguration(body, { thinkingMode: "disabled", reasoningEffort: "high" });
-			assert.deepEqual(body, { model: id, thinking: { type: "disabled" } });
+	it("offers optional effort choices for Flash 1214 without forcing an effort", () => {
+		const id = "deepseek-v4.1-flash-1214";
+		const schema = buildGenStudioModelConfigurationSchema(modelInfo({ id }), 8192);
+		assert.deepEqual(schema.properties.thinkingMode.enum, ["unset", "disabled", "enabled"]);
+		assert.deepEqual(schema.properties.reasoningEffort.enum, ["unset", "low", "medium", "high", "max"]);
+		assert.equal(schema.properties.reasoningEffort.default, "unset");
+		const body: Record<string, unknown> = { model: id };
+		applyOpenAIModelConfiguration(body, { thinkingMode: "enabled" }, undefined, { useDefaultReasoningEffort: true });
+		assert.deepEqual({ ...body }, { model: id, thinking: { type: "enabled" } });
+		applyOpenAIModelConfiguration(body, { thinkingMode: "enabled", reasoningEffort: "high" });
+		assert.equal(body.reasoning_effort, "high");
+		applyOpenAIModelConfiguration(body, { thinkingMode: "disabled", reasoningEffort: "high" });
+		assert.deepEqual(body, { model: id, thinking: { type: "disabled" } });
+	});
+
+	it("ignores stale K3.1 Pro thinking and Medium choices without overriding valid Chat efforts", () => {
+		const id = "kimi-k3.1-pro";
+		const schema = buildGenStudioModelConfigurationSchema(modelInfo({ id }), 8192, "openai");
+		assert.equal(schema.properties.thinkingMode, undefined);
+		assert.deepEqual(schema.properties.reasoningEffort.enum, ["unset", "low", "high", "max"]);
+		assert.equal(schema.properties.reasoningEffort.default, "unset");
+		for (const thinkingMode of ["enabled", "disabled", undefined] as const) {
+			for (const reasoningEffort of ["low", "high", "max", "medium", undefined] as const) {
+				const body = { model: id };
+				applyOpenAIModelConfiguration(body, { thinkingMode, reasoningEffort }, undefined, {
+					useDefaultReasoningEffort: true,
+				});
+				const supported = reasoningEffort && reasoningEffort !== "medium";
+				assert.deepEqual(body, supported ? { model: id, reasoning_effort: reasoningEffort } : { model: id });
+			}
 		}
 	});
 
@@ -378,6 +396,36 @@ describe("model configuration resolution", () => {
 		);
 
 		assert.deepEqual(result, { reasoningEffort: "high" });
+	});
+});
+
+describe("Chat Completions output budget", () => {
+	it("bounds the request by both the original selection and the current model policy", () => {
+		for (const [selected, current] of [
+			[32768, 8192],
+			[8192, 32768],
+		]) {
+			const body = { max_tokens: 131072 };
+			applyChatCompletionsOutputBudget(body, {}, selected, current);
+			assert.deepEqual(body, { max_tokens: 8192 });
+		}
+	});
+
+	it("ignores malformed bridge values and never forwards arbitrary model options", () => {
+		for (const max_tokens of [undefined, 0, -1024, "2048", 0.5, NaN, Infinity]) {
+			const body = { model: "qwen4-max" };
+			applyChatCompletionsOutputBudget(body, { modelOptions: { max_tokens, extra: "ignored" } }, 32768, 32768);
+			assert.deepEqual(body, { model: "qwen4-max", max_tokens: 32768 });
+		}
+	});
+
+	it("keeps the stricter limit without duplicating max_completion_tokens and max_tokens", () => {
+		const body = { max_completion_tokens: 8192, max_tokens: 4096 };
+		applyChatCompletionsOutputBudget(body, { modelOptions: { max_tokens: 1024 } }, 32768, 32768);
+		assert.deepEqual(body, { max_completion_tokens: 1024 });
+		const standard = { max_tokens: 4096 };
+		applyChatCompletionsOutputBudget(standard, { modelOptions: { max_completion_tokens: 512 } }, 32768, 32768);
+		assert.deepEqual(standard, { max_tokens: 512 });
 	});
 });
 

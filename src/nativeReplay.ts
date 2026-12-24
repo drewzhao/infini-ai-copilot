@@ -1,3 +1,10 @@
+import {
+	prepareCompactionBinding,
+	retainedHistory,
+	toolContinuation,
+	hasCompactedPrefix,
+	type CompactionBinding,
+} from "./copilotCompaction";
 import type { OpenAIChatMessage } from "./openai/openaiTypes";
 import {
 	buildOpenAIAssistantReplayKey,
@@ -33,27 +40,44 @@ export function nativeReplay<T>(
 	const prefixes = new Map<number, ReplayPrefix>();
 	const current = openAIReplayPrefix(messages, prefixes);
 	const identity = { modelId, profileId, replayScopeKey, carrier: codec.carrier };
+	const identified = !!(enabled && replayScopeKey && !replayScopeKey.startsWith("unidentified:"));
+	const retained = retainedHistory(
+		identified && hasCompactedPrefix(messages),
+		store,
+		identity,
+		messages,
+		prefixes,
+		toolContinuation
+	);
+	const bind = identified ? prepareCompactionBinding(messages) : undefined;
+	let binding: CompactionBinding | undefined;
 	const ordinary = { eligible: 0, included: 0 },
 		tools = { eligible: 0, included: 0 };
 	let conflict = false,
 		empty = 0;
-	function matchOutput(assistant: OpenAIChatMessage, prefix: ReplayPrefix, verifyingSearch = false) {
+	function matchOutput(assistant: OpenAIChatMessage, prefix: ReplayPrefix, verifyingSearch = false, index?: number) {
 		const digest = buildOpenAIAssistantReplayKey("", assistant);
 		const key = (history: string) => buildOpenAIAssistantReplayKey(history, { role: "assistant", content: digest });
 		const relocatedAssistantKey = prefix.relocatedHistoryKey && key(prefix.relocatedHistoryKey);
-		const saved = store.lookupAssistant({
+		let saved = store.lookupAssistant({
 			...identity,
 			assistantMessageKey: key(prefix.historyKey),
 			relocatedAssistantKey,
 			readOnly: verifyingSearch,
 		});
+		const source = !saved && index !== undefined ? retained.prefix(index) : undefined;
+		if (source)
+			saved = store.lookupAssistant({ ...identity, assistantMessageKey: key(source.historyKey), readOnly: true });
 		if (saved?.conflictingReplayPayload) {
 			if (!verifyingSearch) conflict = true;
 			return;
 		}
 		if (verifyingSearch && (!relocatedAssistantKey || saved?.relocatedAssistantKey !== relocatedAssistantKey)) return;
 		const output = saved?.reasoningDetails;
-		if (codec.valid(output) && buildOpenAIAssistantReplayKey("", codec.project(output)) === digest) return output;
+		if (codec.valid(output) && buildOpenAIAssistantReplayKey("", codec.project(output)) === digest) {
+			if (source && assistant.tool_calls?.length && index !== undefined) retained.matchedTool(index, source);
+			return output;
+		}
 	}
 
 	// Each adapter records one complete assistant projection per turn. Verify that
@@ -73,7 +97,7 @@ export function nativeReplay<T>(
 		const bucket = assistant.tool_calls?.length ? tools : ordinary;
 		bucket.eligible++;
 		if (!enabled || !replayScopeKey || !prefix) return;
-		const output = matchOutput(assistant, prefix);
+		const output = matchOutput(assistant, prefix, false, index);
 		if (!output) return;
 		if (codec.hasReasoning(output)) {
 			bucket.included++;
@@ -89,6 +113,8 @@ export function nativeReplay<T>(
 					...identity,
 					...(capture ?? current),
 					transport: codec.transport,
+					bindCompaction: bind ? () => binding : undefined,
+					continuation: identified ? toolContinuation(messages, prefixes, capture ?? current) : undefined,
 					captureAssistantMessages: true,
 				})
 			: undefined;
@@ -97,6 +123,8 @@ export function nativeReplay<T>(
 		async commit(output: T[]) {
 			if (!turn || !codec.valid(output)) return;
 			const assistant = codec.project(output);
+			if (bind && !assistant.tool_calls?.length && typeof assistant.content === "string")
+				binding = bind(assistant.content);
 			store.appendAssistantContent(turn.turnId, buildOpenAIAssistantReplayKey("", assistant));
 			store.appendReasoningDetails(turn.turnId, output);
 			await store.commit(turn.turnId);

@@ -150,20 +150,23 @@ describe("reasoning dialect profiles", () => {
 		);
 	});
 
-	it("uses exact toggleable profiles for Kimi K3.1 Pro and DeepSeek Flash 1214", () => {
+	it("keeps replay IDs stable and limits the thinking toggle to DeepSeek Flash 1214", () => {
 		for (const modelId of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
 			const profile = resolveReasoningDialectProfile({ modelId, transport: "openai" });
+			const kimi = modelId === "kimi-k3.1-pro";
 			assert.equal(profile.id, `${modelId}-openai`);
-			assert.equal(profile.defaultThinking, "on");
-			assert.equal(profile.canEnableThinking, true);
-			assert.equal(profile.canDisableThinking, true);
+			assert.equal(profile.defaultThinking, kimi ? "forced" : "on");
+			assert.equal(profile.currentTurnControl.kind, kimi ? "none" : "thinking-type");
+			assert.equal(profile.canEnableThinking, !kimi);
+			assert.equal(profile.canDisableThinking, !kimi);
+			assert.deepEqual(profile.chatTitle, kimi ? { reasoningEffort: "low", maxTokens: 256 } : undefined);
 			assert.equal(profile.replayCarrier, "reasoning_content");
 			assert.equal(profile.replayScope, "all-assistant-messages");
 			assert.equal(profile.allowsMissingReplayPayload, true);
 			assert.equal(profile.replayRequiredByDefault, true);
 			assert.equal(profile.requiredToolChoiceControl, "required-string");
 			assert.equal(profile.defaultReasoningEffort, undefined);
-			assert.equal(profile.preservationControl.kind, "none");
+			assert.equal(profile.preservationControl.kind, kimi ? "always-preserved" : "none");
 		}
 		assert.equal(resolveReasoningDialectProfile({ modelId: "kimi-k3.1-pro-test", transport: "openai" }).id, "unknown");
 		assert.equal(

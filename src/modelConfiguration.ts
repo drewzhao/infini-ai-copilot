@@ -278,9 +278,8 @@ export function buildGenStudioModelConfigurationSchema(
 		profile.currentTurnControl.enableMode !== "adaptive" &&
 		profile.defaultRequestThinkingMode === "enabled";
 	const outputChoices = getMaxOutputTokenChoices(maximum, budgeted ? 2048 : 1024);
-	const outputLabels = outputChoices.map((value) =>
-		value === 0 ? translate("Model default") : formatTokenLabel(value)
-	);
+	const defaultOutputLabel = transport === "openai" ? translate("Automatic") : translate("Model default");
+	const outputLabels = outputChoices.map((value) => (value === 0 ? defaultOutputLabel : formatTokenLabel(value)));
 	const properties: Record<string, GenStudioModelConfigurationPropertySchema> = {
 		maxOutputTokens: {
 			type: "number",
@@ -352,6 +351,38 @@ export function appendModelConfigurationSummaryToTooltip(
 		return tooltip;
 	}
 	return tooltip ? `${tooltip}\n\n${summary}` : summary;
+}
+
+/**
+ * Apply after model configuration has written the user's per-model limit.
+ * The BYOK bridge maps Copilot's max_output_tokens to modelOptions.max_tokens.
+ * A cached selection may predate discovery, so respect both its advertised
+ * reserve and the current policy budget, even when Runtime sends no limit.
+ */
+export function applyChatCompletionsOutputBudget(
+	body: Record<string, unknown>,
+	options: Pick<ProvideLanguageModelChatResponseOptions, "modelOptions">,
+	advertisedOutputTokens: number,
+	policyOutputTokens: number
+): void {
+	const completionLimit = normalizeMaxOutputTokens(body.max_completion_tokens);
+	const limits = [
+		advertisedOutputTokens,
+		policyOutputTokens,
+		options.modelOptions?.max_tokens,
+		options.modelOptions?.max_completion_tokens,
+		body.max_tokens,
+		completionLimit,
+	]
+		.map((value) => normalizeMaxOutputTokens(value))
+		.filter((limit) => limit !== undefined);
+
+	// Preserve the request dialect and never send both names.
+	delete body.max_tokens;
+	delete body.max_completion_tokens;
+	if (limits.length) {
+		body[completionLimit === undefined ? "max_tokens" : "max_completion_tokens"] = Math.min(...limits);
+	}
 }
 
 export function applyOpenAIModelConfiguration(

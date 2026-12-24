@@ -75,6 +75,7 @@ function responsesUsage(usage: unknown, ttftMs?: number): ApiUsage | undefined {
 		prompt_tokens: usage.input_tokens,
 		prompt_tokens_details: usage.input_tokens_details,
 		completion_tokens: usage.output_tokens,
+		completion_tokens_details: usage.output_tokens_details,
 	});
 	return counts && ttftMs !== undefined ? { ...counts, ttftMs } : counts;
 }

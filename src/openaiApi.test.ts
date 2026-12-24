@@ -90,6 +90,36 @@ function token() {
 	};
 }
 
+describe("OpenaiApi service usage", () => {
+	it("combines split cumulative cache and reasoning counters without losing prompt usage", async () => {
+		const { openai } = loadOpenaiApi();
+		const api = new openai.OpenaiApi();
+		const usage = (data: unknown) => `data: ${JSON.stringify({ choices: [], usage: data })}\n\n`;
+		const chunks = [
+			'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+			usage({ prompt_tokens: 120, prompt_tokens_details: { cached_tokens: 80, cache_creation_input_tokens: 22 } }),
+			usage({ completion_tokens: 7, completion_tokens_details: { reasoning_tokens: 5 } }),
+			usage({
+				prompt_tokens_details: {
+					cache_write_tokens: 22,
+					cache_creation: { ephemeral_5m_input_tokens: 22, ephemeral_1h_input_tokens: 0 },
+				},
+			}),
+			"data: [DONE]\n\n",
+		];
+		await api.processStreamingResponse(streamFromChunks(chunks), { report() {} }, token());
+		assert.deepEqual(api.lastUsage, {
+			inputTokens: 120,
+			outputTokens: 7,
+			cachedTokens: 80,
+			cacheWriteTokens: 22,
+			cacheWrite5mTokens: 22,
+			cacheWrite1hTokens: 0,
+			reasoningTokens: 5,
+		});
+	});
+});
+
 describe("OpenaiApi.convertMessages image input", () => {
 	it("serializes text and image input as OpenAI-compatible content", () => {
 		const { openai, vscode } = loadOpenaiApi();
@@ -246,7 +276,7 @@ describe("OpenaiApi.prepareRequestBody thinking-mode guard", () => {
 		}
 	});
 
-	it("keeps the selected effort for verified replay and honors explicit pattern disables", () => {
+	it("keeps the selected effort and honors disable patterns only for toggleable models", () => {
 		for (const model of ["kimi-k3.1-pro", "deepseek-v4.1-flash-1214"]) {
 			const prepare = (disableThinkingForModels: string[], replaySafe: boolean) => {
 				const { openai, withVscode } = loadOpenaiApi({ disableThinkingForModels });
@@ -264,13 +294,17 @@ describe("OpenaiApi.prepareRequestBody thinking-mode guard", () => {
 				);
 			};
 			const enabled = prepare([], true);
-			assert.deepEqual(enabled.thinking, { type: "enabled" }, model);
 			assert.equal(enabled.reasoning_effort, "high", model);
 			assert.equal(enabled.tool_choice, "required", model);
 			const disabled = prepare([model], true);
-			assert.deepEqual(disabled.thinking, { type: "disabled" }, model);
-			assert.equal(disabled.reasoning_effort, undefined, model);
-			if (model.startsWith("deepseek")) {
+			if (model === "kimi-k3.1-pro") {
+				assert.equal(enabled.thinking, undefined);
+				assert.equal(disabled.thinking, undefined);
+				assert.equal(disabled.reasoning_effort, "high");
+			} else {
+				assert.deepEqual(enabled.thinking, { type: "enabled" });
+				assert.deepEqual(disabled.thinking, { type: "disabled" });
+				assert.equal(disabled.reasoning_effort, undefined);
 				assert.deepEqual(prepare([], false).thinking, { type: "disabled" });
 				assert.deepEqual(prepare(["deepseek-v4*"], true).thinking, { type: "disabled" });
 			}

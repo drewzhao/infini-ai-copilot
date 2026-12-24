@@ -38,6 +38,39 @@ describe("Local diagnostic archive", () => {
 		await rm(root, { recursive: true, force: true });
 	});
 
+	it("restores only known title purposes after reload without saving generated text", async () => {
+		const archive = open();
+		for (const purpose of ["title-initial", "title-refinement"] as const) {
+			const run = new RequestRun("qwen4-max");
+			run.title(purpose);
+			run.thinking({ effective: "disabled", source: "title" });
+			const failed = run.finish(new Error("private title"));
+			await archive.add(failed);
+			const saved = (await open().load()).find((r) => r.id === failed.id);
+			assert.ok(saved);
+			assert.equal(saved.purpose, purpose);
+			assert.deepEqual(saved.thinking, { effective: "disabled", source: "title" });
+		}
+		const untrusted = failure();
+		Object.assign(untrusted, { purpose: "private title" });
+		await archive.add(untrusted);
+		const records = await open().load();
+		assert.equal(records.length, 3);
+		assert.doesNotMatch(JSON.stringify(records), /private/);
+	});
+
+	it("restores the title request limit separately from Copilot's original budget", async () => {
+		const run = new RequestRun("kimi-k3.1-pro");
+		run.title("title-initial");
+		run.context([], 98304, 32768, 32);
+		run.titleOutputLimit(256);
+		await open().add(run.finish(new Error("private title")));
+		const [restored] = await open().load();
+		assert.equal(restored.context?.hostMaxTokens, 32);
+		assert.equal(restored.context?.titleMaxTokens, 256);
+		assert.doesNotMatch(JSON.stringify(restored), /private/);
+	});
+
 	it("isolates encrypted Messages comparisons across windows from the failure archive", async () => {
 		const now = Date.now() - 4000;
 		const sample = (n: number, scope = "a") => ({
@@ -112,6 +145,36 @@ describe("Local diagnostic archive", () => {
 		assert.equal(restored.attempts[1].transportDecision?.action, "exhausted");
 		assert.deepEqual(restored, expected);
 	});
+	it("archives numeric limits and marker flags only for failed compaction requests", async () => {
+		const run = new RequestRun("model");
+		run.context(
+			[
+				{
+					role: 1,
+					content: [
+						{
+							value:
+								"Please create a detailed summary of the conversation so far. The history is being compacted private, respond only with the summary text.",
+						},
+					],
+				},
+			],
+			32000,
+			8000,
+			1024
+		);
+		const r = run.finish(new Error("private"));
+		Object.assign(r.context!, {
+			raw: "private",
+			hostMaxTokens: "private",
+			titleMaxTokens: -1,
+			compactedHistory: "private",
+		});
+		await open().add(r);
+		const [restored] = await open().load();
+		assert.deepEqual(restored.context, { maxInputTokens: 32000, maxOutputTokens: 8000, summaryRequest: true });
+		assert.doesNotMatch(JSON.stringify(restored), /private/);
+	});
 	it("retains requested TTL and reported write counts for interrupted Messages streams after restart", async () => {
 		const run = new RequestRun("claude-example");
 		run.route("claude-example", "anthropic");
@@ -140,6 +203,40 @@ describe("Local diagnostic archive", () => {
 			cacheWriteTokens: 17,
 			cacheWrite5mTokens: 12,
 			cacheWrite1hTokens: 5,
+		});
+	});
+	it("preserves Chat reasoning and TTL counters for interrupted streams after restart", async () => {
+		const run = new RequestRun("model");
+		run.route("model", "openai");
+		run.chatCacheRequest({ messages: [{ cache_control: { type: "ephemeral" } }], prompt_cache_options: { ttl: "5m" } });
+		run.begin("initial");
+		run.headers(200, new Headers())!.observe(
+			JSON.stringify({
+				usage: {
+					prompt_tokens: 100,
+					completion_tokens: 10,
+					completion_tokens_details: { reasoning_tokens: 0 },
+					prompt_tokens_details: {
+						cached_tokens: 20,
+						cache_creation_input_tokens: 30,
+						cache_creation: { ephemeral_5m_input_tokens: 30, ephemeral_1h_input_tokens: 0 },
+					},
+				},
+			})
+		);
+		run.incomplete();
+		await open().add(run.finish());
+		const [restored] = await open().load();
+		assert.equal(restored.chatCacheMarkers, 1);
+		assert.equal(restored.requestedCacheTtl, "5m");
+		assert.deepEqual(restored.attempts[0].stream?.usage, {
+			inputTokens: 100,
+			outputTokens: 10,
+			reasoningTokens: 0,
+			cachedTokens: 20,
+			cacheWriteTokens: 30,
+			cacheWrite5mTokens: 30,
+			cacheWrite1hTokens: 0,
 		});
 	});
 	it("retains the count of Messages turns excluded from replay after restart", async () => {

@@ -3,8 +3,10 @@ import { appendFile, mkdir, readFile, rename, rm, writeFile } from "fs/promises"
 import { dirname } from "path";
 
 import { isStoredAnthropicThinkingBlock, type StoredAnthropicThinkingBlock } from "./anthropicReplay";
+import { isCompactionBinding, type CompactionBinding } from "./copilotCompaction";
 import { isPersistentReplayScope } from "./replayIdentity";
 import {
+	type ReplayPrefix,
 	buildOpenAIAssistantReplayKey,
 	toolAssistantTextKey,
 	toolReplayKeys,
@@ -33,6 +35,8 @@ export interface ThinkingReplayEntry {
 	readonly toolAssistantTextKey?: string;
 	readonly relocatedToolGroupKey?: string;
 	readonly assistantMessageKey?: string;
+	readonly compaction?: CompactionBinding;
+	readonly continuation?: CompactionBinding;
 	readonly relocatedAssistantKey?: string;
 	readonly profileId?: string;
 	readonly transport?: ModelTransport;
@@ -62,6 +66,8 @@ export interface BeginThinkingReplayTurnInput {
 	readonly transport: ModelTransport;
 	readonly carrier: StoredReplayCarrier;
 	readonly historyKey?: string;
+	readonly continuation?: CompactionBinding;
+	readonly bindCompaction?: (summary: string) => CompactionBinding | undefined;
 	readonly relocatedHistoryKey?: string;
 	readonly captureAssistantMessages?: boolean;
 	readonly allowsMissingReplayPayload?: boolean;
@@ -139,6 +145,8 @@ interface PendingTurn {
 	readonly redactedThinkingChunks: string[];
 	readonly assistantContentChunks: string[];
 	readonly historyKey?: string;
+	readonly continuation?: CompactionBinding;
+	readonly bindCompaction?: (summary: string) => CompactionBinding | undefined;
 	readonly relocatedHistoryKey?: string;
 	readonly captureAssistantMessages: boolean;
 	readonly allowsMissingReplayPayload: boolean;
@@ -205,6 +213,8 @@ export function isReplayEntry(value: unknown): value is ThinkingReplayEntry {
 				Number.isSafeInteger(v.originalToolGroupSize) &&
 				v.originalToolGroupSize >= v.callIds.length)) &&
 		(v.assistantMessageKey === undefined || typeof v.assistantMessageKey === "string") &&
+		(v.continuation === undefined || isCompactionBinding(v.continuation)) &&
+		(v.compaction === undefined || (v.assistantMessageKey !== undefined && isCompactionBinding(v.compaction))) &&
 		(v.profileId === undefined || typeof v.profileId === "string") &&
 		(v.transport === undefined ||
 			v.transport === "responses" ||
@@ -541,6 +551,8 @@ export class ThinkingReplayStore {
 			redactedThinkingChunks: [],
 			assistantContentChunks: [],
 			historyKey: config.historyKey,
+			bindCompaction: config.bindCompaction,
+			continuation: config.continuation,
 			captureAssistantMessages: config.captureAssistantMessages ?? false,
 			allowsMissingReplayPayload: config.allowsMissingReplayPayload ?? false,
 			observedWithoutReplayPayload: false,
@@ -740,7 +752,15 @@ export class ThinkingReplayStore {
 				(reasoningDetails ? byteLength(JSON.stringify(reasoningDetails)) : 0) +
 				byteLength(reasoningSignature ?? "") +
 				byteLength(redactedThinkingData ?? "");
-		const identity = { modelId, replayScopeKey, profileId, transport, carrier, capturedAt };
+		const identity = {
+			modelId,
+			replayScopeKey,
+			profileId,
+			transport,
+			carrier,
+			capturedAt,
+			...(pending.continuation && { continuation: pending.continuation }),
+		};
 		const entry: ThinkingReplayEntry = { ...identity, ...payload, byteLength: payloadSize };
 		if (pending.callIds.size) {
 			// A parallel turn owns one payload. Never silently overwrite a conflicting call id.
@@ -776,12 +796,44 @@ export class ThinkingReplayStore {
 		const relocatedAssistantKey = pending.relocatedHistoryKey
 			? buildOpenAIAssistantReplayKey(pending.relocatedHistoryKey, assistant)
 			: undefined;
+		let compaction = pending.bindCompaction?.(content);
+		// Remember ambiguity on the newer binding too. Pruning the older branch
+		// must never turn a previously ambiguous summary into a replay key.
+		if (compaction)
+			for (const previous of this.entries.values()) {
+				const other = previous.compaction;
+				if (
+					other &&
+					other.target === compaction.target &&
+					previous.modelId === modelId &&
+					previous.replayScopeKey === replayScopeKey &&
+					previous.profileId === profileId &&
+					previous.carrier === carrier &&
+					this.isFresh(previous, capturedAt) &&
+					(previous.conflictingReplayPayload ||
+						other.ambiguous ||
+						other.source !== compaction.source ||
+						(other.sourceTools ?? other.source) !== (compaction.sourceTools ?? compaction.source))
+				) {
+					compaction = { ...compaction, ambiguous: true };
+					break;
+				}
+			}
 		const storageKey = assistantReplayKey(modelId, assistantMessageKey, replayScopeKey);
 		const existing = this.entries.get(storageKey);
 		const saved: ThinkingReplayEntry =
 			existing && this.isFresh(existing, capturedAt) && replayPayloadIdentity(existing) !== replayPayloadIdentity(entry)
-				? { ...identity, assistantMessageKey, relocatedAssistantKey, conflictingReplayPayload: true, byteLength: 0 }
-				: { ...entry, assistantMessageKey, relocatedAssistantKey };
+				? {
+						...identity,
+
+						// Keep ambiguous targets ineligible after a summary is regenerated.
+						compaction: compaction ?? existing.compaction,
+						assistantMessageKey,
+						relocatedAssistantKey,
+						conflictingReplayPayload: true,
+						byteLength: 0,
+					}
+				: { ...entry, ...(compaction && { compaction }), assistantMessageKey, relocatedAssistantKey };
 		this.entries.set(storageKey, saved);
 		return this.persistCommitted(saved);
 	}
@@ -850,6 +902,40 @@ export class ThinkingReplayStore {
 				return { modelId: input.modelId, conflictingReplayPayload: true, capturedAt: now, byteLength: 0 };
 			}
 			match = entry;
+		}
+		return match;
+	}
+
+	/** Never use a summary or call ID as a global alias. Only one committed,
+	 * unexpired source in this exact conversation can authorize a fallback. */
+	retainedPrefix(
+		input: Omit<ThinkingReplayLookupInput, "callId">,
+		target: string,
+		kind: "compaction" | "continuation" = "compaction"
+	) {
+		if (!input.replayScopeKey || input.replayScopeKey.startsWith("unidentified:")) return;
+		let match: ReplayPrefix | undefined;
+		const now = this.now();
+		for (const entry of this.entries.values()) {
+			const link = entry[kind];
+			if (
+				!link ||
+				link.target !== target ||
+				entry.replayScopeKey !== input.replayScopeKey ||
+				entry.modelId !== input.modelId ||
+				entry.profileId !== input.profileId ||
+				entry.carrier !== input.carrier ||
+				!this.isFresh(entry, now)
+			)
+				continue;
+			const tools = link.sourceTools ?? link.source;
+			if (
+				link.ambiguous ||
+				entry.conflictingReplayPayload ||
+				(match && (match.historyKey !== link.source || match.toolHistoryKey !== tools))
+			)
+				return;
+			match = { historyKey: link.source, toolHistoryKey: tools };
 		}
 		return match;
 	}

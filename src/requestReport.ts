@@ -1,8 +1,11 @@
+import type { ReplaySnapshot } from "./replayDiagnostics";
 import * as vscode from "vscode";
 import { safeCacheRequest } from "./anthropic/cacheDiagnostics";
 import {
+	diagnosticContext,
 	diagnosticThinking,
 	diagnosticTimeout,
+	diagnosticTitlePurpose,
 	diagnosticTransport,
 	type RequestHistory,
 	type RequestSummary,
@@ -11,12 +14,14 @@ import {
 import { formatTransport } from "./views/formatTransport";
 
 type History = ReturnType<RequestHistory["snapshot"]>;
-const kindLabel = (r: RequestSummary) =>
-	r.kind === "connection_test"
-		? vscode.l10n.t("Test Connection")
-		: r.kind === "tool_test"
-			? vscode.l10n.t("Test Tool Calling")
-			: vscode.l10n.t("Chat");
+function kindLabel(r: RequestSummary) {
+	if (r.kind === "connection_test") return vscode.l10n.t("Test Connection");
+	if (r.kind === "tool_test") return vscode.l10n.t("Test Tool Calling");
+	if (r.purpose === "title-initial") return vscode.l10n.t("Generate chat title (background)");
+	if (r.purpose === "title-refinement") return vscode.l10n.t("Refine chat title (background)");
+	if (r.context?.summaryRequest === true) return vscode.l10n.t("Summarize chat history");
+	return vscode.l10n.t("Chat");
+}
 const label = (r: RequestSummary) =>
 	[
 		new Date(r.startedAt).toLocaleString(),
@@ -31,9 +36,25 @@ const label = (r: RequestSummary) =>
 
 function cacheDetails(r: RequestSummary) {
 	const cache = r.promptCache;
-	if (!cache && !r.requestedCacheTtl) return;
 	const usage = r.attempts.at(-1)?.stream?.usage;
+	const chatCounters =
+		r.protocol === "openai" &&
+		(usage?.cachedTokens !== undefined ||
+			usage?.cacheWriteTokens !== undefined ||
+			usage?.cacheWrite5mTokens !== undefined ||
+			usage?.cacheWrite1hTokens !== undefined);
+	if (!cache && !r.requestedCacheTtl && !chatCounters && r.chatCacheMarkers === undefined) return;
 	const tokens = [
+		r.chatCacheMarkers !== undefined && vscode.l10n.t("Message cache markers sent: {0}", r.chatCacheMarkers),
+		!r.context &&
+			chatCounters &&
+			usage.inputTokens !== undefined &&
+			[vscode.l10n.t("Input tokens"), usage.inputTokens].join(" "),
+		chatCounters &&
+			usage.inputTokens !== undefined &&
+			usage.inputTokens > 0 &&
+			usage.cachedTokens !== undefined &&
+			[vscode.l10n.t("Cache read share"), ((100 * usage.cachedTokens) / usage.inputTokens).toFixed(2) + "%"].join(" "),
 		r.requestedCacheTtl && vscode.l10n.t("Requested cache TTL {0}", r.requestedCacheTtl),
 		vscode.l10n.t("Prompt cache read {0} / written {1}", usage?.cachedTokens ?? "?", usage?.cacheWriteTokens ?? "?"),
 		(usage?.cacheWrite5mTokens !== undefined || usage?.cacheWrite1hTokens !== undefined) &&
@@ -93,7 +114,19 @@ function cacheDetails(r: RequestSummary) {
 		.join(" · ");
 }
 
-export function replayTurnCounts(replay: NonNullable<RequestSummary["replay"]>, messages: boolean): string[] {
+export function replayTitle(protocol: ReplaySnapshot["protocol"]) {
+	return protocol === "Responses"
+		? vscode.l10n.t("Responses turns with encrypted_content or reasoning_text in the request")
+		: protocol === "Gemini"
+			? vscode.l10n.t("Gemini turns with a thoughtSignature in the request")
+			: vscode.l10n.t("Reasoning in the request body");
+}
+
+export function replayTurnCounts(
+	replay: NonNullable<RequestSummary["replay"]>,
+	protocol: ReplaySnapshot["protocol"]
+): string[] {
+	const messages = protocol === "Messages";
 	// Without a session identity, the request body cannot establish cross-restart coverage.
 	const measured = replay.identified && ["complete", "partial", "missing"].includes(replay.coverage);
 	const count = (n: typeof replay.tools) =>
@@ -104,6 +137,26 @@ export function replayTurnCounts(replay: NonNullable<RequestSummary["replay"]>, 
 	lines.push(vscode.l10n.t("Tool turns: {0}", count(replay.tools)));
 	if (messages && replay.empty) {
 		lines.push(vscode.l10n.t("Turns without a replayable thinking block (excluded): {0}", replay.empty));
+	} else if (protocol === "Chat Completions" && replay.empty) {
+		lines.push(vscode.l10n.t("Turns with no reasoning in the original response (excluded): {0}", replay.empty));
+	} else if (protocol === "Responses" && replay.empty) {
+		lines.push(
+			vscode.l10n.t(
+				"Original responses with neither encrypted_content nor reasoning_text (excluded): {0}",
+				replay.empty
+			)
+		);
+	} else if (protocol === "Gemini" && replay.empty) {
+		lines.push(vscode.l10n.t("Turns without an original signature (excluded): {0}", replay.empty));
+	}
+	if (replay.signedThinkingBlocks) {
+		const { included, eligible } = replay.signedThinkingBlocks;
+		lines.push(
+			vscode.l10n.t("Thinking blocks with both text and a signature: {0}", eligible ? included + "/" + eligible : "0")
+		);
+	}
+	if (replay.signatureOnlyBlocks) {
+		lines.push(vscode.l10n.t("Signed thinking blocks with empty text: {0}", replay.signatureOnlyBlocks));
 	}
 	return lines;
 }
@@ -123,6 +176,7 @@ export function formatThinkingDiagnostic(value: ThinkingDiagnostic, model?: stri
 		genstudio: "genstudio.disableThinkingForModels",
 		infiniai: "infiniai.disableThinkingForModels",
 		picker: vscode.l10n.t("Model picker"),
+		title: vscode.l10n.t("For chat titles only"),
 		service: vscode.l10n.t("Unavailable for this model"),
 		restored: vscode.l10n.t("Restored recommended settings"),
 		default: vscode.l10n.t("Service default"),
@@ -183,8 +237,32 @@ export function testProgress(attempt?: RequestSummary["attempts"][number]) {
 	return [step ?? vscode.l10n.t("Test Connection"), detail].join(" · ");
 }
 
+function contextDetails(r: RequestSummary) {
+	const context = r.context && diagnosticContext(r.context);
+	const usage = r.attempts.at(-1)?.stream?.usage;
+	if (!context && usage?.reasoningTokens === undefined) return;
+	return [
+		context?.summaryRequest && vscode.l10n.t("Compaction instruction detected"),
+		context?.compactedHistory && vscode.l10n.t("Compacted history prefix detected"),
+		context?.maxInputTokens &&
+			context.maxOutputTokens &&
+			vscode.l10n.t("Advertised input/output limits {0}/{1}", context.maxInputTokens, context.maxOutputTokens),
+		context?.hostMaxTokens && vscode.l10n.t("Host output limit {0}", context.hostMaxTokens),
+		context?.titleMaxTokens && vscode.l10n.t("Title request output limit {0}", context.titleMaxTokens),
+		usage && vscode.l10n.t("Last API input/output {0}/{1}", usage.inputTokens ?? "?", usage.outputTokens ?? "?"),
+		usage?.reasoningTokens !== undefined && vscode.l10n.t("Of which reasoning tokens {0}", usage.reasoningTokens),
+	]
+		.filter(Boolean)
+		.join(" · ");
+}
+
 function details(r: RequestSummary) {
 	const attempt = r.attempts.at(-1);
+	const protocol =
+		r.protocol &&
+		({ anthropic: "Messages", openai: "Chat Completions", vertex: "Gemini", responses: "Responses" } as const)[
+			r.protocol
+		];
 	const count = (u: RequestSummary["usage"]["all"]) =>
 		[u.inputTokens + (u.missingInput ? "+?" : ""), u.outputTokens + (u.missingOutput ? "+?" : "")].join("/");
 	return [
@@ -193,17 +271,17 @@ function details(r: RequestSummary) {
 		attempt?.httpStatus && "HTTP " + attempt.httpStatus,
 		attempt?.stream?.terminal,
 		r.thinking && formatThinkingDiagnostic(r.thinking, r.model),
+		contextDetails(r),
 		cacheDetails(r),
 		attempt &&
-			(r.protocol === "anthropic" || r.protocol === "openai") &&
+			protocol &&
 			r.replay &&
 			r.errorCode !== "HISTORY_BLOCKED" &&
-			[vscode.l10n.t("Reasoning in the request body"), ...replayTurnCounts(r.replay, r.protocol === "anthropic")].join(
-				" · "
-			),
+			[replayTitle(protocol), ...replayTurnCounts(r.replay, protocol)].join(" · "),
 		...r.attempts.filter((a) => a.retryDecision).map((a) => [a.errorCode, a.retryDecision].join(" → ")),
 		attempt?.trace,
 		(!r.kind || r.kind === "chat") &&
+			!diagnosticTitlePurpose(r.purpose) &&
 			vscode.l10n.t("Tools submitted: {0}/{1}", r.delivery.toolsSubmitted, r.delivery.toolsAttempted),
 		vscode.l10n.t("Failed attempts: {0} · Retries: {1}", count(r.usage.failed), count(r.usage.retries)),
 	]
@@ -232,6 +310,8 @@ export function requestLines(history: History) {
 export async function copyDiagnosticReport(record: RequestSummary, version: string) {
 	// Preserve the versions that produced the failure even after an update.
 	const { extensionVersion = version, vscodeVersion = vscode.version, ...request } = record;
+	request.purpose = diagnosticTitlePurpose(request.purpose);
+	if (request.context) request.context = diagnosticContext(request.context);
 	if (request.thinking) request.thinking = diagnosticThinking(request.thinking, request.model);
 	if (request.cacheRequest) request.cacheRequest = safeCacheRequest(request.cacheRequest);
 	request.attempts = request.attempts.map((a) => ({

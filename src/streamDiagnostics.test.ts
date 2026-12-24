@@ -38,7 +38,7 @@ describe("Incoming SSE diagnostics", () => {
 		const after = stream.snapshot();
 		assert.equal(after.finishReason, "MAX_TOKENS");
 		assert.equal(after.terminal, "MAX_TOKENS");
-		assert.deepEqual(after.usage, { inputTokens: 105, outputTokens: 11, cachedTokens: 88 });
+		assert.deepEqual(after.usage, { inputTokens: 105, outputTokens: 11, cachedTokens: 88, reasoningTokens: 2 });
 		assert.equal(before.events, 2);
 		before.parts[0].part = 100;
 		assert.equal(stream.snapshot().parts[0].part, 0);
@@ -122,6 +122,54 @@ describe("Incoming SSE diagnostics", () => {
 		assert.doesNotMatch(JSON.stringify(stream), /never-copy/);
 	});
 
+	it("keeps Chat cache TTL and reasoning counters across split usage events without retaining raw data", () => {
+		const stream = new StreamDiagnostics("openai");
+		const feed = (usage: unknown) => stream.observe(JSON.stringify({ choices: [], usage }));
+		feed({
+			prompt_tokens: 140,
+			prompt_tokens_details: { cached_tokens: 0, cache_creation_input_tokens: 40, cache_type: secret },
+		});
+		const partial = stream.snapshot();
+		assert.deepEqual(partial.usage, { inputTokens: 140, cachedTokens: 0, cacheWriteTokens: 40 });
+		feed({
+			prompt_tokens_details: {
+				cache_write_tokens: 40,
+				cache_creation: { ephemeral_1h_input_tokens: 40, other: secret },
+			},
+		});
+		feed({ completion_tokens: 11, completion_tokens_details: { reasoning_tokens: 8, raw: secret } });
+		feed({
+			prompt_tokens_details: { cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: "40" } },
+		});
+		assert.deepEqual(stream.snapshot().usage, {
+			...partial.usage,
+			outputTokens: 11,
+			cacheWrite5mTokens: 0,
+			cacheWrite1hTokens: 40,
+			reasoningTokens: 8,
+		});
+		assert.doesNotMatch(JSON.stringify(stream), /never-copy/);
+	});
+	it("keeps reported reasoning within the output total across sparse Messages and Responses events", () => {
+		for (const protocol of ["anthropic", "responses"] as const) {
+			const stream = new StreamDiagnostics(protocol);
+			const feed = (usage: unknown) =>
+				stream.observe(
+					JSON.stringify(protocol === "anthropic" ? { usage } : { response: { usage } }),
+					protocol === "anthropic" ? "message_delta" : "response.completed"
+				);
+			const key = protocol === "anthropic" ? "thinking_tokens" : "reasoning_tokens";
+			feed({ output_tokens_details: { [key]: 7, raw: secret } });
+			assert.equal(stream.snapshot().usage, undefined);
+			feed({ output_tokens: 6 });
+			assert.deepEqual(stream.snapshot().usage, { outputTokens: 6 });
+			feed({ output_tokens: 13 });
+			assert.deepEqual(stream.snapshot().usage, { outputTokens: 13, reasoningTokens: 7 });
+			feed({ output_tokens_details: { [key]: 0 } });
+			assert.deepEqual(stream.snapshot().usage, { outputTokens: 13, reasoningTokens: 0 });
+			assert.doesNotMatch(JSON.stringify(stream), /never-copy/);
+		}
+	});
 	it("uses native Messages counts when a gateway also supplies aggregate prompt tokens", () => {
 		const stream = new StreamDiagnostics("anthropic");
 		const usage = {

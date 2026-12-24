@@ -1,5 +1,5 @@
 import type { ModelTransport } from "./types";
-import type { TokenUsage } from "./usageMetrics";
+import { ChatUsageCounters, type TokenUsage } from "./usageMetrics";
 
 interface Location {
 	event: number;
@@ -28,7 +28,7 @@ export interface StreamSnapshot {
 	finishReason?: string;
 	terminal?: string;
 	done: boolean;
-	usage?: Partial<TokenUsage> & { cacheWrite5mTokens?: number; cacheWrite1hTokens?: number };
+	usage?: Partial<TokenUsage>;
 	reasoningContent: boolean;
 	reasoningDetails: boolean;
 	encryptedContent: boolean;
@@ -127,6 +127,7 @@ export class StreamDiagnostics {
 	};
 	private readonly indexes = new Set<number>();
 	private readonly counters: Record<string, number> = {};
+	private chatCounters?: ChatUsageCounters;
 
 	constructor(
 		private readonly transport: ModelTransport,
@@ -336,6 +337,13 @@ export class StreamDiagnostics {
 	private usage(raw: unknown) {
 		if (!raw) return;
 		const u = fields(raw);
+		if (this.transport === "openai") {
+			this.chatCounters ??= new ChatUsageCounters();
+			this.chatCounters.observe(u);
+			const usage = this.chatCounters.snapshot();
+			if (Object.keys(usage).length) this.stats.usage = usage;
+			return;
+		}
 		const c = this.counters;
 		const gemini = this.transport === "vertex";
 		const messages = this.transport === "anthropic";
@@ -346,6 +354,11 @@ export class StreamDiagnostics {
 		const output = gemini ? u.candidatesTokenCount : (u.completion_tokens ?? u.output_tokens);
 		const read = gemini ? u.cachedContentTokenCount : messages ? u.cache_read_input_tokens : details.cached_tokens;
 		const write = messages ? u.cache_creation_input_tokens : details.cache_write_tokens;
+		// Only Gemini reports thoughts separately from candidate output. Messages
+		// and Responses already include these tokens in output_tokens.
+		const breakdown = fields(u.output_tokens_details);
+		const reasoning = messages ? breakdown.thinking_tokens : breakdown.reasoning_tokens;
+		if (!gemini && count(reasoning)) c.reasoning = reasoning;
 		if (messages) {
 			if (count(u.prompt_tokens)) c.aggregate = u.prompt_tokens;
 			// These are a breakdown of cache_creation_input_tokens. Never add them to the total again.
@@ -361,10 +374,13 @@ export class StreamDiagnostics {
 		if (gemini && count(u.thoughtsTokenCount)) c.thoughts = u.thoughtsTokenCount;
 		const inputTokens =
 			c.input === undefined ? c.aggregate : c.input + (messages ? (c.read ?? 0) + (c.write ?? 0) : (c.tools ?? 0));
-		const outputTokens = (c.output ?? 0) + (c.thoughts ?? 0);
+		const outputTokens =
+			c.output === undefined && c.thoughts === undefined ? undefined : (c.output ?? 0) + (c.thoughts ?? 0);
+		const reasoningTokens = gemini ? c.thoughts : c.reasoning;
 		const usage = {
 			...(count(inputTokens) && { inputTokens }),
-			...((c.output !== undefined || c.thoughts !== undefined) && count(outputTokens) && { outputTokens }),
+			...(count(outputTokens) && { outputTokens }),
+			...(count(reasoningTokens) && count(outputTokens) && reasoningTokens <= outputTokens && { reasoningTokens }),
 			...(count(c.read) && (messages || c.read <= c.input) && { cachedTokens: c.read }),
 			...(count(c.write) && (messages || c.write <= c.input) && { cacheWriteTokens: c.write }),
 			...(count(c.write5m) && { cacheWrite5mTokens: c.write5m }),

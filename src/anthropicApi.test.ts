@@ -393,7 +393,7 @@ describe("AnthropicApi thinking replay streaming capture", () => {
 				'data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
 				'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}\n\n',
 				'data: {"type":"content_block_stop","index":0}\n\n',
-				'data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":15}}\n\n',
+				'data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":15,"output_tokens_details":{"thinking_tokens":9}}}\n\n',
 				'data: {"type":"message_stop"}\n\n',
 			]),
 			{ report() {} },
@@ -403,9 +403,26 @@ describe("AnthropicApi thinking replay streaming capture", () => {
 		assert.deepEqual(api.lastUsage, {
 			inputTokens: 35,
 			outputTokens: 15,
+			reasoningTokens: 9,
 			cachedTokens: 7,
 			cacheWriteTokens: 3,
 		});
+	});
+
+	it("retains cumulative Messages thinking usage through sparse output updates", async () => {
+		const { anthropic } = loadAnthropicApi();
+		const api = new anthropic.AnthropicApi();
+		await api.processStreamingResponse(
+			streamFromChunks([
+				'data: {"type":"message_start","message":{"usage":{"input_tokens":18,"output_tokens":1}}}\n\n',
+				'data: {"type":"message_delta","delta":{},"usage":{"output_tokens_details":{"thinking_tokens":8}}}\n\n',
+				'data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":20,"output_tokens_details":{}}}\n\n',
+				'data: {"type":"message_stop"}\n\n',
+			]),
+			{ report() {} },
+			token() as any
+		);
+		assert.deepEqual(api.lastUsage, { inputTokens: 18, outputTokens: 20, reasoningTokens: 8 });
 	});
 
 	it("commits structured thinking when the streamed turn finishes with tool use", async () => {

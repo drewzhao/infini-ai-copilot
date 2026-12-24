@@ -116,6 +116,7 @@ export type AnthropicToolChoice =
 export interface AnthropicUsage {
 	input_tokens?: number;
 	output_tokens?: number;
+	output_tokens_details?: { thinking_tokens?: number };
 	cache_creation_input_tokens?: number;
 	cache_creation?: {
 		ephemeral_5m_input_tokens?: number;

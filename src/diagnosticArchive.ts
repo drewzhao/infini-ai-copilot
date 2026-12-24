@@ -12,7 +12,14 @@ import {
 	type PromptCacheObservation,
 } from "./anthropic/cacheDiagnostics";
 import { withReplayLock } from "./replayFileLock";
-import { diagnosticThinking, diagnosticTimeout, diagnosticTransport, type RequestSummary } from "./requestDiagnostics";
+import {
+	diagnosticContext,
+	diagnosticThinking,
+	diagnosticTimeout,
+	diagnosticTitlePurpose,
+	diagnosticTransport,
+	type RequestSummary,
+} from "./requestDiagnostics";
 import type { StreamSnapshot } from "./streamDiagnostics";
 
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -48,6 +55,7 @@ function stream(s: StreamSnapshot): StreamSnapshot {
 				"cacheWriteTokens",
 				"cacheWrite5mTokens",
 				"cacheWrite1hTokens",
+				"reasoningTokens",
 				"ttftMs"
 			),
 		firstCall: s.firstCall && pick(s.firstCall, "event", "part"),
@@ -61,8 +69,10 @@ function snapshot(r: RequestSummary): RequestSummary {
 		pick(t, "requests", "inputTokens", "outputTokens", "missingInput", "missingOutput");
 	return {
 		...pick(r, "kind", "extensionVersion", "vscodeVersion", "id", "startedAt", "durationMs"),
-		...pick(r, "model", "protocol", "outcome", "errorCode", "omittedAttempts", "requestedCacheTtl"),
+		...pick(r, "model", "protocol", "outcome", "errorCode", "omittedAttempts", "requestedCacheTtl", "chatCacheMarkers"),
 		thinking: r.thinking && diagnosticThinking(r.thinking, r.model),
+		context: r.context && diagnosticContext(r.context),
+		purpose: diagnosticTitlePurpose(r.purpose),
 		cacheRequest: safeCacheRequest(r.cacheRequest),
 		attempts: r.attempts.map((a) => ({
 			...pick(a, "attempt", "trigger", "startedAt", "durationMs", "headersMs", "httpStatus", "trace"),

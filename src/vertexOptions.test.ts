@@ -73,7 +73,7 @@ describe("native Gemini token accounting", () => {
 				thoughtsTokenCount: 12,
 				totalTokenCount: 123,
 			}),
-			{ inputTokens: 105, cachedTokens: 70, outputTokens: 18 }
+			{ inputTokens: 105, cachedTokens: 70, outputTokens: 18, reasoningTokens: 12 }
 		);
 	});
 

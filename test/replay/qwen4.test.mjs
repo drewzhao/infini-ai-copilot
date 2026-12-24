@@ -66,11 +66,31 @@ for (const endpoint of ["chat/completions", "responses"]) {
 		});
 
 		const history = [message(User, "Read record 281.")];
-		async function request(answer, disabled = false) {
+		async function request(answer, disabled = false, empty = disabled) {
 			const turn = sent.length + 1;
-			if (chat) stream = chatFixture({ turn, tool: !answer, answer, empty: disabled });
-			else {
-				const response = { model: id, status: "completed", output: output(turn, answer) };
+			const usage = {
+				prompt_tokens: 39217,
+				completion_tokens: 83,
+				prompt_tokens_details: { cached_tokens: 9456 },
+				completion_tokens_details: { reasoning_tokens: 32 },
+			};
+			if (chat) {
+				stream = chatFixture({ turn, tool: !answer, answer, empty }).replace(
+					"data: [DONE]",
+					"data: " + JSON.stringify({ choices: [], usage }) + "\n\ndata: [DONE]"
+				);
+			} else {
+				const response = {
+					model: id,
+					status: "completed",
+					output: output(turn, answer),
+					usage: {
+						input_tokens: 39217,
+						output_tokens: 83,
+						input_tokens_details: { cached_tokens: 9456 },
+						output_tokens_details: { reasoning_tokens: 32 },
+					},
+				};
 				stream = "data: " + JSON.stringify({ type: "response.completed", response }) + "\n\n";
 			}
 			const session = await host.openProvider({
@@ -93,7 +113,13 @@ for (const endpoint of ["chat/completions", "responses"]) {
 						toolMode: host.LanguageModelChatToolMode.Auto,
 						...(disabled && { modelConfiguration: { thinkingMode: "disabled" } }),
 					},
-					{ report: (part) => parts.push(part) },
+					{
+						report: (part) => {
+							parts.push(part);
+							// A host that rejects optional metadata must not repeat a tool call.
+							if (turn === 1 && part.mimeType === "usage") throw new Error("unsupported metadata");
+						},
+					},
 					session.token
 				);
 				assert.equal(sent.length, turn);
@@ -103,7 +129,13 @@ for (const endpoint of ["chat/completions", "responses"]) {
 				assert.equal(body.thinking, undefined);
 				assert.equal(body.enable_thinking, chat ? !disabled : undefined);
 				assert.equal(body.preserve_thinking, chat && !disabled ? true : undefined);
-				const { replay } = (await session.provider.getRequestHistory()).recent[0];
+				assert.equal(parts.filter((part) => part.mimeType === "usage").length, 1);
+				assert.equal(parts.at(-1).mimeType, "usage");
+				assert.deepEqual(JSON.parse(Buffer.from(parts.at(-1).data).toString()), usage);
+				const { replay, delivery, outcome } = (await session.provider.getRequestHistory()).recent[0];
+				assert.equal(outcome, "completed");
+				assert.equal(delivery.uncertain, false);
+				assert.equal(delivery.otherParts, 0);
 				return { body, parts, replay };
 			} finally {
 				session.dispose();
@@ -132,9 +164,64 @@ for (const endpoint of ["chat/completions", "responses"]) {
 			assert.equal(result.body.messages[2].tool_call_id, callId);
 			assert.deepEqual(body.messages.slice(0, 3), result.body.messages);
 			assert.equal(body.messages[3].reasoning_content, "synthetic 2 推理 ");
-			history.push(message(Assistant, "MARKER"), message(User, "Stop thinking."));
+			// The model may omit reasoning on a normal reply with thinking enabled.
+			// A manually rewritten prefix has no recorded compaction binding.
+			// Matching reply text alone must not authorize even an empty observation.
+			history.push(message(Assistant, "MARKER"), message(User, "Answer briefly."));
+			await request("SHORT", false, true);
+			history.splice(0, history.length, message(User, "Summary"), message(Assistant, "SHORT"), message(User, "More."));
+			const retained = await request("NEXT");
+			assert.equal(retained.replay.empty, undefined);
+			assert.equal(retained.replay.coverage, "missing");
+			assert.equal(retained.body.messages[1].reasoning_content, undefined);
+			history.push(message(Assistant, "NEXT"), message(User, "Continue."));
+			const continuation = await request("DONE");
+			assert.equal(continuation.replay.coverage, "partial");
+			assert.equal(continuation.replay.empty, undefined);
+			assert.deepEqual(continuation.replay.ordinary, { eligible: 2, included: 1 });
+			history.push(message(Assistant, "DONE"), message(User, "Stop thinking."));
 			const disabled = await request("OK", true);
 			assert.ok(disabled.body.messages.every((m) => !("reasoning_content" in m)));
+			// Copilot summarizes the tool result before the ordinary answer has
+			// joined history. Both requests see the same pre-answer prefix.
+			const system = message(host.LanguageModelChatMessageRole.System, "Agent");
+			const dated = message(User, "<current_datetime>2026-12-24T08:00:00Z</current_datetime>\n\nRead marker.");
+			history.splice(0, history.length, system, dated);
+			const tool = (await request()).parts.find((part) => part instanceof host.LanguageModelToolCallPart);
+			history.push(
+				{ role: Assistant, content: [tool] },
+				{ role: User, content: [new host.LanguageModelToolResultPart(tool.callId, [text("MARKER")])] }
+			);
+			const answered = await request("MARKER");
+			assert.equal(answered.replay.tools.included, 1);
+			const original = "synthetic " + sent.length + " 推理 ";
+			history.push(
+				message(
+					User,
+					"Please create a detailed summary of the conversation so far. The history is being compacted so moving forward, respond only with the summary text."
+				)
+			);
+			await request("Read the marker.");
+			const wrapper =
+				"Some of the conversation history has been summarized to free up context.\n\n" +
+				"You were originally given instructions from a user over one or more turns. Here were the user messages:\n" +
+				"<user_message>\nRead marker.\n</user_message>\n\nHere is a summary of the prior context:\n<summary>\nRead the marker.\n</summary>\n";
+			history.splice(
+				0,
+				history.length,
+				system,
+				message(User, wrapper),
+				message(Assistant, "MARKER"),
+				message(User, "Continue.")
+			);
+			const restored = await request("Next.");
+			assert.equal(restored.replay.coverage, "complete");
+			assert.equal(restored.body.messages[2].reasoning_content, original);
+			assert.equal(restored.body.messages.length, 4);
+			history[1] = message(User, wrapper.replace("Read the marker.", "Edited."));
+			const edited = await request("Goodbye.");
+			assert.equal(edited.replay.coverage, "missing");
+			assert.equal(edited.body.messages[2].reasoning_content, undefined);
 		} else {
 			assert.equal(body.store, false);
 			assert.deepEqual(result.body.input.slice(1), [

@@ -1,5 +1,5 @@
 import { replayProtocol } from "../verifiedReplay";
-import { chatUsage } from "../usageMetrics";
+import { ChatUsageCounters } from "../usageMetrics";
 import * as vscode from "vscode";
 import {
 	CancellationToken,
@@ -43,6 +43,7 @@ export interface OpenaiApiOptions {
 	readonly thinkingReplayStore?: ThinkingReplayStore;
 	readonly pendingThinkingTurn?: PendingThinkingTurn;
 	readonly emitThinkingParts?: boolean;
+	readonly emitEmptyReplyFallback?: boolean;
 	readonly replayCarrier?: StoredReplayCarrier;
 }
 
@@ -54,7 +55,9 @@ export class OpenaiApi extends CommonApi {
 	private readonly thinkingReplayStore?: ThinkingReplayStore;
 	private readonly pendingThinkingTurn?: PendingThinkingTurn;
 	private readonly emitThinkingParts: boolean;
+	private readonly emitEmptyReplyFallback: boolean;
 	private readonly replayCarrier: StoredReplayCarrier;
+	private readonly usageCounters = new ChatUsageCounters();
 	private thinkingReplayTerminal = false;
 	private sawHiddenThinkingContent = false;
 	private hasEmittedVisibleText = false;
@@ -64,6 +67,7 @@ export class OpenaiApi extends CommonApi {
 		this.thinkingReplayStore = options.thinkingReplayStore;
 		this.pendingThinkingTurn = options.pendingThinkingTurn;
 		this.emitThinkingParts = options.emitThinkingParts ?? true;
+		this.emitEmptyReplyFallback = options.emitEmptyReplyFallback ?? true;
 		this.replayCarrier = options.replayCarrier ?? "reasoning_content";
 	}
 
@@ -429,7 +433,7 @@ export class OpenaiApi extends CommonApi {
 			const terminal = finishReason ? finishReason === "stop" || finishReason === "tool_calls" : sawDone;
 			if (terminal) await this.flushToolCallBuffers(progress, true);
 			this.flushXmlThinkPending(progress);
-			this.reportNoVisibleResponseFallback(progress);
+			if (this.emitEmptyReplyFallback) this.reportNoVisibleResponseFallback(progress);
 			this.completed = terminal && !token.isCancellationRequested;
 			if (this.completed) await this.completeReplayTurn();
 		} finally {
@@ -451,7 +455,8 @@ export class OpenaiApi extends CommonApi {
 		if (!usage) {
 			return;
 		}
-		this.lastUsage = chatUsage(usage) ?? this.lastUsage;
+		this.usageCounters.observe(usage);
+		this.lastUsage = this.usageCounters.result();
 	}
 
 	/**

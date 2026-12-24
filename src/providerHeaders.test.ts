@@ -189,8 +189,13 @@ async function policyFixture(id: string, apiMode?: string, settings: Record<stri
 	const model = await pick();
 	assert.equal(model.id, id);
 
-	type RequestOptions = { maxOutputTokens?: number; toolMode?: "Auto" | "Required"; rejectStatus?: number };
-	async function send({ maxOutputTokens, toolMode, rejectStatus }: RequestOptions = {}) {
+	type RequestOptions = {
+		maxOutputTokens?: number;
+		runtimeLimit?: number;
+		toolMode?: "Auto" | "Required";
+		rejectStatus?: number;
+	};
+	async function send({ maxOutputTokens, runtimeLimit, toolMode, rejectStatus }: RequestOptions = {}) {
 		let sent: { url: string; body: any } | undefined;
 		const intercepted = new vscodeMock.CancellationError();
 		(provider as any).postJsonWithRetry = async (_run: unknown, url: string, _headers: unknown, body: unknown) => {
@@ -212,6 +217,7 @@ async function policyFixture(id: string, apiMode?: string, settings: Record<stri
 					: [],
 				{
 					modelConfiguration: { maxOutputTokens },
+					modelOptions: runtimeLimit === undefined ? undefined : { max_tokens: runtimeLimit },
 					toolMode: vscodeMock.LanguageModelChatToolMode[toolMode ?? "Auto"],
 					tools: toolMode ? [{ name: "lookup", description: "Look up a value" }] : undefined,
 				} as any,
@@ -463,8 +469,34 @@ describe("GenStudioChatModelProvider resolved model policy", () => {
 		}
 	});
 
+	it("keeps Qwen Chat Completions limits within the advertised and Runtime budgets", async () => {
+		const { provider, model, send } = await policyFixture("qwen4-max", "openai");
+		try {
+			assert.equal(model.maxOutputTokens, 32768);
+			const picker = model.configurationSchema?.properties.maxOutputTokens;
+			assert.equal(picker?.maximum, 32768);
+			assert.deepEqual(picker?.enum, [0, 1024, 4096, 8192, 16384, 32768]);
+			for (const [maxOutputTokens, runtimeLimit, expected] of [
+				[undefined, undefined, 32768],
+				[0, 32768, 32768],
+				[undefined, 2048, 2048],
+				[4096, 32768, 4096],
+				[4096, 1024, 1024],
+				[131072, 32768, 32768],
+				[1048576, 2048, 2048],
+				[131072, 131072, 32768],
+			]) {
+				const { url, body } = await send({ maxOutputTokens, runtimeLimit });
+				assert.ok(url.endsWith("/chat/completions"), url);
+				assert.equal(body.max_tokens, expected);
+				assert.equal(body.max_completion_tokens, undefined);
+			}
+		} finally {
+			provider.dispose();
+		}
+	});
+
 	for (const [apiMode, path] of [
-		["openai", "/chat/completions"],
 		["anthropic", "/messages"],
 		["vertex", ":streamGenerateContent?alt=sse"],
 	]) {
@@ -478,7 +510,7 @@ describe("GenStudioChatModelProvider resolved model policy", () => {
 					return apiMode === "vertex" ? body.generationConfig.maxOutputTokens : body.max_tokens;
 				};
 				const defaultOutput = await output();
-				assert.equal(defaultOutput, apiMode === "openai" ? undefined : 32768);
+				assert.equal(defaultOutput, 32768);
 				assert.equal(await output(65536), 65536);
 				assert.equal(await output(131072), 131072);
 				assert.equal(await output(131073), defaultOutput);
