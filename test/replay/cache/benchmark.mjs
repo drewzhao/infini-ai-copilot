@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import host from "../provider.cjs";
+import { simulatedHarness } from "../reports/index.mjs";
 import { catalog } from "../mock-server/index.mjs";
 import { readTurn, verifyHistory } from "../wire-verifier/index.mjs";
 import { summarizeUsage } from "../../../out/usageMetrics.js";
@@ -240,7 +241,14 @@ async function main() {
 	);
 	console.log(
 		JSON.stringify(
-			{ fixtureVersion: 2, host: "simulated VS Code; restart reloads the provider", runs, summary, rows },
+			{
+				fixtureVersion: 2,
+				host: "simulated VS Code; restart reloads the provider",
+				harness: simulatedHarness,
+				runs,
+				summary,
+				rows,
+			},
 			null,
 			2
 		)

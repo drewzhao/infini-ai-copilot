@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { models, providerModels } from "./mock-server/index.mjs";
 import { runSession } from "./scenarios/session.mjs";
-import { report } from "./reports/index.mjs";
+import { report, simulatedHarness } from "./reports/index.mjs";
 
 const { values } = parseArgs({
 	options: {
@@ -33,7 +33,7 @@ if (![sessions, restarts].every((n) => Number.isInteger(n) && n >= 1 && n <= 10)
 if (values.observe) {
 	if (!values.model || sessions !== 1) throw Error("--observe requires one --model and one session");
 	if (!values.live)
-		console.log("Dry run. Use --live --observe --model ID to set up a manual Copilot UI session against GenStudio.");
+		console.log("Dry run. With --live, confirm the VS Code Session Target (Copilot or Local) before testing.");
 	else {
 		if (!process.env.GENSTUDIO_API_KEY || !process.stdin.isTTY)
 			throw Error("Manual observation requires an interactive shell and GENSTUDIO_API_KEY");
@@ -60,5 +60,5 @@ if (values.observe) {
 	for (const id of ids) {
 		for (let s = 0; s < sessions; s++) results.push(await runSession({ id, live: true, restarts }));
 	}
-	await report("genstudio-provider", results, values.report);
+	await report("genstudio-provider", results, values.report, { harness: simulatedHarness });
 }

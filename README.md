@@ -35,7 +35,8 @@ See [upgrade instructions](#upgrade-from-an-older-version) for existing installa
 2. Open the Command Palette (`Cmd+Shift+P` on macOS or `Ctrl+Shift+P` on Windows/Linux) and run **GenStudio: Add Provider Group**. Read the Group Name guide, then select **Open Language Models**.
 3. In the Language Models window, select **Add Models**, then **GenStudio**.
 4. Accept the default **Group Name** `GenStudio` when using one API key, or enter a descriptive name such as `Work` or `Personal` when using multiple keys. Then enter your GenStudio API key.
-5. Return to Chat, select a GenStudio model and send a message. For example, ask it to explain a function in the current file.
+5. In **Chat**, select **New Chat** (`+`). Under **Session Target**, we recommend **Copilot**. We tested reasoning replay after a restart and after automatic context compaction with the Copilot harness.
+6. Select a GenStudio model in the model picker and send a message. For example, ask it to explain a function in the current file.
 
 Keep the default protocol and reasoning settings for the [models with built-in replay settings](#thinking-mode).
 If the list is empty, [check the provider group and refresh the models](#no-models-appear).
@@ -274,10 +275,11 @@ These controls work in VS Code Stable without enabling proposed APIs.
 
 ### Agents window
 
-Agent-eligible third-party GenStudio models remain available to VS Code Agent experiences. Capability metadata and the
-`genstudio.toolCallingModels` / `genstudio.disableToolCallingModels` overrides determine that eligibility; unknown models
-are not marked Agent-capable by default. In VS Code 1.130 this path also requires the agent host and its default-on
-`chat.agentHost.byokModels.enabled` bridge; changing either agent-host setting requires an agent-host restart.
+If no GenStudio models appear with the Copilot harness, check that `chat.agentHost.byokModels.enabled` is enabled
+in VS Code Settings. Restart the agent host if you change this setting.
+
+If only some models are missing, check their tool support. The extension uses capability metadata and the
+`genstudio.toolCallingModels` and `genstudio.disableToolCallingModels` overrides to determine Agent eligibility.
 
 Use **GenStudio: Configure Agent Eligibility** from the Command Palette, the Models view toolbar, or a model's context
 menu. Each exact model ID has three choices:
