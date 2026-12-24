@@ -1,4 +1,6 @@
 import { randomUUID } from "crypto";
+import { copilotUsage } from "./copilotUsage";
+import type { TokenUsage } from "./usageMetrics";
 import { BridgeRetries, RepeatedBridgeFailure } from "./bridgeRetries";
 import { canonicalResponsesMessage } from "./responses/codec";
 import { defaultProfile, isCloudProfile, type ProviderProfile } from "./providerProfile";
@@ -644,6 +646,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const binding = this._modelCredentials.get(model);
 		const run = new RequestRun(binding?.modelId ?? model.id);
 		const streamedProgress = this.createTrackingProgress(run, progress);
+		let usage: TokenUsage | undefined;
 		// The BYOK bridge sets this hint. Only a session-scoped POST can qualify.
 		if (binding && options.modelOptions?._enableThinking === true) this.bridgeCalls.set(run, { group: binding.name });
 		let failure: unknown;
@@ -697,9 +700,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			);
 
 			if (route.transport === "responses") {
-				await this.runResponsesRequest(model, messages, options, streamedProgress, token, apiKey, policy, run);
+				usage = await this.runResponsesRequest(model, messages, options, streamedProgress, token, apiKey, policy, run);
 			} else if (route.transport === "anthropic") {
-				await this.runAnthropicRequest(
+				usage = await this.runAnthropicRequest(
 					model,
 					messages,
 					options,
@@ -711,7 +714,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					run
 				);
 			} else if (route.transport === "vertex") {
-				await this.runVertexRequest(
+				usage = await this.runVertexRequest(
 					model,
 					messages,
 					options,
@@ -723,7 +726,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					run
 				);
 			} else {
-				await this.runOpenAIRequest(
+				usage = await this.runOpenAIRequest(
 					model,
 					messages,
 					options,
@@ -735,6 +738,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					run
 				);
 			}
+			this.fireUsage(model, route, usage);
 		} catch (err) {
 			failure = err ?? new Error();
 			throw err;
@@ -749,6 +753,15 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				this._lastRequestTime = Date.now();
 				const cancelled = token.isCancellationRequested || failure instanceof vscode.CancellationError;
 				const report = run.finish(failure, cancelled);
+				// Usage is metadata, not a visible response or a reason to repeat a completed tool call.
+				const counts = copilotUsage(usage, report);
+				if (counts) {
+					try {
+						progress.report(new vscode.LanguageModelDataPart(Buffer.from(JSON.stringify(counts)), "usage"));
+					} catch {
+						logDebug(this.output, "Host did not accept token usage metadata.");
+					}
+				}
 				const key = this.bridgeCalls.get(run)?.key;
 				const last = report.attempts.at(-1);
 				if (
@@ -1410,8 +1423,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		apiKey: string,
 		policy: ResolvedModelPolicy,
 		run: RequestRun
-	): Promise<void> {
-		const { route, profile } = policy;
+	): Promise<TokenUsage | undefined> {
+		const { profile } = policy;
 		const {
 			endpoint,
 			headers,
@@ -1450,8 +1463,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			const result = await processResponsesStream(response.body, progress, token, body, started);
 			if (token.isCancellationRequested) throw new vscode.CancellationError();
 			await replay.commit(result.output);
-			this.fireUsage(model, route, result.usage);
 			finish("completed");
+			return result.usage;
 		} catch (error) {
 			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
 			throw error;
@@ -1470,7 +1483,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		genStudioModel: GenStudioModelInfo | undefined,
 		policy: ResolvedModelPolicy,
 		run: RequestRun
-	): Promise<void> {
+	): Promise<TokenUsage | undefined> {
 		const { route, profile: reasoningProfile } = policy;
 		const converter = new OpenaiApi();
 		const openaiMessages = converter.convertMessages(messages, { includeReasoningInRequest: false });
@@ -1683,7 +1696,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			`Response body model=${sanitizeForLog(openaiApi.lastResponseModel ?? "<absent>", 120)} ` +
 				`requestedModel=${sanitizeForLog(model.id, 120)}`
 		);
-		this.fireUsage(model, route, openaiApi.lastUsage);
+		return openaiApi.lastUsage;
 	}
 
 	private async runAnthropicRequest(
@@ -1696,7 +1709,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		genStudioModel: GenStudioModelInfo | undefined,
 		policy: ResolvedModelPolicy,
 		run: RequestRun
-	): Promise<void> {
+	): Promise<TokenUsage | undefined> {
 		const { route, profile: reasoningProfile } = policy;
 		const converter = new AnthropicApi();
 		const { messages: anthropicMessages, system } = converter.convertInput(messages, {
@@ -1930,7 +1943,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			`Response body model=${sanitizeForLog(anthropicApi.lastResponseModel ?? "<absent>", 120)} ` +
 				`requestedModel=${sanitizeForLog(model.id, 120)}`
 		);
-		this.fireUsage(model, route, anthropicApi.lastUsage);
+		return anthropicApi.lastUsage;
 	}
 
 	private async runVertexRequest(
@@ -1943,7 +1956,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		genStudioModel: GenStudioModelInfo | undefined,
 		policy: ResolvedModelPolicy,
 		run: RequestRun
-	): Promise<void> {
+	): Promise<TokenUsage | undefined> {
 		const { route, profile } = policy;
 		const {
 			endpoint,
@@ -2099,8 +2112,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			if (api.responseComplete && (conversationId || api.output.some((o) => o.callId))) await replay.commit(api.output);
 			// HTTP 200 alone is insufficient. A cancelled or truncated retry must not change future requests.
 			if (rejected && api.responseComplete && !token.isCancellationRequested) prepared.confirm?.(rejected);
-			this.fireUsage(model, route, api.lastUsage);
 			finish(api.responseComplete ? "completed" : "incomplete");
+			return api.lastUsage;
 		} catch (error) {
 			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
 			throw error;
@@ -2109,13 +2122,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		}
 	}
 
-	private fireUsage(
-		model: LanguageModelChatInformation,
-		route: ModelRoute,
-		usage:
-			| { inputTokens: number; outputTokens: number; cachedTokens?: number; cacheWriteTokens?: number; ttftMs?: number }
-			| undefined
-	): void {
+	private fireUsage(model: LanguageModelChatInformation, route: ModelRoute, usage: TokenUsage | undefined): void {
 		if (!usage) {
 			return;
 		}

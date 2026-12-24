@@ -90,6 +90,36 @@ function token() {
 	};
 }
 
+describe("OpenaiApi service usage", () => {
+	it("combines split cumulative cache and reasoning counters without losing prompt usage", async () => {
+		const { openai } = loadOpenaiApi();
+		const api = new openai.OpenaiApi();
+		const usage = (data: unknown) => `data: ${JSON.stringify({ choices: [], usage: data })}\n\n`;
+		const chunks = [
+			'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n',
+			usage({ prompt_tokens: 120, prompt_tokens_details: { cached_tokens: 80, cache_creation_input_tokens: 22 } }),
+			usage({ completion_tokens: 7, completion_tokens_details: { reasoning_tokens: 5 } }),
+			usage({
+				prompt_tokens_details: {
+					cache_write_tokens: 22,
+					cache_creation: { ephemeral_5m_input_tokens: 22, ephemeral_1h_input_tokens: 0 },
+				},
+			}),
+			"data: [DONE]\n\n",
+		];
+		await api.processStreamingResponse(streamFromChunks(chunks), { report() {} }, token());
+		assert.deepEqual(api.lastUsage, {
+			inputTokens: 120,
+			outputTokens: 7,
+			cachedTokens: 80,
+			cacheWriteTokens: 22,
+			cacheWrite5mTokens: 22,
+			cacheWrite1hTokens: 0,
+			reasoningTokens: 5,
+		});
+	});
+});
+
 describe("OpenaiApi.convertMessages image input", () => {
 	it("serializes text and image input as OpenAI-compatible content", () => {
 		const { openai, vscode } = loadOpenaiApi();

@@ -281,7 +281,7 @@ describe("Gemini SSE on a stable host", () => {
 		assert.equal(api.responseComplete, true);
 		assert.deepEqual(api.output, [{ part: { text: "OK" } }, { part: signed }]);
 		assert.equal(JSON.stringify(parts), '[{"value":"OK"}]');
-		assert.deepEqual(api.lastUsage, { inputTokens: 122, outputTokens: 13, cachedTokens: 100 });
+		assert.deepEqual(api.lastUsage, { inputTokens: 122, outputTokens: 13, reasoningTokens: 10, cachedTokens: 100 });
 	});
 	it("requires only the first tool signature and never creates a wire ID", async () => {
 		const { api, parts, done } = stream([chunk([actions[1].part]), chunk([actions[2].part, { text: "" }], "STOP")]);

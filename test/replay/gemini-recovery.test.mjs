@@ -35,7 +35,8 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 	}));
 	const id = "gemini-4-argon";
 	const posts = [],
-		visible = [];
+		visible = [],
+		usageParts = [];
 	let replies;
 	t.mock.method(globalThis, "fetch", async (_url, request = {}) => {
 		if ((request.method ?? "GET") === "GET")
@@ -73,7 +74,7 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 			tools = [{ name: "read", description: "Read the fixture" }],
 		} = {}
 	) => {
-		posts.length = visible.length = 0;
+		posts.length = visible.length = usageParts.length = 0;
 		replies = [...responses];
 		settings = { retry: { enabled: true, max_attempts: 3, interval_ms: 1 }, ...configuration };
 		return instance.provider.provideLanguageModelChatResponse(
@@ -82,7 +83,8 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 			{ modelOptions: { _conversationId: session }, tools, toolMode: host.LanguageModelChatToolMode.Auto },
 			{
 				report(part) {
-					visible.push(part);
+					if (part instanceof host.LanguageModelDataPart && part.mimeType === "usage") usageParts.push(part);
+					else visible.push(part);
 					report?.(part);
 				},
 			},
@@ -221,6 +223,12 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 			assert.equal(run.attempts[1].stream.firstCallSignature, "present");
 			assert.equal(run.attempts[0].trace, "x-request-id=000000000000000001");
 			assert.equal(run.attempts[1].trace, "x-request-id=000000000000000002");
+			// Billing includes the failed attempt. The host receives the successful prompt exactly once.
+			assert.deepEqual(
+				usageParts.map((p) => JSON.parse(Buffer.from(p.data).toString())),
+				[{ prompt_tokens: 13, completion_tokens: 9, completion_tokens_details: { reasoning_tokens: 2 } }]
+			);
+			assert.equal(run.delivery.otherParts, 0);
 			assert.equal(run.usage.failed.inputTokens, 13);
 			assert.equal(run.usage.retries.inputTokens, 13);
 			assert.doesNotMatch(JSON.stringify(run), /discard-me|keep-me|fresh-signature/);

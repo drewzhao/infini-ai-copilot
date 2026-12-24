@@ -1,5 +1,5 @@
 import { replayProtocol } from "../verifiedReplay";
-import { chatUsage } from "../usageMetrics";
+import { ChatUsageCounters } from "../usageMetrics";
 import * as vscode from "vscode";
 import {
 	CancellationToken,
@@ -55,6 +55,7 @@ export class OpenaiApi extends CommonApi {
 	private readonly pendingThinkingTurn?: PendingThinkingTurn;
 	private readonly emitThinkingParts: boolean;
 	private readonly replayCarrier: StoredReplayCarrier;
+	private readonly usageCounters = new ChatUsageCounters();
 	private thinkingReplayTerminal = false;
 	private sawHiddenThinkingContent = false;
 	private hasEmittedVisibleText = false;
@@ -451,7 +452,8 @@ export class OpenaiApi extends CommonApi {
 		if (!usage) {
 			return;
 		}
-		this.lastUsage = chatUsage(usage) ?? this.lastUsage;
+		this.usageCounters.observe(usage);
+		this.lastUsage = this.usageCounters.result();
 	}
 
 	/**

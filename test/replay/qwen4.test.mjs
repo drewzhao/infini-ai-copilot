@@ -66,11 +66,31 @@ for (const endpoint of ["chat/completions", "responses"]) {
 		});
 
 		const history = [message(User, "Read record 281.")];
-		async function request(answer, disabled = false) {
+		async function request(answer, disabled = false, empty = disabled) {
 			const turn = sent.length + 1;
-			if (chat) stream = chatFixture({ turn, tool: !answer, answer, empty: disabled });
-			else {
-				const response = { model: id, status: "completed", output: output(turn, answer) };
+			const usage = {
+				prompt_tokens: 39217,
+				completion_tokens: 83,
+				prompt_tokens_details: { cached_tokens: 9456 },
+				completion_tokens_details: { reasoning_tokens: 32 },
+			};
+			if (chat) {
+				stream = chatFixture({ turn, tool: !answer, answer, empty }).replace(
+					"data: [DONE]",
+					"data: " + JSON.stringify({ choices: [], usage }) + "\n\ndata: [DONE]"
+				);
+			} else {
+				const response = {
+					model: id,
+					status: "completed",
+					output: output(turn, answer),
+					usage: {
+						input_tokens: 39217,
+						output_tokens: 83,
+						input_tokens_details: { cached_tokens: 9456 },
+						output_tokens_details: { reasoning_tokens: 32 },
+					},
+				};
 				stream = "data: " + JSON.stringify({ type: "response.completed", response }) + "\n\n";
 			}
 			const session = await host.openProvider({
@@ -93,7 +113,13 @@ for (const endpoint of ["chat/completions", "responses"]) {
 						toolMode: host.LanguageModelChatToolMode.Auto,
 						...(disabled && { modelConfiguration: { thinkingMode: "disabled" } }),
 					},
-					{ report: (part) => parts.push(part) },
+					{
+						report: (part) => {
+							parts.push(part);
+							// A host that rejects optional metadata must not repeat a tool call.
+							if (turn === 1 && part.mimeType === "usage") throw new Error("unsupported metadata");
+						},
+					},
 					session.token
 				);
 				assert.equal(sent.length, turn);
@@ -103,7 +129,13 @@ for (const endpoint of ["chat/completions", "responses"]) {
 				assert.equal(body.thinking, undefined);
 				assert.equal(body.enable_thinking, chat ? !disabled : undefined);
 				assert.equal(body.preserve_thinking, chat && !disabled ? true : undefined);
-				const { replay } = (await session.provider.getRequestHistory()).recent[0];
+				assert.equal(parts.filter((part) => part.mimeType === "usage").length, 1);
+				assert.equal(parts.at(-1).mimeType, "usage");
+				assert.deepEqual(JSON.parse(Buffer.from(parts.at(-1).data).toString()), usage);
+				const { replay, delivery, outcome } = (await session.provider.getRequestHistory()).recent[0];
+				assert.equal(outcome, "completed");
+				assert.equal(delivery.uncertain, false);
+				assert.equal(delivery.otherParts, 0);
 				return { body, parts, replay };
 			} finally {
 				session.dispose();

@@ -545,7 +545,10 @@ export class AnthropicApi extends CommonApi {
 		if (!usage) {
 			return;
 		}
-		this.rawUsage = { ...this.rawUsage, ...usage };
+		// Cumulative events may report the thinking breakdown before the output total.
+		const thinking =
+			usage.output_tokens_details?.thinking_tokens ?? this.rawUsage.output_tokens_details?.thinking_tokens;
+		this.rawUsage = { ...this.rawUsage, ...usage, output_tokens_details: { thinking_tokens: thinking } };
 		this.lastUsage = messagesUsage(this.rawUsage);
 	}
 
