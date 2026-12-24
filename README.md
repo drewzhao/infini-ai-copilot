@@ -1,13 +1,14 @@
 # GenStudio Provider for Copilot
 
-[简体中文](README.zh.md) · [What’s new in 0.7.6](CHANGELOG.md)
+[简体中文](README.zh.md) · [What’s new in 0.7.7](CHANGELOG.md)
 
 Use your GenStudio API key to chat with a model in VS Code or ask an Agent to work with your project files.
 For [supported models](#thinking-mode), the extension can restore reasoning from replies and tool calls when
 you reopen the same chat after restarting VS Code. No system environment variables are required.
 
-**New in 0.7.6** · When the service limits your request rate, GenStudio shows the wait
-and next attempt number. You can [cancel the retry or check its outcome](#handle-a-rate-limit).
+**New in 0.7.7** · GenStudio reports token usage to Copilot to help it track the remaining
+context in long chats. Chat Completions diagnostics show how much input was read from
+the cache and how much was written, when the service reports those counts.
 
 See [upgrade instructions](#upgrade-from-an-older-version) for existing installations.
 
@@ -222,8 +223,10 @@ of the next. Keep the default of `0` unless the service requires a gap. Adding a
 
 The extension exposes stable-safe model configuration through VS Code:
 
-- **Max output tokens** in **Manage Models** lets you set a response limit up to the provider's ceiling.
-  A saved value above the current limit is ignored.
+- **Max output tokens** in **Manage Models** limits the length of a reply. For Chat Completions,
+  **Automatic** uses the output budget shown in VS Code or a lower limit requested by Copilot.
+  You can choose a smaller value. A larger saved setting cannot exceed this budget.
+  Other protocols keep their own model limits.
 - **Input and output budgets** share one context window. By default the extension reserves up to a quarter
   of the window for output, capped at 32,768 tokens (65,536 for native Gemini 4). A lower model limit
   takes precedence. Outside native Gemini, a missing output limit defaults to 4,096. The rest is available for input.
@@ -347,6 +350,9 @@ back in the format the model expects. The following replay settings apply to the
 
 `qwen4-max` defaults to Chat Completions with thinking and history preservation enabled.
 You can also select Messages or Responses for this model.
+When Copilot asks for a session title with a 32-token limit, the extension turns off
+thinking for that Qwen Chat Completions request only. Incomplete titles are discarded.
+You can check title generation and refinement separately in request diagnostics.
 
 For example, when an Agent reads two files in parallel over Messages, the extension returns both results
 in one message. Each result keeps its call ID so the model can tell which file it came from.
@@ -569,6 +575,11 @@ If the report shows **Latest request with assistant history**, check that entry 
 **Tool turns: 2/3** means the extension sent reasoning for two of the three eligible tool turns.
 Messages counts blocks with both text and a signature separately from signed blocks with empty text. Responses counts
 turns with `encrypted_content`. A response can complete even when replay is partial.
+
+After automatic compaction, check the first request marked **Compacted history prefix detected**.
+The extension can restore reasoning for turns Copilot kept alongside the summary when it can verify
+the original history and any tool results. Turns replaced by the summary stay out of the request.
+The advertised token limits describe the model budget. Copilot decides when to compact the conversation.
 
 ### Review or remove local usage records
 
