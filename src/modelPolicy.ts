@@ -325,6 +325,7 @@ export function resolveModelPolicy(
 					reasoningEffortControl: "none",
 					reasoningEffortLevels: undefined,
 					defaultReasoningEffort: undefined,
+					chatTitle: undefined,
 				}
 			: dialect;
 	const replay = agent?.replay;

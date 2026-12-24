@@ -42,15 +42,16 @@ const refinement = [
 ];
 const qwen = "qwen4-max";
 const glm = "glm-5.4";
+const kimi = "kimi-k3.1-pro";
 const title = "Inspect test fixture";
 const event = (payload) => "data: " + JSON.stringify(payload) + "\n\n";
 const delta = (value, finish_reason = null) => event({ choices: [{ index: 0, delta: value, finish_reason }] });
-const hiddenOnly =
+const hiddenOnly = (tokens) =>
 	delta({ reasoning_content: "private reasoning" }) +
 	delta({}, "length") +
 	event({
 		choices: [],
-		usage: { prompt_tokens: 305, completion_tokens: 32, completion_tokens_details: { reasoning_tokens: 32 } },
+		usage: { prompt_tokens: 305, completion_tokens: tokens, completion_tokens_details: { reasoning_tokens: tokens } },
 	}) +
 	"data: [DONE]\n\n";
 
@@ -64,7 +65,7 @@ test("Copilot session titles and short interactive requests", async (t) => {
 		get: (_, fallback) => fallback,
 		inspect: (key) => (key === "retry" ? { globalValue: retry } : {}),
 	}));
-	const models = [qwen, glm].map((id) => ({ id, object: "model", model_type: "大语言模型" }));
+	const models = [qwen, glm, kimi, "kimi-k3"].map((id) => ({ id, object: "model", model_type: "大语言模型" }));
 	const posts = [];
 	let next;
 	t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -95,7 +96,7 @@ test("Copilot session titles and short interactive requests", async (t) => {
         }
     });
 
-    async function ask(history, stream, id = qwen) {
+	async function ask(history, stream, id = qwen, modelConfiguration = {}, extraLimits = {}) {
 		next = stream;
 		const parts = [];
 		const before = posts.length;
@@ -105,7 +106,14 @@ test("Copilot session titles and short interactive requests", async (t) => {
 			model,
 			history,
 			{
-				modelOptions: { max_tokens: 32, temperature: 0.1, top_p: 1, _enableThinking: true },
+				modelConfiguration,
+				modelOptions: Object.freeze({
+					max_tokens: 32,
+					temperature: 0.1,
+					top_p: 1,
+					_enableThinking: true,
+					...extraLimits,
+				}),
 				tools: [],
 				toolMode: host.LanguageModelChatToolMode.Auto,
 			},
@@ -145,8 +153,59 @@ test("Copilot session titles and short interactive requests", async (t) => {
 			assert.equal(text, title);
 		}
 	});
+	await t.test("K3.1 Pro reserves up to 256 tokens at low effort only for recognized titles", async () => {
+		const config = Object.freeze({ thinkingMode: "disabled", reasoningEffort: "high" });
+		const complete = delta({ content: title }, "stop") + "data: [DONE]\n\n";
+		for (const [history, purpose] of [
+			[initial, "title-initial"],
+			[refinement, "title-refinement"],
+		]) {
+			const { body, text, report } = await ask(history, complete, kimi, config);
+			assert.equal(body.max_tokens, 256);
+			assert.equal(report.context.titleMaxTokens, 256);
+			assert.equal(body.max_completion_tokens, undefined);
+			assert.equal(body.reasoning_effort, "low");
+			assert.equal(body.thinking, undefined);
+			assert.equal(report.purpose, purpose);
+			assert.equal(report.thinking.effective, "enabled");
+			assert.equal(text, title);
+		}
+
+		const truncated = await ask(initial, hiddenOnly(256), kimi);
+		assert.equal(truncated.body.max_tokens, 256);
+		assert.equal(truncated.body.reasoning_effort, "low");
+		assert.equal(truncated.text, "");
+		assert.equal(truncated.report.outcome, "incomplete");
+		assert.equal(truncated.report.errorCode, "OUTPUT_LIMIT");
+		assert.equal(warning.mock.callCount(), 0);
+
+		const regular = [message(System, "Help with coding."), initial[1]];
+		const chat = await ask(regular, complete, kimi, config);
+		assert.equal(chat.report.purpose, undefined);
+		assert.equal(chat.body.max_tokens, 32);
+		assert.equal(chat.report.context.titleMaxTokens, undefined);
+		assert.equal(chat.body.reasoning_effort, "high");
+		assert.equal(chat.body.thinking, undefined);
+		assert.equal((await ask(regular, complete, kimi)).body.reasoning_effort, undefined);
+	});
+
+	await t.test("K3.1 Pro title budgets still honor explicit limits and leave K3 unchanged", async () => {
+		const complete = delta({ content: title }, "stop") + "data: [DONE]\n\n";
+		const picked = await ask(initial, complete, kimi, { maxOutputTokens: 128 });
+		assert.equal(picked.body.max_tokens, 128);
+		assert.equal(picked.report.context.titleMaxTokens, 128);
+		const limited = await ask(refinement, complete, kimi, {}, { max_completion_tokens: 64 });
+		assert.equal(limited.body.max_tokens, 64);
+		assert.equal(limited.body.max_completion_tokens, undefined);
+		assert.equal(limited.report.context.titleMaxTokens, 64);
+		const other = await ask(initial, complete, "kimi-k3");
+		assert.equal(other.body.max_tokens, 32);
+		assert.equal(other.report.context.titleMaxTokens, undefined);
+		assert.equal(other.body.reasoning_effort, "max");
+	});
+
 	for (const [name, stream] of [
-		["reasoning consumes all 32 tokens", hiddenOnly],
+		["reasoning consumes all 32 tokens", hiddenOnly(32)],
 		["partial text hits the limit", delta({ content: "Inspect the" }) + delta({}, "length") + "data: [DONE]\n\n"],
 		["stream ends without a terminal event", delta({ content: "Partial" })],
 		["partial title blocked by provider", delta({content:"Partial"}) + delta({}, "content_filter") + "data: [DONE]\n\n"],
@@ -202,7 +261,7 @@ test("Copilot session titles and short interactive requests", async (t) => {
 	});
 	await t.test("32 tokens alone never suppress a user-facing warning or disable thinking", async () => {
 		const history = [message(System, "Help with coding."), initial[1]];
-		const { body, text, report } = await ask(history, hiddenOnly);
+		const { body, text, report } = await ask(history, hiddenOnly(32));
 		assert.equal(report.purpose, undefined);
 		assert.equal(body.max_tokens, 32);
 		assert.equal(body.enable_thinking, true);

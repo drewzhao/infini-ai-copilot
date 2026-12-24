@@ -59,6 +59,18 @@ describe("Local diagnostic archive", () => {
 		assert.doesNotMatch(JSON.stringify(records), /private/);
 	});
 
+	it("restores the title request limit separately from Copilot's original budget", async () => {
+		const run = new RequestRun("kimi-k3.1-pro");
+		run.title("title-initial");
+		run.context([], 98304, 32768, 32);
+		run.titleOutputLimit(256);
+		await open().add(run.finish(new Error("private title")));
+		const [restored] = await open().load();
+		assert.equal(restored.context?.hostMaxTokens, 32);
+		assert.equal(restored.context?.titleMaxTokens, 256);
+		assert.doesNotMatch(JSON.stringify(restored), /private/);
+	});
+
 	it("isolates encrypted Messages comparisons across windows from the failure archive", async () => {
 		const now = Date.now() - 4000;
 		const sample = (n: number, scope = "a") => ({
@@ -152,7 +164,12 @@ describe("Local diagnostic archive", () => {
 			1024
 		);
 		const r = run.finish(new Error("private"));
-		Object.assign(r.context!, { raw: "private", hostMaxTokens: "private", compactedHistory: "private" });
+		Object.assign(r.context!, {
+			raw: "private",
+			hostMaxTokens: "private",
+			titleMaxTokens: -1,
+			compactedHistory: "private",
+		});
 		await open().add(r);
 		const [restored] = await open().load();
 		assert.deepEqual(restored.context, { maxInputTokens: 32000, maxOutputTokens: 8000, summaryRequest: true });

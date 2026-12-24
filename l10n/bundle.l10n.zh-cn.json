@@ -200,6 +200,7 @@
  "Compacted history prefix detected": "检测到压缩后的历史消息前缀",
  "Advertised input/output limits {0}/{1}": "向 VS Code 声明的输入/输出上限 {0}/{1}",
  "Host output limit {0}": "宿主传入的输出上限 {0}",
+ "Title request output limit {0}": "标题请求实际使用的输出上限 {0}",
  "Last API input/output {0}/{1}": "最近一次 API 请求的输入/输出 Token 数 {0}/{1}",
  "Of which reasoning tokens {0}": "其中推理 Token 数 {0}",
  "Output tokens": "输出 Token",

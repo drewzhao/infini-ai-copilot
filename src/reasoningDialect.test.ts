@@ -159,6 +159,7 @@ describe("reasoning dialect profiles", () => {
 			assert.equal(profile.currentTurnControl.kind, kimi ? "none" : "thinking-type");
 			assert.equal(profile.canEnableThinking, !kimi);
 			assert.equal(profile.canDisableThinking, !kimi);
+			assert.deepEqual(profile.chatTitle, kimi ? { reasoningEffort: "low", maxTokens: 256 } : undefined);
 			assert.equal(profile.replayCarrier, "reasoning_content");
 			assert.equal(profile.replayScope, "all-assistant-messages");
 			assert.equal(profile.allowsMissingReplayPayload, true);

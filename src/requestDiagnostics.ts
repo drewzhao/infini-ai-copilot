@@ -165,6 +165,7 @@ interface ContextDiagnostic {
 	readonly maxInputTokens?: number;
 	readonly maxOutputTokens?: number;
 	readonly hostMaxTokens?: number;
+	readonly titleMaxTokens?: number;
 	readonly summaryRequest?: true;
 	readonly compactedHistory?: true;
 }
@@ -175,6 +176,7 @@ export function diagnosticContext(value: ContextDiagnostic): ContextDiagnostic {
 		...(positive(value.maxInputTokens) && { maxInputTokens: value.maxInputTokens }),
 		...(positive(value.maxOutputTokens) && { maxOutputTokens: value.maxOutputTokens }),
 		...(positive(value.hostMaxTokens) && { hostMaxTokens: value.hostMaxTokens }),
+		...(positive(value.titleMaxTokens) && { titleMaxTokens: value.titleMaxTokens }),
 		...(value.summaryRequest === true && { summaryRequest: true }),
 		...(value.compactedHistory === true && { compactedHistory: true }),
 	};
@@ -393,6 +395,11 @@ export class RequestRun {
 	}
 	title(purpose: TitlePurpose) {
 		if (this.summary.kind === "chat") this.summary.purpose = diagnosticTitlePurpose(purpose);
+	}
+	titleOutputLimit(limit: unknown) {
+		if (this.isTitle && typeof limit === "number") {
+			this.summary.context = diagnosticContext({ ...this.summary.context, titleMaxTokens: limit });
+		}
 	}
 	context(
 		messages: readonly Pick<LanguageModelChatRequestMessage, "role" | "content">[],

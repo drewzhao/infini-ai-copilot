@@ -248,6 +248,7 @@ function contextDetails(r: RequestSummary) {
 			context.maxOutputTokens &&
 			vscode.l10n.t("Advertised input/output limits {0}/{1}", context.maxInputTokens, context.maxOutputTokens),
 		context?.hostMaxTokens && vscode.l10n.t("Host output limit {0}", context.hostMaxTokens),
+		context?.titleMaxTokens && vscode.l10n.t("Title request output limit {0}", context.titleMaxTokens),
 		usage && vscode.l10n.t("Last API input/output {0}/{1}", usage.inputTokens ?? "?", usage.outputTokens ?? "?"),
 		usage?.reasoningTokens !== undefined && vscode.l10n.t("Of which reasoning tokens {0}", usage.reasoningTokens),
 	]

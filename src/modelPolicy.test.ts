@@ -67,7 +67,9 @@ describe("Model policy", () => {
 		assert.deepEqual(controls.diagnostic, { effective: "enabled", source: "profile" });
 		const denied = { ...m, protocolCapabilities: { openai: { reasoning: false } } };
 		const blocked = resolveModelPolicy(denied, m, chat, legacy);
+		assert.equal(blocked.profile.chatTitle, undefined);
 		assert.equal(resolveReplayControls(blocked).enabled, false);
+		assert.equal(resolveModelPolicy(m, m, messages, settings).profile.chatTitle, undefined);
 	});
 
 	it("overrides the DeepSeek V4 guard only on the reviewed cloud 1017 Messages route", () => {

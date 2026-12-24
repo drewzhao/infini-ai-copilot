@@ -1502,8 +1502,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const modelConfiguration = resolveGenStudioModelConfiguration(options, {
 			maxOutputTokens: resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
 		});
-		// A title must fit the host's entire 32-token budget. Keep forced
-		// reasoning and other providers on their own protocol policies.
+		// Qwen can disable thinking to fit the host's short title budget.
 		const quietTitle =
 			isTitle &&
 			reasoningProfile.canDisableThinking &&
@@ -1650,7 +1649,20 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				policy.providerMaxOutput ?? model.maxOutputTokens,
 				{ profile: reasoningProfile, thinkingMode }
 			);
-			applyChatCompletionsOutputBudget(requestBody, options, model.maxOutputTokens, policy.budget.maxOutputTokens);
+			// K3.1 Pro can spend all 32 title tokens on mandatory reasoning. Replace only
+			// the recognized title hint, before applying user, model and policy limits.
+			const titlePolicy = isTitle ? reasoningProfile.chatTitle : undefined;
+			if (titlePolicy) requestBody.reasoning_effort = titlePolicy.reasoningEffort;
+			const budgetOptions = titlePolicy
+				? { modelOptions: { ...options.modelOptions, max_tokens: titlePolicy.maxTokens } }
+				: options;
+			applyChatCompletionsOutputBudget(
+				requestBody,
+				budgetOptions,
+				model.maxOutputTokens,
+				policy.budget.maxOutputTokens
+			);
+			if (titlePolicy) run.titleOutputLimit(requestBody.max_completion_tokens ?? requestBody.max_tokens);
 			run.chatCacheRequest(requestBody);
 			const replayPreservationControls =
 				!isTitle &&

@@ -148,6 +148,23 @@ describe("Window request diagnostics", () => {
 		}
 	});
 
+	it("distinguishes the host title budget from the actual request limit", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("kimi-k3.1-pro");
+		run.route("kimi-k3.1-pro", "openai");
+		run.title("title-refinement");
+		run.context([], 98304, 32768, 32);
+		run.titleOutputLimit(256);
+		run.begin("initial");
+		history.add(run.finish());
+		const text = report.requestLines(history.snapshot()).join("\n");
+		assert.match(text, /Host output limit 32.*Title request output limit 256/);
+		await select(0);
+		const { context } = JSON.parse(writes[0]).request;
+		assert.equal(context.hostMaxTokens, 32);
+		assert.equal(context.titleMaxTokens, 256);
+	});
+
 	it("does not infer a title from the output cap or copy unknown purposes", async () => {
 		const { history, report, select, writes } = setup();
 		const run = new RequestRun("model");

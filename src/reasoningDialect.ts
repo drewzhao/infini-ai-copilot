@@ -68,6 +68,7 @@ export interface ReasoningDialectProfile {
 	readonly reasoningEffortControl: ReasoningEffortControl;
 	readonly reasoningEffortLevels?: readonly ReasoningEffortLevel[];
 	readonly defaultReasoningEffort?: ReasoningEffortLevel;
+	readonly chatTitle?: { readonly reasoningEffort: ReasoningEffortLevel; readonly maxTokens: number };
 	readonly defaultRequestThinkingMode?: DefaultRequestThinkingMode;
 }
 
@@ -391,7 +392,7 @@ function openAIProfile(modelId: string): ReasoningDialectProfile {
 			reasoningEffortControl: "openai-reasoning-effort",
 			reasoningEffortLevels: ["low", "high", "max"],
 			// Automatic on Pro leaves the effort to the service in interactive chat.
-			defaultReasoningEffort: pro ? undefined : "max",
+			...(pro ? { chatTitle: { reasoningEffort: "low", maxTokens: 256 } } : { defaultReasoningEffort: "max" }),
 		});
 	}
 
