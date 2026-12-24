@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### 0.7.6
+## [0.7.6] - 2026-12-24
+
+### Changed
 
 - Identify which test request timed out and whether it reached the HTTP headers, the first
   streaming event or the end marker. Diagnostic reports include per-request deadlines on
