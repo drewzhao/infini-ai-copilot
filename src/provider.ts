@@ -57,6 +57,7 @@ import {
 } from "./modelPolicy";
 import { applyReasoningRequestControls, buildReplayPreservationRequestControls } from "./reasoningRequest";
 import { applyAnthropicThinkingReplay, applyThinkingReplay, decideThinkingReplayRequest } from "./thinkingReplay";
+import { prepareCompactionBinding, prepareMessagesBinding } from "./copilotCompaction";
 import { openAIReplayPrefix } from "./replayFingerprint";
 import { anthropicReplayPrefix } from "./anthropicReplay";
 import { windowReplay } from "./windowReplay";
@@ -1551,17 +1552,24 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			logWarn(this.output, sanitizeForLog(replayDecision.failLocalReason, 600));
 			throw new Error(replayDecision.failLocalReason);
 		}
+		// A retained reply after compaction may be a strict lookup miss even
+		// though a unique empty observation rules it out of replay diagnostics.
+		const emptyTurns = new Set(replayPreflight.emptyTurnIndexes);
+		const missingReplies = replayPreflight.missingAssistantMessageIndexes.filter((i) => !emptyTurns.has(i)).length;
 		if (
 			replayDecision.allowThinkingRoundTrip &&
 			!replayDecision.resetThinkingHistory &&
-			!replayPreflight.allRequiredReasoningReplayed
+			(missingReplies ||
+				replayPreflight.missingCallIds.length ||
+				replayPreflight.conflictingCallIds.length ||
+				replayPreflight.conflictingAssistantMessageIndexes.length)
 		) {
 			logWarn(
 				this.output,
 				`Thinking replay proceeding with gaps model=${sanitizeForLog(model.id, 120)} ` +
 					`missingToolCallReasoning=${replayPreflight.missingCallIds.length} ` +
 					`conflictingToolCallReasoning=${replayPreflight.conflictingCallIds.length} ` +
-					`missingAssistantReasoning=${replayPreflight.missingAssistantMessageIndexes.length} ` +
+					`missingAssistantReasoning=${missingReplies} ` +
 					`conflictingAssistantReasoning=${replayPreflight.conflictingAssistantMessageIndexes.length}`
 			);
 		}
@@ -1585,6 +1593,15 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 						carrier: replayCarrier,
 						replayScopeKey,
 						...(replayPreflight.capturePrefix ?? openAIReplayPrefix(openaiMessages)),
+						continuation: replayPreflight.continuation,
+						bindCompaction:
+							captureAssistantMessages &&
+							replayCarrier === "reasoning_content" &&
+							replayDecision.allowThinkingRoundTrip &&
+							reasoningProfile.allowsMissingReplayPayload &&
+							!reasoningProfile.resetThinkingHistoryOnReplayGap
+								? prepareCompactionBinding(openaiMessages)
+								: undefined,
 						captureAssistantMessages,
 						allowsMissingReplayPayload:
 							reasoningProfile.allowsMissingReplayPayload || captureDisabledThinkingObservation,
@@ -1650,7 +1667,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					`roundTripObservedEmpty=${replayPreflight.observedWithoutReplayPayloadCount} ` +
 					`roundTripMissing=${replayPreflight.missingCallIds.length} ` +
 					`roundTripConflicts=${replayPreflight.conflictingCallIds.length} ` +
-					`roundTripMissingAssistantMessages=${replayPreflight.missingAssistantMessageIndexes.length} ` +
+					`roundTripMissingAssistantMessages=${missingReplies} ` +
 					`roundTripConflictingAssistantMessages=${replayPreflight.conflictingAssistantMessageIndexes.length} ` +
 					`roundTripReset=${replayDecision.resetThinkingHistory === true} ` +
 					`roundTripResetReason=${sanitizeForLog(replayDecision.resetReason ?? "none", 40)} ` +
@@ -1806,6 +1823,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 						transport: reasoningProfile.transport,
 						replayScopeKey,
 						...(replayPreflight.capturePrefix ?? anthropicReplayPrefix(anthropicMessages)),
+						continuation: replayPreflight.continuation,
+						bindCompaction: captureAssistantMessages
+							? prepareMessagesBinding(requestMessages, signed ? requestBody : undefined)
+							: undefined,
 						captureAssistantMessages,
 						carrier: replayCarrier,
 					})
