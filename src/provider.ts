@@ -109,7 +109,7 @@ import { GeminiSignatureError, VertexApi } from "./vertex/vertexApi";
 import { nativeReplay } from "./nativeReplay";
 import { isGenStudioCloudRoute } from "./verifiedReplay";
 import { RejectedEmptySignatures, signatureRetryDecision, retryWithoutEmptyTextSignatures } from "./vertex/retry";
-import { vertexCodec, vertexContents } from "./vertex/codec";
+import { GeminiHistorySignatureError, vertexCodec, vertexContents } from "./vertex/codec";
 import {
 	GEMINI_STREAM_LIMIT,
 	isNativeGeminiModel,
@@ -648,7 +648,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const run = new RequestRun(binding?.modelId ?? model.id);
 		const streamedProgress = this.createTrackingProgress(run, progress);
 		let usage: TokenUsage | undefined;
-		// The BYOK bridge sets this hint. Only a session-scoped POST can qualify.
+		// The BYOK bridge sets this hint. Require a session for POST and local preflight deduplication.
 		if (binding && options.modelOptions?._enableThinking === true) this.bridgeCalls.set(run, { group: binding.name });
 		let failure: unknown;
 
@@ -2138,6 +2138,27 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			finish(api.responseComplete ? "completed" : "incomplete");
 			return api.lastUsage;
 		} catch (error) {
+			const bridge = this.bridgeCalls.get(run);
+			if (
+				error instanceof GeminiHistorySignatureError &&
+				bridge &&
+				!token.isCancellationRequested &&
+				run.attemptCount === 0
+			) {
+				this.bridgeRetries.checkGeminiHistory(
+					bridge.group,
+					endpoint,
+					headers,
+					visible,
+					options.tools,
+					run.id,
+					error.message
+				);
+			}
+			// Missing mandatory tool signatures stop serialization before the
+			// normal replay report is created. Keep the diagnostic on that turn.
+			if (!finish && error instanceof GeminiHistorySignatureError)
+				finish = this.replayStatus.record(run.replay(replay.snapshot()));
 			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
 			throw error;
 		} finally {
