@@ -38,6 +38,7 @@ import {
 } from "./modelDiscovery";
 import {
 	appendModelConfigurationSummaryToTooltip,
+	applyChatCompletionsOutputBudget,
 	buildGenStudioModelConfigurationSchema,
 	resolveGenStudioModelConfiguration,
 } from "./modelConfiguration";
@@ -1299,7 +1300,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		// more space for Gemini 4 when the user opts into multi-request generation.
 		const modelConfigSchema = buildGenStudioModelConfigurationSchema(
 			model,
-			providerMaxOutput ?? maxOutput,
+			route.transport === "openai" ? maxOutput : (providerMaxOutput ?? maxOutput),
 			route.transport,
 			translateModelConfiguration,
 			policy.profile
@@ -1599,6 +1600,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				policy.providerMaxOutput ?? model.maxOutputTokens,
 				{ profile: reasoningProfile, thinkingMode }
 			);
+			applyChatCompletionsOutputBudget(requestBody, options, model.maxOutputTokens, policy.budget.maxOutputTokens);
 			const replayPreservationControls = buildReplayPreservationRequestControls({
 				allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
 				profile: reasoningProfile,

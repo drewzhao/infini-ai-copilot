@@ -2,6 +2,7 @@ import assert from "assert/strict";
 
 import {
 	applyAnthropicModelConfiguration,
+	applyChatCompletionsOutputBudget,
 	applyOpenAIModelConfiguration,
 	applyVertexModelConfiguration,
 	appendModelConfigurationSummaryToTooltip,
@@ -29,7 +30,7 @@ describe("model configuration schema", () => {
 		const schema = buildGenStudioModelConfigurationSchema(modelInfo(), 8192);
 
 		assert.deepEqual(schema.properties.maxOutputTokens.enum, [0, 1024, 4096, 8192]);
-		assert.deepEqual(schema.properties.maxOutputTokens.enumItemLabels, ["Model default", "1K", "4K", "8K"]);
+		assert.deepEqual(schema.properties.maxOutputTokens.enumItemLabels, ["Automatic", "1K", "4K", "8K"]);
 		assert.equal(schema.properties.maxOutputTokens.default, 0);
 		assert.equal(schema.properties.maxOutputTokens.group, undefined);
 		assert.equal(schema.properties.reasoningEffort, undefined);
@@ -378,6 +379,36 @@ describe("model configuration resolution", () => {
 		);
 
 		assert.deepEqual(result, { reasoningEffort: "high" });
+	});
+});
+
+describe("Chat Completions output budget", () => {
+	it("bounds the request by both the original selection and the current model policy", () => {
+		for (const [selected, current] of [
+			[32768, 8192],
+			[8192, 32768],
+		]) {
+			const body = { max_tokens: 131072 };
+			applyChatCompletionsOutputBudget(body, {}, selected, current);
+			assert.deepEqual(body, { max_tokens: 8192 });
+		}
+	});
+
+	it("ignores malformed bridge values and never forwards arbitrary model options", () => {
+		for (const max_tokens of [undefined, 0, -1024, "2048", 0.5, NaN, Infinity]) {
+			const body = { model: "qwen4-max" };
+			applyChatCompletionsOutputBudget(body, { modelOptions: { max_tokens, extra: "ignored" } }, 32768, 32768);
+			assert.deepEqual(body, { model: "qwen4-max", max_tokens: 32768 });
+		}
+	});
+
+	it("keeps the stricter limit without duplicating max_completion_tokens and max_tokens", () => {
+		const body = { max_completion_tokens: 8192, max_tokens: 4096 };
+		applyChatCompletionsOutputBudget(body, { modelOptions: { max_tokens: 1024 } }, 32768, 32768);
+		assert.deepEqual(body, { max_completion_tokens: 1024 });
+		const standard = { max_tokens: 4096 };
+		applyChatCompletionsOutputBudget(standard, { modelOptions: { max_completion_tokens: 512 } }, 32768, 32768);
+		assert.deepEqual(standard, { max_tokens: 512 });
 	});
 });
 
