@@ -16,6 +16,7 @@ import {
 	diagnosticContext,
 	diagnosticThinking,
 	diagnosticTimeout,
+	diagnosticTitlePurpose,
 	diagnosticTransport,
 	type RequestSummary,
 } from "./requestDiagnostics";
@@ -71,6 +72,7 @@ function snapshot(r: RequestSummary): RequestSummary {
 		...pick(r, "model", "protocol", "outcome", "errorCode", "omittedAttempts", "requestedCacheTtl", "chatCacheMarkers"),
 		thinking: r.thinking && diagnosticThinking(r.thinking, r.model),
 		context: r.context && diagnosticContext(r.context),
+		purpose: diagnosticTitlePurpose(r.purpose),
 		cacheRequest: safeCacheRequest(r.cacheRequest),
 		attempts: r.attempts.map((a) => ({
 			...pick(a, "attempt", "trigger", "startedAt", "durationMs", "headersMs", "httpStatus", "trace"),

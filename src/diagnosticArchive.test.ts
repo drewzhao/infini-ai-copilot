@@ -38,6 +38,27 @@ describe("Local diagnostic archive", () => {
 		await rm(root, { recursive: true, force: true });
 	});
 
+	it("restores only known title purposes after reload without saving generated text", async () => {
+		const archive = open();
+		for (const purpose of ["title-initial", "title-refinement"] as const) {
+			const run = new RequestRun("qwen4-max");
+			run.title(purpose);
+			run.thinking({ effective: "disabled", source: "title" });
+			const failed = run.finish(new Error("private title"));
+			await archive.add(failed);
+			const saved = (await open().load()).find((r) => r.id === failed.id);
+			assert.ok(saved);
+			assert.equal(saved.purpose, purpose);
+			assert.deepEqual(saved.thinking, { effective: "disabled", source: "title" });
+		}
+		const untrusted = failure();
+		Object.assign(untrusted, { purpose: "private title" });
+		await archive.add(untrusted);
+		const records = await open().load();
+		assert.equal(records.length, 3);
+		assert.doesNotMatch(JSON.stringify(records), /private/);
+	});
+
 	it("isolates encrypted Messages comparisons across windows from the failure archive", async () => {
 		const now = Date.now() - 4000;
 		const sample = (n: number, scope = "a") => ({

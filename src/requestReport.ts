@@ -5,6 +5,7 @@ import {
 	diagnosticContext,
 	diagnosticThinking,
 	diagnosticTimeout,
+	diagnosticTitlePurpose,
 	diagnosticTransport,
 	type RequestHistory,
 	type RequestSummary,
@@ -16,6 +17,8 @@ type History = ReturnType<RequestHistory["snapshot"]>;
 function kindLabel(r: RequestSummary) {
 	if (r.kind === "connection_test") return vscode.l10n.t("Test Connection");
 	if (r.kind === "tool_test") return vscode.l10n.t("Test Tool Calling");
+	if (r.purpose === "title-initial") return vscode.l10n.t("Generate chat title (background)");
+	if (r.purpose === "title-refinement") return vscode.l10n.t("Refine chat title (background)");
 	if (r.context?.summaryRequest === true) return vscode.l10n.t("Summarize chat history");
 	return vscode.l10n.t("Chat");
 }
@@ -173,6 +176,7 @@ export function formatThinkingDiagnostic(value: ThinkingDiagnostic, model?: stri
 		genstudio: "genstudio.disableThinkingForModels",
 		infiniai: "infiniai.disableThinkingForModels",
 		picker: vscode.l10n.t("Model picker"),
+		title: vscode.l10n.t("For chat titles only"),
 		service: vscode.l10n.t("Unavailable for this model"),
 		restored: vscode.l10n.t("Restored recommended settings"),
 		default: vscode.l10n.t("Service default"),
@@ -276,6 +280,7 @@ function details(r: RequestSummary) {
 		...r.attempts.filter((a) => a.retryDecision).map((a) => [a.errorCode, a.retryDecision].join(" → ")),
 		attempt?.trace,
 		(!r.kind || r.kind === "chat") &&
+			!diagnosticTitlePurpose(r.purpose) &&
 			vscode.l10n.t("Tools submitted: {0}/{1}", r.delivery.toolsSubmitted, r.delivery.toolsAttempted),
 		vscode.l10n.t("Failed attempts: {0} · Retries: {1}", count(r.usage.failed), count(r.usage.retries)),
 	]
@@ -304,6 +309,7 @@ export function requestLines(history: History) {
 export async function copyDiagnosticReport(record: RequestSummary, version: string) {
 	// Preserve the versions that produced the failure even after an update.
 	const { extensionVersion = version, vscodeVersion = vscode.version, ...request } = record;
+	request.purpose = diagnosticTitlePurpose(request.purpose);
 	if (request.context) request.context = diagnosticContext(request.context);
 	if (request.thinking) request.thinking = diagnosticThinking(request.thinking, request.model);
 	if (request.cacheRequest) request.cacheRequest = safeCacheRequest(request.cacheRequest);

@@ -41,6 +41,13 @@ type Trigger =
 	| "tool_call"
 	| "tool_result";
 type RequestKind = "chat" | "connection_test" | "tool_test";
+export type TitlePurpose = "title-initial" | "title-refinement";
+
+/** Do not persist or copy a prompt, generated title or unknown purpose from the host. */
+export function diagnosticTitlePurpose(value: unknown): TitlePurpose | undefined {
+	return value === "title-initial" || value === "title-refinement" ? value : undefined;
+}
+
 type Outcome = "completed" | "failed" | "cancelled" | "incomplete";
 type Decision =
 	| "retry"
@@ -139,6 +146,7 @@ const thinkingSources = [
 	"genstudio",
 	"infiniai",
 	"picker",
+	"title",
 	"service",
 	"restored",
 	"default",
@@ -174,6 +182,7 @@ export function diagnosticContext(value: ContextDiagnostic): ContextDiagnostic {
 
 export interface RequestSummary {
 	kind?: RequestKind;
+	purpose?: TitlePurpose;
 	extensionVersion?: string;
 	vscodeVersion?: string;
 	id: string;
@@ -354,6 +363,23 @@ export class RequestRun {
 			["max_tokens", "model_context_window_exceeded"].includes(this.wire?.finishReason ?? "")
 		);
 	}
+	get isTitle() {
+		return this.summary.purpose !== undefined;
+	}
+	get canDeliverTitle() {
+		const wire = this.wire;
+		return (
+			this.isTitle &&
+			this.summary.outcome === "completed" &&
+			!!wire?.terminal &&
+			!wire.calls &&
+			!wire.malformed &&
+			!wire.readFailed &&
+			(wire.finishReason
+				? ["stop", "STOP", "end_turn", "stop_sequence", "completed"].includes(wire.finishReason)
+				: ["[DONE]", "message_stop", "response.completed"].includes(wire.terminal))
+		);
+	}
 	get signatureRetried() {
 		return this.summary.attempts.some((a) => a.trigger === "signature_retry");
 	}
@@ -364,6 +390,9 @@ export class RequestRun {
 	route(model: string, protocol: ModelTransport) {
 		this.summary.model = diagnosticModel(model);
 		this.summary.protocol = protocol;
+	}
+	title(purpose: TitlePurpose) {
+		if (this.summary.kind === "chat") this.summary.purpose = diagnosticTitlePurpose(purpose);
 	}
 	context(
 		messages: readonly Pick<LanguageModelChatRequestMessage, "role" | "content">[],

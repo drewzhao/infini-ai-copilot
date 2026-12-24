@@ -95,6 +95,77 @@ function failure() {
 }
 
 describe("Window request diagnostics", () => {
+	it("delivers only completed titles and withholds output-limited titles before closing the stream", () => {
+		const run = new RequestRun("model");
+		assert.equal(run.canDeliverTitle, false);
+		run.title("title-initial");
+		run.route("model", "openai");
+		run.begin("initial");
+		run.headers(200, new Headers())!.observe(JSON.stringify({ choices: [{ finish_reason: "stop" }] }));
+		assert.equal(run.canDeliverTitle, true);
+		run.incomplete();
+		assert.equal(run.canDeliverTitle, false);
+
+		for (const [protocol, event] of [
+			["openai", { choices: [{ finish_reason: "length" }] }],
+			["anthropic", { type: "message_delta", delta: { stop_reason: "max_tokens" } }],
+			["responses", { type: "response.incomplete", response: { incomplete_details: { reason: "max_output_tokens" } } }],
+			["vertex", { candidates: [{ finishReason: "MAX_TOKENS" }] }],
+		] as const) {
+			const limited = new RequestRun("model");
+			limited.title("title-refinement");
+			limited.route("model", protocol);
+			limited.begin("initial");
+			limited.headers(200, new Headers())!.observe(JSON.stringify(event));
+			assert.equal(limited.canDeliverTitle, false, protocol);
+		}
+	});
+
+	it("labels initial and revised titles in history and copies only the title policy", async () => {
+		for (const [purpose, label] of [
+			["title-initial", "Generate chat title (background)"],
+			["title-refinement", "Refine chat title (background)"],
+		] as const) {
+			const { history, report, select, writes } = setup();
+			const run = new RequestRun("qwen4-max");
+			run.route("qwen4-max", "openai");
+			run.title(purpose);
+			run.thinking({ effective: "disabled", source: "title", pattern: "private", scope: "global" });
+			run.context([{ role: 1, content: [{ value: "private prompt" }] }], 98304, 32768, 32);
+			run.begin("initial");
+			const record = run.finish();
+			history.add(record);
+			const text = report.requestLines(history.snapshot()).join("\n");
+			assert.ok(text.includes(label));
+			assert.match(text, /Thinking mode · Disabled · For chat titles only.*Host output limit 32/);
+			assert.doesNotMatch(text, /private|Tools submitted: 0/);
+			await select(0);
+			const copied = JSON.parse(writes[0]).request;
+			assert.equal(copied.kind, "chat");
+			assert.equal(copied.purpose, purpose);
+			assert.deepEqual(copied.thinking, { effective: "disabled", source: "title" });
+			assert.doesNotMatch(writes[0], /private/);
+		}
+	});
+
+	it("does not infer a title from the output cap or copy unknown purposes", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("model");
+		run.context([], 98304, 32768, 32);
+		const record = run.finish();
+		assert.equal(record.purpose, undefined);
+		Object.assign(record, { purpose: "private title" });
+		history.add(record);
+		const text = report.requestLines(history.snapshot()).join("\n");
+		assert.match(text, /· Chat · model/);
+		assert.doesNotMatch(text, /private|chat title/);
+		await select(0);
+		assert.equal("purpose" in JSON.parse(writes[0]).request, false);
+		const test = new RequestRun("model", "connection_test");
+		test.title("title-initial");
+		assert.equal(test.finish().purpose, undefined);
+	});
+
 	it("recognizes a second compaction, reports actual Messages counters and omits all history", async () => {
 		const { history, report, select, writes } = setup();
 		const run = new RequestRun("claude");

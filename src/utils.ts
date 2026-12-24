@@ -515,7 +515,8 @@ export async function executeWithRetry<T>(
 	config: RetryConfig,
 	token: vscode.CancellationToken,
 	output?: GenStudioLogger,
-	onDecision?: (decision: TransportDecision) => void
+	onDecision?: (decision: TransportDecision) => void,
+	progress: "notification" | "silent" = "notification"
 ): Promise<T> {
 	const max = attemptLimit(config);
 	for (let attempt = 1; ; attempt++) {
@@ -532,7 +533,9 @@ export async function executeWithRetry<T>(
 				output,
 				`GenStudio retry reason=${decision.reason} source=${decision.source} waitMs=${decision.delayMs} nextAttempt=${attempt + 1}/${max}`
 			);
-			await waitToRetry(decision.delayMs, attempt + 1, max, token, decision.reason);
+			// A title retry still observes server backoff and host cancellation.
+			if (progress === "silent") await cancellableDelay(decision.delayMs, token);
+			else await waitToRetry(decision.delayMs, attempt + 1, max, token, decision.reason);
 		}
 	}
 }

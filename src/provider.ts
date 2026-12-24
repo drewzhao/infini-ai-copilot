@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { copilotTitlePurpose, CopilotTitleBuffer } from "./copilotTitle";
 import { copilotUsage } from "./copilotUsage";
 import type { TokenUsage } from "./usageMetrics";
 import { BridgeRetries, RepeatedBridgeFailure } from "./bridgeRetries";
@@ -637,16 +638,22 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		progress: Progress<vscode.LanguageModelResponsePart>,
 		token: CancellationToken
 	): Promise<void> {
-		void updateContextStatusBar(messages, model, this.statusBarItem).catch((err) => {
-			logDebug(
-				this.output,
-				`Status bar update failed: ${sanitizeForLog(err instanceof Error ? err.message : String(err))}`
-			);
-		});
+		const purpose = copilotTitlePurpose(messages, options);
+		if (!purpose) {
+			void updateContextStatusBar(messages, model, this.statusBarItem).catch((err) => {
+				logDebug(
+					this.output,
+					`Status bar update failed: ${sanitizeForLog(err instanceof Error ? err.message : String(err))}`
+				);
+			});
+		}
 
 		const binding = this._modelCredentials.get(model);
 		const run = new RequestRun(binding?.modelId ?? model.id);
-		const streamedProgress = this.createTrackingProgress(run, progress);
+		if (purpose) run.title(purpose);
+		const tracked = this.createTrackingProgress(run, progress);
+		const title = purpose ? new CopilotTitleBuffer() : undefined;
+		const streamedProgress = title ?? tracked;
 		let usage: TokenUsage | undefined;
 		// The BYOK bridge sets this hint. Require a session for POST and local preflight deduplication.
 		if (binding && options.modelOptions?._enableThinking === true) this.bridgeCalls.set(run, { group: binding.name });
@@ -740,6 +747,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					run
 				);
 			}
+			if (title && !token.isCancellationRequested) title.deliver(run, tracked);
 			this.fireUsage(model, route, usage);
 		} catch (err) {
 			failure = err ?? new Error();
@@ -776,7 +784,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					this.bridgeRetries.remember(key, run.id, last.httpStatus, cancelled);
 				}
 				this.recordRequest(report);
-				if (report.outcome === "failed" || report.outcome === "incomplete") {
+				if (!title && (report.outcome === "failed" || report.outcome === "incomplete")) {
 					void showRecoveryError(report, this.extensionVersion)
 						.then((shown) => {
 							if (!shown)
@@ -1486,6 +1494,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		policy: ResolvedModelPolicy,
 		run: RequestRun
 	): Promise<TokenUsage | undefined> {
+		const isTitle = run.isTitle;
 		const { route, profile: reasoningProfile } = policy;
 		const converter = new OpenaiApi();
 		const openaiMessages = converter.convertMessages(messages, { includeReasoningInRequest: false });
@@ -1493,6 +1502,14 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const modelConfiguration = resolveGenStudioModelConfiguration(options, {
 			maxOutputTokens: resolveProviderMaxOutputTokens(genStudioModel, model.maxOutputTokens),
 		});
+		// A title must fit the host's entire 32-token budget. Keep forced
+		// reasoning and other providers on their own protocol policies.
+		const quietTitle =
+			isTitle &&
+			reasoningProfile.canDisableThinking &&
+			reasoningProfile.currentTurnControl.kind === "qwen-enable-thinking" &&
+			policy.reasoningSupported !== false;
+		const configuredMode = quietTitle ? "disabled" : modelConfiguration.thinkingMode;
 		const {
 			defaultRequestThinkingMode,
 			forceDisableThinking,
@@ -1500,8 +1517,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			userOptedIntoRoundTrip,
 			replayRequiredByProfile,
 			thinkingMode,
-			diagnostic,
-		} = resolveReplayControls(policy, modelConfiguration.thinkingMode);
+			diagnostic: resolvedDiagnostic,
+		} = resolveReplayControls(policy, configuredMode);
+		const diagnostic = quietTitle ? ({ effective: "disabled", source: "title" } as const) : resolvedDiagnostic;
 		run.thinking(diagnostic);
 		const {
 			endpoint,
@@ -1580,13 +1598,13 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				: openaiMessages;
 		const captureDisabledThinkingObservation = shouldCaptureDisabledThinkingObservation({
 			profile: reasoningProfile,
-			configuredThinkingMode: modelConfiguration.thinkingMode,
+			configuredThinkingMode: configuredMode,
 			forceDisableThinking: effectiveForceDisableThinking,
 			allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
 		});
 		let finish: ReturnType<ReplayDiagnostics["record"]> | undefined;
 		const pendingThinkingTurn =
-			replayDecision.allowThinkingRoundTrip || captureDisabledThinkingObservation
+			!isTitle && (replayDecision.allowThinkingRoundTrip || captureDisabledThinkingObservation)
 				? thinkingReplayStore.beginTurn({
 						modelId: model.id,
 						profileId: reasoningProfile.id,
@@ -1615,6 +1633,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				thinkingReplayStore: pendingThinkingTurn ? thinkingReplayStore : undefined,
 				pendingThinkingTurn,
 				emitThinkingParts: !suppressResponseThinking,
+				emitEmptyReplyFallback: !isTitle,
 				replayCarrier,
 			});
 			let requestBody: Record<string, unknown> = {
@@ -1633,12 +1652,14 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			);
 			applyChatCompletionsOutputBudget(requestBody, options, model.maxOutputTokens, policy.budget.maxOutputTokens);
 			run.chatCacheRequest(requestBody);
-			const replayPreservationControls = buildReplayPreservationRequestControls({
-				allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
-				profile: reasoningProfile,
-				configuredThinkingMode: modelConfiguration.thinkingMode,
-				resetThinkingHistory: replayDecision.resetThinkingHistory,
-			});
+			const replayPreservationControls =
+				!isTitle &&
+				buildReplayPreservationRequestControls({
+					allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
+					profile: reasoningProfile,
+					configuredThinkingMode: configuredMode,
+					resetThinkingHistory: replayDecision.resetThinkingHistory,
+				});
 			if (replayPreservationControls) {
 				applyReasoningRequestControls(requestBody, reasoningProfile, replayPreservationControls);
 			}
@@ -2270,7 +2291,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			retry,
 			token,
 			this.output,
-			(decision) => run.transportDecision(decision)
+			(decision) => run.transportDecision(decision),
+			run.isTitle ? "silent" : "notification"
 		);
 	}
 
