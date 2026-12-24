@@ -1,12 +1,12 @@
 # GenStudio Provider for Copilot
 
-[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.5 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md) · 2026-12-23
+[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.6 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md)
 
 在 VS Code 中添加 GenStudio API Key 后，您可以在 Chat 中向模型提问，也可以让 Agent 读取和修改项目文件。
 
 重启 VS Code 后，您可以打开原来的对话继续工作。使用[支持推理回传的模型](#为思考模型避免-http-400)时，扩展会把与此前回复和工具调用相匹配的推理内容发回模型，无需设置系统环境变量。
 
-**0.7.5 更新**　通过 Anthropic Messages 接入时，运行 **GenStudio: 查看诊断信息**，可以了解为什么新对话也可能命中缓存。运行 **GenStudio: 复制排障信息**，还可以[查看缓存标记的位置](#查看本地用量)。已安装旧版的用户请参见[从旧版本升级](#从旧版本升级)。
+**0.7.6 更新**　请求受限时，通知会显示等待时间和下次尝试的序号。您可以[取消重试或查看重试结果](#处理请求限流)。已安装旧版的用户请参见[从旧版本升级](#从旧版本升级)。
 
 ## 文档导航
 
@@ -148,7 +148,7 @@ npm run build
   `deepseek-v3.2-thinking`、`mimo-v2*`、`glm-5*`、`glm-4.7*` 和 `minimax*`。
   使用 GenStudio 默认服务地址时，下表中的 Claude 型号和 Qwen4 Max 无需另外填写回传规则。
 - `genstudio.thinkingReplayStore` 控制推理历史的保存方式。默认值为 `"localEncrypted"`。扩展使用 VS Code SecretStorage 中的密钥派生加密密钥，按条目使用 AES-256-GCM 加密后写入 `thinking-replay-v3.jsonl`。密钥存储不可用时，扩展仅在内存中保存推理历史。每份缓存最多保留 7 天，上限为 2,000 条或 16 MB。升级后，扩展会删除当前存储目录中旧版未加密的缓存。原来选择了 `"localPlaintext"` 的用户会改用加密存储。
-- `genstudio.retry`: 可重试网络错误和 HTTP 错误的重试策略。
+- `genstudio.retry` 控制对话请求的[自动重试](#处理请求限流)。
 
 ### 旧版设置
 
@@ -305,6 +305,16 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 VS Code 不会把您填写的分组名称传给扩展。模型视图和确认窗口可能显示“提供方配置 1”这样的编号。使用多个账号时，请从模型视图中右键点击相应分组的模型，避免选错账号。
 
 **测试连接**通过表示接口接受了请求。使用 Gemini 原生协议时，扩展还会检查是否收到了完整的流式文本回复。**测试工具调用**通过表示模型完成了一次模拟调用，实际运行工具仍需相应权限。
+
+测试超时时，通知会说明哪一轮请求超时，以及当时收到了哪些响应。每轮请求分别计时，上限为 30 秒（Gemini 原生协议的工具测试为 60 秒），扩展不会自动重试。选择**复制排障信息**可查看已收到的 HTTP 状态码、Trace ID 和流式事件的时间。若超时前未收到响应头，报告中就没有该次请求的服务端 Trace ID。
+
+### 处理请求限流
+
+服务端返回 HTTP 429 时，扩展会先检查错误码和错误类型。如果只提示用量已达上限，并说明稍后会重置，扩展可以在模型开始回复前自动重试。要停止等待，请在通知中选择**取消**。如果提示余额不足或账户额度已用尽，请先检查账户。要查看每次尝试的结果和 Trace ID，请运行 **GenStudio: 复制排障信息**。
+
+默认最多请求 3 次（`genstudio.retry.max_attempts`），含首次请求。扩展优先采用服务端通过 `retry-after-ms` 或 `Retry-After` 指定的有效等待时间。要求等待超过 10 秒时，扩展会停止自动重试。服务端没有提供有效等待时间时，默认先等 1 秒（`interval_ms`），之后逐次翻倍，上下浮动 10%，默认最长等 10 秒。将 `genstudio.retry.enabled` 设为 `false` 可关闭这类重试。
+
+请求失败后，Copilot 可能再次调用扩展。同一个扩展进程能识别会话时，会在 30 秒内跳过最多 5 次完全相同的重复请求。立即手动重试也可能被跳过，遇到这种情况请等 30 秒再试。已经看到部分回复时，请参见[排查回复中断](#排查回复中断)。
 
 ### 排查回复中断
 
