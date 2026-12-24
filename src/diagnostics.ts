@@ -1,4 +1,4 @@
-import { replayTurnCounts, requestLines } from "./requestReport";
+import { replayTitle, replayTurnCounts, requestLines } from "./requestReport";
 import * as vscode from "vscode";
 import type { ErrorCategory } from "./errorActions";
 import type { GenStudioChatModelProvider } from "./provider";
@@ -69,21 +69,15 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 	}
 	if (snapshot.delivery === "blocked") return lines;
 	const messages = snapshot.protocol === "Messages";
-	const responses = snapshot.protocol === "Responses";
-	const gemini = snapshot.protocol === "Gemini";
 	lines.push(
 		snapshot.thinking === "off"
 			? vscode.l10n.t("Thinking disabled by request")
 			: snapshot.thinking === "on"
 				? vscode.l10n.t("Thinking requested")
 				: vscode.l10n.t("No explicit thinking control in request"),
-		responses
-			? vscode.l10n.t("Responses turns with encrypted_content or reasoning_text in the request")
-			: gemini
-				? vscode.l10n.t("Gemini turns with a thoughtSignature in the request")
-				: vscode.l10n.t("Reasoning in the request body")
+		replayTitle(snapshot.protocol)
 	);
-	for (const line of replayTurnCounts(snapshot, messages)) lines.push("  " + line);
+	for (const line of replayTurnCounts(snapshot, snapshot.protocol)) lines.push("  " + line);
 	const { skippedRejectedSignatures, omittedEmptySignatures } = signatureOmissionCounts(snapshot);
 	if (skippedRejectedSignatures) {
 		lines.push(
@@ -99,29 +93,6 @@ function replayLines(snapshot: ReplaySnapshot, header: string): string[] {
 				"The service rejected empty text. The retry omitted {0} empty text signatures and kept all tool signatures.",
 				omittedEmptySignatures
 			)
-		);
-	}
-	if (snapshot.signedThinkingBlocks) {
-		const { included, eligible } = snapshot.signedThinkingBlocks;
-		lines.push(
-			"  " +
-				vscode.l10n.t("Thinking blocks with both text and a signature: {0}", eligible ? included + "/" + eligible : "0")
-		);
-	}
-	if (snapshot.signatureOnlyBlocks) {
-		lines.push("  " + vscode.l10n.t("Signed thinking blocks with empty text: {0}", snapshot.signatureOnlyBlocks));
-	}
-	if (!messages && snapshot.empty) {
-		lines.push(
-			"  " +
-				(responses
-					? vscode.l10n.t(
-							"Original responses with neither encrypted_content nor reasoning_text (excluded): {0}",
-							snapshot.empty
-						)
-					: gemini
-						? vscode.l10n.t("Turns without an original signature (excluded): {0}", snapshot.empty)
-						: vscode.l10n.t("Turns with no reasoning in the original response (excluded): {0}", snapshot.empty))
 		);
 	}
 	if (snapshot.coverage !== "complete" || (snapshot.identified && (!messages || snapshot.ordinary))) {

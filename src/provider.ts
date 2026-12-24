@@ -679,6 +679,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			);
 			const route = policy.route;
 			run.route(model.id, route.transport);
+			run.context(messages, model.maxInputTokens, model.maxOutputTokens, options.modelOptions?.max_tokens);
 			for (const message of messages)
 				for (const part of message.content) if (isToolResultPart(part)) run.delivery.historyToolResults++;
 			// An existing session can still supply tools after a settings or protocol change.
@@ -1631,6 +1632,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				{ profile: reasoningProfile, thinkingMode }
 			);
 			applyChatCompletionsOutputBudget(requestBody, options, model.maxOutputTokens, policy.budget.maxOutputTokens);
+			run.chatCacheRequest(requestBody);
 			const replayPreservationControls = buildReplayPreservationRequestControls({
 				allowThinkingRoundTrip: replayDecision.allowThinkingRoundTrip,
 				profile: reasoningProfile,

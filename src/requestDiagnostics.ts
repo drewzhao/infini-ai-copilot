@@ -1,3 +1,5 @@
+import type { LanguageModelChatRequestMessage } from "vscode";
+import { isCompactedHistory, isCompactionInstruction } from "./copilotCompaction";
 import type { MessagesCacheRequest, PromptCacheObservation } from "./anthropic/cacheDiagnostics";
 import type { PromptCacheTtl } from "./anthropic/anthropicTypes";
 import { formatGatewayTraceContext } from "./gatewayTrace";
@@ -148,6 +150,28 @@ export interface ThinkingDiagnostic {
 	readonly pattern?: string;
 	readonly scope?: (typeof thinkingScopes)[number];
 }
+/** Limits advertised to VS Code and the hint supplied by the host. Neither
+ * represents the Runtime's currentTokens or the actual output of the model.
+ * A new summary request can itself include history from a prior compaction. */
+interface ContextDiagnostic {
+	readonly maxInputTokens?: number;
+	readonly maxOutputTokens?: number;
+	readonly hostMaxTokens?: number;
+	readonly summaryRequest?: true;
+	readonly compactedHistory?: true;
+}
+
+export function diagnosticContext(value: ContextDiagnostic): ContextDiagnostic {
+	const positive = (n?: number) => n !== undefined && Number.isSafeInteger(n) && n > 0;
+	return {
+		...(positive(value.maxInputTokens) && { maxInputTokens: value.maxInputTokens }),
+		...(positive(value.maxOutputTokens) && { maxOutputTokens: value.maxOutputTokens }),
+		...(positive(value.hostMaxTokens) && { hostMaxTokens: value.hostMaxTokens }),
+		...(value.summaryRequest === true && { summaryRequest: true }),
+		...(value.compactedHistory === true && { compactedHistory: true }),
+	};
+}
+
 export interface RequestSummary {
 	kind?: RequestKind;
 	extensionVersion?: string;
@@ -162,7 +186,10 @@ export interface RequestSummary {
 	attempts: Attempt[];
 	omittedAttempts: number;
 	thinking?: ThinkingDiagnostic;
+	context?: ContextDiagnostic;
 	cacheRequest?: MessagesCacheRequest;
+	/** Message-level cache_control hints observed on the wire, not accepted breakpoints. */
+	chatCacheMarkers?: number;
 	promptCache?: PromptCacheObservation;
 	requestedCacheTtl?: PromptCacheTtl;
 	replay?: Pick<
@@ -191,6 +218,11 @@ export interface RequestSummary {
 
 // Never serialize an Error, the request, headers, or a response part. Only
 // allow-listed classifications and counters cross the request lifetime.
+function exhaustedOutput(stream?: StreamSnapshot) {
+	return ["MAX_TOKENS", "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded"].includes(
+		stream?.finishReason ?? ""
+	);
+}
 function classify(error: unknown, stream?: StreamSnapshot): Code {
 	const name = error instanceof Error ? error.name : "";
 	switch (name) {
@@ -212,12 +244,7 @@ function classify(error: unknown, stream?: StreamSnapshot): Code {
 	if (stream?.firstCallSignature === "invalid") return "GEMINI_SIGNATURE_INVALID";
 	if (stream?.malformed) return "INVALID_SSE";
 	if (["error", "blocked", "response.failed"].includes(stream?.terminal ?? "")) return "PROVIDER_ERROR";
-	if (
-		["MAX_TOKENS", "length", "max_tokens", "max_output_tokens", "model_context_window_exceeded"].includes(
-			stream?.finishReason ?? ""
-		)
-	)
-		return "OUTPUT_LIMIT";
+	if (exhaustedOutput(stream)) return "OUTPUT_LIMIT";
 	if (name === "ToolProbeError") {
 		const failure = (error as { failure?: unknown }).failure;
 		if (failure === "signature") return classifySignature(stream);
@@ -298,6 +325,17 @@ export class RequestRun {
 	requestedCacheTtl(ttl: PromptCacheTtl) {
 		this.summary.requestedCacheTtl = ttl;
 	}
+	chatCacheRequest(body: Record<string, unknown>) {
+		// Record what the extension requested, never infer a TTL from writes or
+		// assume the service honored the legacy message-level markers.
+		const options = body.prompt_cache_options as { ttl?: unknown } | undefined;
+		if (options?.ttl === "5m" || options?.ttl === "1h") this.summary.requestedCacheTtl = options.ttl;
+		if (Array.isArray(body.messages)) {
+			let markers = 0;
+			for (const message of body.messages) if (message?.cache_control?.type === "ephemeral") markers++;
+			this.summary.chatCacheMarkers = markers;
+		}
+	}
 	cacheRequest(request: MessagesCacheRequest) {
 		this.summary.cacheRequest = request;
 	}
@@ -327,6 +365,31 @@ export class RequestRun {
 		this.summary.model = diagnosticModel(model);
 		this.summary.protocol = protocol;
 	}
+	context(
+		messages: readonly Pick<LanguageModelChatRequestMessage, "role" | "content">[],
+		maxInputTokens: number,
+		maxOutputTokens: number,
+		hostMaxTokens?: unknown
+	) {
+		// LanguageModelChatMessageRole.User (1). Do not inspect tool outputs,
+		// retain any text, or treat user-provided markers as proof of replay.
+		const first = messages.find((m) => m.role === 1);
+		const last = messages.at(-1);
+		const matches = (m: typeof first, test: (text: string) => boolean) =>
+			m?.role === 1 &&
+			Array.isArray(m.content) &&
+			m.content.some(
+				(part) =>
+					!!part && typeof part === "object" && "value" in part && typeof part.value === "string" && test(part.value)
+			);
+		this.summary.context = diagnosticContext({
+			maxInputTokens,
+			maxOutputTokens,
+			hostMaxTokens: typeof hostMaxTokens === "number" ? hostMaxTokens : undefined,
+			...(matches(first, isCompactedHistory) && { compactedHistory: true }),
+			...(matches(last, isCompactionInstruction) && { summaryRequest: true }),
+		});
+	}
 	replay(snapshot: ReplaySnapshot) {
 		const { coverage, identified, ordinary, tools, signedThinkingBlocks, signatureOnlyBlocks } = snapshot;
 		this.summary.replay = {
@@ -334,7 +397,9 @@ export class RequestRun {
 			identified,
 			ordinary,
 			tools,
-			...(snapshot.protocol === "Messages" && { empty: snapshot.empty }),
+			...((snapshot.protocol === "Messages" || snapshot.empty > 0) && {
+				empty: snapshot.empty,
+			}),
 			...(signedThinkingBlocks && { signedThinkingBlocks }),
 			...(signatureOnlyBlocks && { signatureOnlyBlocks }),
 			...signatureOmissionCounts(snapshot),
