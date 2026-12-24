@@ -171,6 +171,7 @@ try {
 	server.close();
 	await rm(folder, { recursive: true, force: true });
 	await report("stable-synthetic-host", records, values.report, {
+		harness: "none", // A test caller invokes the model registry or provider directly.
 		vscode: versions[0],
 		launches: versions.length,
 		requested: values.version,

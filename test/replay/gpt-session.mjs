@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { report } from "./reports/index.mjs";
+import { report, simulatedHarness } from "./reports/index.mjs";
 import { affinityVerifier } from "./mock-server/index.mjs";
 
 const fixtureId = "example-reasoner";
@@ -360,6 +360,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 		);
 	} else {
 		const result = await runResponses({ live: true, model: values.model, defaults: values.defaults });
-		await report("genstudio-provider-responses", [result], values.report);
+		await report("genstudio-provider-responses", [result], values.report, { harness: simulatedHarness });
 	}
 }

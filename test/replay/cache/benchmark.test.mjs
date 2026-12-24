@@ -11,7 +11,8 @@ test("all cache scenarios exercise production replay and usage with no network o
 		env: { ...process.env, GENSTUDIO_API_KEY: "cache-probe-marker" },
 	});
 	assert.doesNotMatch(output, /cache-probe-marker|signature-|reason-|local-replay-only|lookup_case|sample_101/);
-	const { rows, summary } = JSON.parse(output);
+	const { harness, rows, summary } = JSON.parse(output);
+	assert.equal(harness, "simulated-vscode-host");
 	for (const model of models) {
 		const cases = rows.filter((x) => x.model === model);
 		assert.deepEqual([...new Set(cases.map((x) => x.scenario))], scenarios);

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { affinityVerifier } from "./mock-server/index.mjs";
+import { simulatedHarness } from "./reports/index.mjs";
 import { geminiLedger, Failure, signatureRetry } from "./gemini-wire.mjs";
 
 const catalog = "https://cloud.infini-ai.com/maas/v1/models";
@@ -188,6 +189,7 @@ export async function runGemini({ live = false, model, simulateRejection = false
 	const result = {
 		id,
 		protocol: "gemini",
+		harness: simulatedHarness,
 		mode: live ? "live" : "mock",
 		complete: false,
 		completedRestarts: 0,

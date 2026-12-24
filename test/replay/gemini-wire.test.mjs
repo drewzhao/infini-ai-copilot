@@ -6,6 +6,7 @@ import { geminiLedger, signatureRetry } from "./gemini-wire.mjs";
 test("native Gemini provider resumes parallel tools and ordinary signed text in separate processes", async (t) => {
 	const upstream = t.mock.method(globalThis, "fetch", () => assert.fail("Unexpected upstream request"));
 	const result = await runGemini();
+	assert.equal(result.harness, "simulated-vscode-host");
 	assert.equal(upstream.mock.callCount(), 0);
 	assert.equal(result.complete, true, JSON.stringify(result));
 	assert.equal(result.completedRestarts, 2);

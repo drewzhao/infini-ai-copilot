@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline/promises";
 import { listen, protocolFor, forward } from "./mock-server/index.mjs";
 import { verifyHistory, readTurn, visibleReply } from "./wire-verifier/index.mjs";
-import { report } from "./reports/index.mjs";
+import { report, simulatedHarness } from "./reports/index.mjs";
 
 export async function observe(
 	id,
@@ -18,6 +18,7 @@ export async function observe(
 	const controller = new AbortController();
 	rl.on("SIGINT", () => controller.abort());
 	const ask = (text) => rl.question(text, { signal: controller.signal });
+	let harness = send === forward ? "unknown" : simulatedHarness;
 	const root = await mkdtemp(join(tmpdir(), "genstudio-observe-"));
 	const project = join(root, "project"),
 		profile = join(root, "profile"),
@@ -88,7 +89,7 @@ export async function observe(
 	);
 	const stagePrompt = async (name, prompt, count) => {
 		stage = { name, requests: 0, calls: 0, recalled: 0, tag: randomBytes(8).toString("hex") };
-		log("Send this in Copilot Agent using", id, "\n\nTest", stage.tag, prompt, "\n");
+		log("Send this in Agent using", id, "\n\nTest", stage.tag, prompt, "\n");
 		for (;;) {
 			const line = await ask("When the reply finishes, press Enter. Type stop to abort. ");
 			if (line === "stop" || stage.failure) throw Error("Step interrupted");
@@ -135,6 +136,17 @@ export async function observe(
 				'"'
 		);
 		log("Use the ReplayTest group. Do not enter your real key or open personal files.");
+		// Model traffic alone cannot identify which harness the operator selected.
+		if (send === forward) {
+			log("Start a new chat. Select Copilot for the regression baseline or Local for a separate comparison.");
+			while (harness === "unknown") {
+				const target = (await ask("Confirm Session Target (Copilot, Local, or stop): ")).trim().toLowerCase();
+				if (target === "stop") throw Error("Observation canceled");
+				if (target === "copilot") harness = "Copilot";
+				if (target === "local") harness = "Local";
+			}
+			log("Keep Session Target set to", harness, "after each restart and in the fresh chat.");
+		}
 		await stagePrompt("ordinary", "What is 23 times 17? Give only the integer. No tools.");
 		await stagePrompt("ordinary", "Add two to your answer. Use no tools.");
 		const read = (i) => stagePrompt("file", "Read part" + i + ".txt with the file tool. Return only its marker.");
@@ -159,10 +171,8 @@ export async function observe(
 			await ask("Close the isolated application, then press Enter to delete this test profile. ").catch(() => {});
 		rl.close();
 		await rm(root, { recursive: true, force: true });
-		await report(
-			send === forward ? "manual-copilot-operator-attested-restarts" : "synthetic-observer-fixture",
-			[result],
-			file
-		);
+		const mode =
+			send === forward ? `manual-${harness.toLowerCase()}-operator-attested-restarts` : "synthetic-observer-fixture";
+		await report(mode, [result], file, { harness });
 	}
 }

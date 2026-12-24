@@ -8,7 +8,12 @@ Use Node 24 or newer and npm from the extension root. The host stub uses Node’
 | `npm run test:replay:stable`                                        | VS Code application, extension activation, provider, extension host process restarts | Caller, session hints, discovery and model replies. Some hosts require a test secret and direct provider calls |
 | `npm run test:replay:genstudio -- --live`                           | Compiled provider, disk, Node process restarts, GenStudio replies                    | Host, session hints, model catalog and tool result                                                             |
 | `node test/replay/gpt-session.mjs --live --model ID`                 | Compiled provider, encrypted disk storage, Node process restarts, GenStudio discovery and Responses | Host, settings, session hint and task. The read tool accesses a generated local file |
-| `npm run test:replay:genstudio -- --live --observe --model kimi-k3` | Manual Copilot Agent, GenStudio Provider for Copilot, GenStudio API, file reads       | Generated workspace and catalog. The operator confirms restarts                                                |
+| `npm run test:replay:genstudio -- --live --observe --model kimi-k3` | Manual Agent session, GenStudio Provider for Copilot, GenStudio API, file reads       | Generated workspace and catalog. The operator confirms the harness and restarts                                |
+
+Use **Copilot** as the regression baseline. Keep any **Local** comparison in a separate report. Check the
+`harness` field before comparing runs. The manual observer records the operator's selection. Provider workers
+and cache benchmarks use `simulated-vscode-host` even with live traffic. Stable host tests use `none` because
+they call the model directly. Reports without a recorded selection display `unknown`.
 
 The protocol verifier derives expected history from each original response stream, independently of extension telemetry. It compares the reasoning parts, signature, order, tool IDs, names, arguments and result pairing on subsequent requests. Totals count the reasoning resubmitted on each restart. An already counted part may appear again. Empty turns must remain empty. A failed request, missing history or unexpected injection fails its session. A model needs at least one ordinary and one tool sample with reasoning across the sessions in the report. Messages also needs a signature sample. A missing sample fails coverage even if every observed part matched.
 
@@ -27,7 +32,7 @@ The Node session runners for Chat Completions, Messages, Responses and Gemini al
 
 Each window has its own workspace storage directory. Both use the same temporary global storage, credential and encryption key. The fixture files stay in place. The caller supplies the visible transcript, a conversation UUID and the thinking hint. The verifier checks that earlier reasoning and tool calls survive both transitions and that the session identifier stays stable. A manual run is still needed to observe how VS Code assigns real requests to windows.
 
-## Local and Stable host checks
+## Offline and Stable host checks
 
 ```sh
 npm run test:replay:integration
@@ -114,7 +119,7 @@ npm run test:replay:genstudio -- --observe --model kimi-k3 --live --report agent
 ```
 
 1. Leave the observer running. Copy the printed launch command into the second terminal. Open only the generated test folder. Do not reuse an existing editor session.
-2. In the isolated application select Copilot Agent, the ReplayTest provider group and the requested model. Wait for discovery. If the group cannot be selected, stop the check and record the host version and account restrictions. Never paste the real API key into this profile.
+2. In the isolated Chat view, start a new chat and select **Copilot** under **Session Target**. Choose **Agent** and the requested model in **ReplayTest**. When the observer asks, enter the actual Session Target (`Copilot` or `Local`). Keep it unchanged through restarts and the final new chat. If the target or model is unavailable, type `stop` and record the host version and account restrictions. Never paste the real API key into this profile.
 3. Copy each complete tagged prompt, including its unique test identifier. Wait for the response to finish, then press Enter in the observer. Approve reads of the generated marker files only. The observer checks two ordinary replies, four file reads and marker recall.
 4. When prompted, fully quit the isolated application. Relaunch with the same command and reopen the same conversation. The first resumed request must include the eligible history. The next file read adds a fifth marker.
 5. After the final restart, start a new conversation and send the last prompt. The request must have no previous assistant history. Quit the isolated window before confirming cleanup. Type `stop` instead of Enter at a prompt to abort.
