@@ -36,7 +36,7 @@
 	"configuration.retry.description": "针对可重试的网络错误和 HTTP [408, 429, 500, 502, 503, 504] 的重试配置。",
 	"configuration.retry.enabled.description": "是否在 API 出错时启用重试。默认为 true。",
 	"configuration.retry.maxAttempts.description": "包括首次请求在内的最大尝试次数。默认为 3。",
-	"configuration.retry.intervalMs.description": "重试之间的间隔(毫秒)。默认为 1000(1 秒)。",
+	"configuration.retry.intervalMs.description": "首次重试前的等待时间（毫秒），默认 1000。服务端未指定等待时间时，后续等待时间逐次翻倍，并随机浮动 10%。服务端要求等待超过 10 秒时停止自动重试。",
 	"configuration.retry.statusCodes.description": "在默认可重试列表 [408, 429, 500, 502, 503, 504] 之外追加的 HTTP 状态码。",
 	"configuration.delay.description": "上一次对话请求结束到下一次请求开始之间的最短间隔，单位为毫秒。",
 	"configuration.modelDiscoveryUrl.description": "获取模型列表的完整地址，通常以 /v1/models 结尾。",

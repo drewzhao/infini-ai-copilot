@@ -445,6 +445,15 @@ describe("Test Model Connection", () => {
 		assert.doesNotMatch(JSON.stringify([f.ui, f.logs, f.history()]), /sk-first|private.test|sensitive raw body/);
 	});
 
+	it("keeps the 429 status and shows quota guidance without automatic probes", async () => {
+		const f = fixture();
+		f.add("sk-first");
+		f.server.reply = () => Response.json({ error: { code: "insufficient_quota" } }, { status: 429 });
+		await f.run();
+		assert.equal(f.sent.length, 1);
+		assert.match(f.ui.errors.at(-1)!, /HTTP 429.*quota/);
+	});
+
 	it("copies the failed test selected in its notification even when a newer request has completed", async () => {
 		const f = fixture();
 		f.add("sk-first");
@@ -697,6 +706,31 @@ describe("Test Model Connection", () => {
 		assert.equal(missing.errorCode, "GEMINI_SIGNATURE_MISSING");
 		assert.equal(misplaced.attempts[0].stream?.signatureElsewhere, true);
 		assert.doesNotMatch(JSON.stringify([f.ui, f.logs, f.history()]), /private-|sk-test|read_file/);
+	});
+
+	it("keeps the 429 diagnosis on either tool probe request without retrying or disclosing the error", async () => {
+		const f = toolTest("openai");
+		f.ui.onError = async (actions) => actions.find((action) => action === "Copy Diagnostic Report");
+		f.server.reply = () =>
+			Response.json({ error: { code: "insufficient_funds", message: "private-hint" } }, { status: 429 });
+		await f.run();
+		assert.equal(f.sent.length, 1);
+		assert.match(f.ui.errors[0], /HTTP 429.*balance and quota/);
+		f.server.reply = () =>
+			f.sent.length === 2
+				? probes.openai.first()
+				: Response.json({ error: { message: "Private-hint: quota exceeded, resets in one minute" } }, { status: 429 });
+		await f.run();
+		assert.equal(f.sent.length, 3);
+		assert.match(f.ui.errors[1], /HTTP 429.*Rate limit/);
+		assert.deepEqual(
+			f.copied.map((r) => [r.errorCode, r.attempts.at(-1)?.trigger, r.attempts.at(-1)?.httpStatus]),
+			[
+				["HTTP", "tool_call", 429],
+				["HTTP", "tool_result", 429],
+			]
+		);
+		assert.doesNotMatch(JSON.stringify([f.ui, f.logs, f.copied]), /private-|insufficient_funds|sk-test/i);
 	});
 
 	it("refuses a wrong result, a second tool call, or HTTP rejection and never sends a third request", async () => {

@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 
-import { HttpError, NetworkError, RateLimitError, RequestTimeoutError } from "./utils";
+import { HttpError, NetworkError, RequestTimeoutError } from "./utils";
 
 const DASHBOARD_URL = "https://cloud.infini-ai.com";
 
@@ -36,15 +36,13 @@ export function categorizeError(err: unknown): CategorizedError | undefined {
 	if (err instanceof vscode.CancellationError) {
 		return undefined;
 	}
-	if (err instanceof RateLimitError) {
+	if (err instanceof HttpError && err.quota) return { category: "quota", status: err.status, message: err.message };
+	if (err instanceof HttpError && err.status === 429) {
 		return { category: "rate-limit", status: err.status, message: err.message };
 	}
 	if (err instanceof HttpError) {
 		if (isGenStudioAuthenticationRejection(err)) {
 			return { category: "auth", status: err.status, message: err.message };
-		}
-		if (err.status === 402) {
-			return { category: "quota", status: err.status, message: err.message };
 		}
 		if (err.status === 404 && /model/i.test(err.body)) {
 			return { category: "model-not-found", status: err.status, message: err.message };
@@ -81,7 +79,7 @@ export async function surfaceActionableError(err: unknown, context: ActionableEr
 			await showQuotaError(context);
 			return true;
 		case "rate-limit":
-			await showRateLimitError(context);
+			await showRateLimitError(context, err instanceof HttpError ? err.retryAfterMs : undefined);
 			return true;
 		case "network":
 		case "timeout":
@@ -177,12 +175,17 @@ async function showQuotaError(context: ActionableErrorContext): Promise<void> {
 	}
 }
 
-async function showRateLimitError(context: ActionableErrorContext): Promise<void> {
+async function showRateLimitError(context: ActionableErrorContext, waitMs?: number): Promise<void> {
 	const settings = vscode.l10n.t("Open Settings");
 	const choice = await showNotification(
 		context,
 		"warning",
-		vscode.l10n.t("GenStudio rate limit reached. Wait before sending another request."),
+		waitMs
+			? vscode.l10n.t(
+					"GenStudio rate limit reached. The service requested a {0}s wait. Try again later.",
+					Math.ceil(waitMs / 1000)
+				)
+			: vscode.l10n.t("GenStudio rate limit reached. Wait before sending another request."),
 		settings
 	);
 	if (choice === settings) {

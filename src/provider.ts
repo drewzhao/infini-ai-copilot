@@ -913,6 +913,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				async (response) => {
 					try {
 						const metrics = run.headers(response.status, response.headers);
+						if (response.status === 429) throw await readHttpErrorResponse(response, true);
 						if (route.transport === "vertex" && response.ok) {
 							// An endpoint can return HTTP 200 with an empty body or a
 							// JSON array. Require the same valid SSE reply as a chat.
@@ -2412,7 +2413,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					this.ensureBackgroundDiscovery(group.apiKey, key, group.profile);
 				}
 			},
-			Math.max(0, retryAt - Date.now())
+			Math.min(2_147_483_647, Math.max(0, retryAt - Date.now()))
 		);
 		(timer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
 		this._modelDiscoveryRetryTimers.set(key, timer);

@@ -78,10 +78,10 @@ async function selectTarget(
 	return pick && models[picks.indexOf(pick)];
 }
 
-function advice(status: number): string {
+function advice({ status, quota }: HttpError): string {
 	if (status === 401 || status === 403)
 		return vscode.l10n.t("Check the API key and model permissions for this provider.");
-	if (status === 402) return vscode.l10n.t("Check your account balance and quota.");
+	if (quota) return vscode.l10n.t("Check your account balance and quota.");
 	if (status === 429) return vscode.l10n.t("Rate limit reached. Wait before trying again.");
 	if (status >= 500) return vscode.l10n.t("The service is unavailable. Try again later.");
 	return vscode.l10n.t("Check the model ID, protocol and provider address.");
@@ -90,7 +90,7 @@ function advice(status: number): string {
 // Transport errors can contain credentials, custom URLs or raw provider responses.
 function failureMessage(error: unknown, target: string): string {
 	if (error instanceof HttpError)
-		return vscode.l10n.t("Connection failed for {0} (HTTP {1}). {2}", target, error.status, advice(error.status));
+		return vscode.l10n.t("Connection failed for {0} (HTTP {1}). {2}", target, error.status, advice(error));
 	if (error instanceof ToolProbeError)
 		return error.failure === "signature"
 			? vscode.l10n.t("The test tool call is missing a required Gemini thought signature. No tool result was sent.")

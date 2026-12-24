@@ -51,6 +51,17 @@ type Decision =
 	| "cancelled"
 	| "wire_mismatch"
 	| "no_tools";
+const transportReasons = ["rate_limit", "quota", "network", "http"] as const;
+const transportActions = ["retry", "exhausted", "delay_too_long", "disabled", "stop", "cancelled"] as const;
+const delaySources = ["retry-after-ms", "retry-after", "backoff"] as const;
+export interface TransportDecision {
+	readonly reason: (typeof transportReasons)[number];
+	readonly action: (typeof transportActions)[number];
+	/** Planned or requested delay, not elapsed time. Cancellation can interrupt a wait. */
+	readonly delayMs?: number;
+	readonly source?: (typeof delaySources)[number];
+}
+
 interface Attempt {
 	attempt: number;
 	trigger: Trigger;

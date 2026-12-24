@@ -36,7 +36,7 @@
 	"configuration.retry.description": "Retry configuration for retryable network failures and HTTP [408, 429, 500, 502, 503, 504].",
 	"configuration.retry.enabled.description": "Enable retry mechanism for api errors. Default is true.",
 	"configuration.retry.maxAttempts.description": "Maximum total number of attempts, including the first request. Default is 3.",
-	"configuration.retry.intervalMs.description": "Interval between retry attempts in milliseconds. Default is 1000 (1 second).",
+	"configuration.retry.intervalMs.description": "Initial retry delay in milliseconds (default 1000). Without a server delay, the wait doubles with 10% jitter. Server waits above 10 seconds stop automatic retries.",
 	"configuration.retry.statusCodes.description": "Additional HTTP status codes to merge with the default retryable list [408, 429, 500, 502, 503, 504].",
 	"configuration.delay.description": "Minimum time in milliseconds between the end of one chat request and the start of the next.",
 	"configuration.modelDiscoveryUrl.description": "Full URL for the model list. Usually ends in /v1/models.",
