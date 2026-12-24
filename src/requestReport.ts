@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { safeCacheRequest } from "./anthropic/cacheDiagnostics";
 import {
 	diagnosticThinking,
+	diagnosticTimeout,
 	diagnosticTransport,
 	type RequestHistory,
 	type RequestSummary,
@@ -154,13 +155,40 @@ function transportDetails(r: RequestSummary) {
 		.join(" → ");
 }
 
+// Use the failed HTTP request's deadline. A tool test can include two
+// independent deadlines and the first response can already be complete.
+export function testProgress(attempt?: RequestSummary["attempts"][number]) {
+	if (!attempt) return "";
+	const step =
+		attempt.trigger === "tool_call"
+			? vscode.l10n.t("Requesting the tool call")
+			: attempt.trigger === "tool_result"
+				? vscode.l10n.t("Returning the tool result")
+				: undefined;
+	const timeout = diagnosticTimeout(attempt);
+	if (!timeout) return step;
+	const phase = {
+		waiting_headers: vscode.l10n.t("No HTTP response headers received."),
+		response_body: vscode.l10n.t(
+			"Received HTTP {0} but did not finish reading the response.",
+			attempt.httpStatus ?? "?"
+		),
+		waiting_first_event: vscode.l10n.t("Received HTTP headers but no complete streaming event."),
+		streaming: vscode.l10n.t("The response stream started but did not finish in time."),
+		after_terminal: vscode.l10n.t("Received an end marker but the request did not finish in time."),
+	}[timeout.phase];
+	const detail = timeout.limitMs
+		? vscode.l10n.t("Timed out after {0} seconds. {1}", timeout.limitMs / 1000, phase)
+		: phase;
+	return [step ?? vscode.l10n.t("Test Connection"), detail].join(" · ");
+}
+
 function details(r: RequestSummary) {
 	const attempt = r.attempts.at(-1);
 	const count = (u: RequestSummary["usage"]["all"]) =>
 		[u.inputTokens + (u.missingInput ? "+?" : ""), u.outputTokens + (u.missingOutput ? "+?" : "")].join("/");
 	return [
-		attempt?.trigger === "tool_call" && vscode.l10n.t("Requesting the tool call"),
-		attempt?.trigger === "tool_result" && vscode.l10n.t("Returning the tool result"),
+		testProgress(attempt),
 		transportDetails(r),
 		attempt?.httpStatus && "HTTP " + attempt.httpStatus,
 		attempt?.stream?.terminal,
@@ -208,6 +236,7 @@ export async function copyDiagnosticReport(record: RequestSummary, version: stri
 	if (request.cacheRequest) request.cacheRequest = safeCacheRequest(request.cacheRequest);
 	request.attempts = request.attempts.map((a) => ({
 		...a,
+		timeout: diagnosticTimeout(a),
 		transportDecision: diagnosticTransport(a.transportDecision),
 	}));
 	try {

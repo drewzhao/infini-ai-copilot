@@ -15,6 +15,9 @@ interface Part extends Location {
  * wire representation, not what the parser accepted or sent to VS Code. */
 export interface StreamSnapshot {
 	events: number;
+	/** Probe only. Elapsed time from this HTTP request to a complete SSE data event. */
+	firstEventMs?: number;
+	lastEventMs?: number;
 	readFailed?: boolean;
 	bytes: number;
 	malformed: number;
@@ -125,7 +128,10 @@ export class StreamDiagnostics {
 	private readonly indexes = new Set<number>();
 	private readonly counters: Record<string, number> = {};
 
-	constructor(private readonly transport: ModelTransport) {}
+	constructor(
+		private readonly transport: ModelTransport,
+		private readonly probeStartedAt?: number
+	) {}
 
 	readFailed() {
 		this.stats.readFailed = true;
@@ -133,6 +139,10 @@ export class StreamDiagnostics {
 	observe(data: string, event?: string): void {
 		const s = this.stats;
 		s.events++;
+		if (this.probeStartedAt !== undefined) {
+			s.lastEventMs = Math.max(0, Date.now() - this.probeStartedAt);
+			s.firstEventMs ??= s.lastEventMs;
+		}
 		try {
 			s.bytes += bytes(data);
 			const trimmed = data.trim();

@@ -69,6 +69,28 @@ describe("Local diagnostic archive", () => {
 		assert.equal((await second.prefixes(sample(2200)))?.comparison, "no_baseline");
 		assert.deepEqual(await first.load(), []);
 	});
+	it("preserves probe timeout evidence across windows without copying error text or SSE data", async () => {
+		const run = new RequestRun("model", "connection_test");
+		run.route("model", "vertex");
+		run.begin("connection_test");
+		const stream = run.headers(200, new Headers({ "x-request-id": "a".repeat(32) }))!;
+		stream.observe('{"candidates":[{"content":{"parts":[{"text":"private fragment"}]}}]}');
+		stream.observe('{"usageMetadata":{"promptTokenCount":20}}');
+		stream.readFailed();
+		const failed = run.finish(
+			Object.assign(new Error("private error"), { name: "RequestTimeoutError", timeoutMs: 30_000 })
+		);
+		const [attempt] = failed.attempts;
+		assert.deepEqual(attempt.timeout, { phase: "streaming", limitMs: 30_000 });
+		assert.ok(attempt.stream!.lastEventMs! >= attempt.stream!.firstEventMs!);
+		const expected = JSON.parse(JSON.stringify(failed));
+		Object.assign(attempt.timeout!, { raw: "private data", phase: "private" });
+		await open().add(failed);
+		const [restored] = await open().load();
+		assert.deepEqual(restored, expected);
+		assert.doesNotMatch(JSON.stringify(restored), /private/);
+	});
+
 	it("persists safe retry decisions, final outcome and trace IDs without provider error text", async () => {
 		const run = new RequestRun("model");
 		const error = Object.assign(new Error("private error"), { name: "RateLimitError" });

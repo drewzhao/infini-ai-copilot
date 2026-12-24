@@ -12,7 +12,7 @@ import {
 	type PromptCacheObservation,
 } from "./anthropic/cacheDiagnostics";
 import { withReplayLock } from "./replayFileLock";
-import { diagnosticThinking, diagnosticTransport, type RequestSummary } from "./requestDiagnostics";
+import { diagnosticThinking, diagnosticTimeout, diagnosticTransport, type RequestSummary } from "./requestDiagnostics";
 import type { StreamSnapshot } from "./streamDiagnostics";
 
 const RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
@@ -34,6 +34,7 @@ function pick<T, K extends keyof T>(source: T, ...keys: K[]): Pick<T, K> {
 function stream(s: StreamSnapshot): StreamSnapshot {
 	return {
 		...pick(s, "events", "readFailed", "bytes", "malformed", "calls", "hasToolCallId", "textBytes", "thoughtBytes"),
+		...pick(s, "firstEventMs", "lastEventMs"),
 		...pick(s, "finishReason", "terminal", "done", "truncated"),
 		...pick(s, "reasoningContent", "reasoningDetails", "encryptedContent", "summary", "thinking"),
 		...pick(s, "signature", "firstCallSignature", "signatureElsewhere", "firstOtherSignatureType"),
@@ -66,6 +67,7 @@ function snapshot(r: RequestSummary): RequestSummary {
 		attempts: r.attempts.map((a) => ({
 			...pick(a, "attempt", "trigger", "startedAt", "durationMs", "headersMs", "httpStatus", "trace"),
 			...pick(a, "errorCode", "retryDecision", "outcome"),
+			timeout: diagnosticTimeout(a),
 			transportDecision: diagnosticTransport(a.transportDecision),
 			stream: a.stream && stream(a.stream),
 			parsedGemini: a.parsedGemini && pick(a.parsedGemini, "calls", "firstCallSigned", "signatureElsewhere"),

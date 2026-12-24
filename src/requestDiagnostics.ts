@@ -75,12 +75,18 @@ export function diagnosticTransport(value?: TransportDecision): TransportDecisio
 	};
 }
 
+interface TestTimeout {
+	phase: "waiting_headers" | "response_body" | "waiting_first_event" | "streaming" | "after_terminal";
+	limitMs?: number;
+}
+
 interface Attempt {
 	attempt: number;
 	trigger: Trigger;
 	startedAt: string;
 	durationMs: number;
 	headersMs?: number;
+	timeout?: TestTimeout;
 	httpStatus?: number;
 	trace?: string;
 	stream?: StreamSnapshot;
@@ -90,6 +96,22 @@ interface Attempt {
 	transportDecision?: TransportDecision;
 	outcome: Outcome;
 }
+
+// Reconstruct the observed phase even for older saved failures. A timeout
+// before headers cannot tell us whether the provider received the request.
+export function diagnosticTimeout(attempt: Attempt, limitMs = attempt.timeout?.limitMs): TestTimeout | undefined {
+	if (attempt.errorCode !== "TIMEOUT" || !["connection_test", "tool_call", "tool_result"].includes(attempt.trigger))
+		return;
+	const { stream } = attempt;
+	let phase: TestTimeout["phase"];
+	if (attempt.httpStatus === undefined) phase = "waiting_headers";
+	else if (!stream) phase = "response_body";
+	else if (!stream.events) phase = "waiting_first_event";
+	else if (stream.terminal || stream.done) phase = "after_terminal";
+	else phase = "streaming";
+	return { phase, ...(limitMs !== undefined && Number.isSafeInteger(limitMs) && limitMs > 0 && { limitMs }) };
+}
+
 type Totals = {
 	requests: number;
 	inputTokens: number;
@@ -344,7 +366,10 @@ export class RequestRun {
 		// A status-only test does not consume a stream or verify a finish event.
 		if (attempt.trigger === "connection_test" && this.summary.protocol !== "vertex") return;
 		if (status >= 200 && status < 300 && this.summary.protocol) {
-			this.metrics = new StreamDiagnostics(this.summary.protocol);
+			this.metrics = new StreamDiagnostics(
+				this.summary.protocol,
+				this.summary.kind === "chat" ? undefined : this.start
+			);
 			return this.metrics;
 		}
 	}
@@ -383,13 +408,17 @@ export class RequestRun {
 			: this.delivery.uncertain
 				? "DELIVERY_UNCERTAIN"
 				: classify(error, this.wire);
-		this.close();
+		this.close(error);
 	}
-	private close() {
+	private close(error?: unknown) {
 		const a = this.current;
 		if (!a) return;
 		a.durationMs = Date.now() - this.start;
 		a.stream = this.wire;
+		if (a.errorCode === "TIMEOUT") {
+			const limit = error instanceof Error && "timeoutMs" in error ? error.timeoutMs : undefined;
+			a.timeout = diagnosticTimeout(a, typeof limit === "number" ? limit : undefined);
+		}
 		if (a.outcome === "completed" && this.outputLimited) this.incomplete();
 		if (a.outcome === "completed" && this.summary.outcome === "incomplete") {
 			a.outcome = "incomplete";

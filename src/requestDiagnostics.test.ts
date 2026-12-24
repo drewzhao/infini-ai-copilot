@@ -95,6 +95,56 @@ function failure() {
 }
 
 describe("Window request diagnostics", () => {
+	it("explains a probe timeout in old failure history without assuming a deadline or a server trace", async () => {
+		const { report, writes } = setup();
+		const run = new RequestRun("kimi-k3.1-pro", "tool_test");
+		run.route("kimi-k3.1-pro", "openai");
+		run.begin("tool_call");
+		const old = run.finish(Object.assign(new Error("private"), { name: "RequestTimeoutError" }));
+		delete old.attempts[0].timeout;
+		const text = report.requestLines({ failures: [old], recent: [] }).join("\n");
+		assert.match(text, /Requesting the tool call.*No HTTP response headers/);
+		assert.doesNotMatch(text, /seconds|Returning the tool result/);
+		await report.copyDiagnosticReport(old, "0.7.6");
+		const [attempt] = JSON.parse(writes[0]).request.attempts;
+		assert.deepEqual(attempt.timeout, { phase: "waiting_headers" });
+		assert.equal(attempt.trace, undefined);
+		assert.equal(old.attempts[0].timeout, undefined);
+	});
+
+	it("reports the last test step and its own deadline, with no timing on a cancelled or regular chat request", async () => {
+		const { report, writes } = setup();
+		const error = Object.assign(new Error("private"), { name: "RequestTimeoutError", timeoutMs: 30_000 });
+		const run = new RequestRun("model", "tool_test");
+		run.route("model", "anthropic");
+		run.begin("tool_call");
+		run.headers(200, new Headers())!.observe('{"type":"message_stop"}');
+		run.begin("tool_result");
+		run.headers(200, new Headers());
+		const record = run.finish(error);
+		const last = record.attempts[1];
+		assert.deepEqual(last.timeout, { phase: "waiting_first_event", limitMs: 30_000 });
+		Object.assign(last.timeout!, { phase: "private", raw: "private body" });
+		const text = report.requestLines({ failures: [record], recent: [] }).join("\n");
+		assert.match(text, /Returning the tool result.*30 seconds.*no complete streaming event/);
+		await report.copyDiagnosticReport(record, "0.7.6");
+		assert.doesNotMatch(writes[0] + text, /private/);
+		assert.deepEqual(JSON.parse(writes[0]).request.attempts[1].timeout, {
+			phase: "waiting_first_event",
+			limitMs: 30_000,
+		});
+		for (const kind of ["chat", "connection_test"] as const) {
+			const other = new RequestRun("model", kind);
+			other.route("model", "openai");
+			other.begin(kind === "chat" ? "initial" : kind);
+			other.headers(200, new Headers())?.observe("[DONE]");
+			const [attempt] = other.finish(error, kind === "connection_test").attempts;
+			assert.equal(attempt.errorCode, kind === "chat" ? "TIMEOUT" : "CANCELLED");
+			assert.equal(attempt.timeout, undefined);
+			assert.equal(attempt.stream?.firstEventMs, undefined);
+		}
+	});
+
 	it("keeps each trace and the retry decision when a rate-limited request succeeds", async () => {
 		const { history, report, select, writes } = setup();
 		const run = new RequestRun("model");
