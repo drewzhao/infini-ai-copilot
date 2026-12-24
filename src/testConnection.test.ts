@@ -96,6 +96,7 @@ describe("Test Model Connection", () => {
 		Module._load = (id: string, ...args: unknown[]) => (id === "vscode" ? vscode : originalLoad(id, ...args));
 		for (const path of [
 			"./testConnection",
+			"./requestReport",
 			"./toolProbe",
 			"./responses/responsesApi",
 			"./openai/openaiApi",
@@ -445,6 +446,15 @@ describe("Test Model Connection", () => {
 		assert.doesNotMatch(JSON.stringify([f.ui, f.logs, f.history()]), /sk-first|private.test|sensitive raw body/);
 	});
 
+	it("keeps the 429 status and shows quota guidance without automatic probes", async () => {
+		const f = fixture();
+		f.add("sk-first");
+		f.server.reply = () => Response.json({ error: { code: "insufficient_quota" } }, { status: 429 });
+		await f.run();
+		assert.equal(f.sent.length, 1);
+		assert.match(f.ui.errors.at(-1)!, /HTTP 429.*quota/);
+	});
+
 	it("copies the failed test selected in its notification even when a newer request has completed", async () => {
 		const f = fixture();
 		f.add("sk-first");
@@ -699,6 +709,31 @@ describe("Test Model Connection", () => {
 		assert.doesNotMatch(JSON.stringify([f.ui, f.logs, f.history()]), /private-|sk-test|read_file/);
 	});
 
+	it("keeps the 429 diagnosis on either tool probe request without retrying or disclosing the error", async () => {
+		const f = toolTest("openai");
+		f.ui.onError = async (actions) => actions.find((action) => action === "Copy Diagnostic Report");
+		f.server.reply = () =>
+			Response.json({ error: { code: "insufficient_funds", message: "private-hint" } }, { status: 429 });
+		await f.run();
+		assert.equal(f.sent.length, 1);
+		assert.match(f.ui.errors[0], /HTTP 429.*balance and quota/);
+		f.server.reply = () =>
+			f.sent.length === 2
+				? probes.openai.first()
+				: Response.json({ error: { message: "Private-hint: quota exceeded, resets in one minute" } }, { status: 429 });
+		await f.run();
+		assert.equal(f.sent.length, 3);
+		assert.match(f.ui.errors[1], /HTTP 429.*Rate limit/);
+		assert.deepEqual(
+			f.copied.map((r) => [r.errorCode, r.attempts.at(-1)?.trigger, r.attempts.at(-1)?.httpStatus]),
+			[
+				["HTTP", "tool_call", 429],
+				["HTTP", "tool_result", 429],
+			]
+		);
+		assert.doesNotMatch(JSON.stringify([f.ui, f.logs, f.copied]), /private-|insufficient_funds|sk-test/i);
+	});
+
 	it("refuses a wrong result, a second tool call, or HTTP rejection and never sends a third request", async () => {
 		const f = toolTest("responses");
 		f.ui.onError = async (actions) => actions.find((action) => action === "Copy Diagnostic Report");
@@ -771,7 +806,7 @@ describe("Test Model Connection", () => {
 		assert.match(f.ui.errors[0], /valid test tool call/);
 	});
 
-	it("limits each Gemini tool request to 60 seconds and other probes to 30, with no timeout retries", async () => {
+	async function withProbeDeadlines(test: (deadlines: number[]) => Promise<void>) {
 		const schedule = globalThis.setTimeout;
 		const deadlines: number[] = [];
 		try {
@@ -783,6 +818,64 @@ describe("Test Model Connection", () => {
 				}
 				return schedule(callback, ms);
 			}, schedule);
+			await test(deadlines);
+		} finally {
+			globalThis.setTimeout = schedule;
+		}
+	}
+
+	it("identifies the first tool request stalling before headers, during SSE or while reading a 429", async () => {
+		await withProbeDeadlines(async (deadlines) => {
+			const cases = [
+				["waiting_headers", undefined, /No HTTP response headers/],
+				["waiting_first_event", ": heartbeat\n\ndata: {", /no complete streaming event/],
+				["streaming", 'data: {"choices":[{"delta":{"reasoning_content":"private-thought"}}]}\n\n', /stream started/],
+				["after_terminal", "data: [DONE]\n\n", /end marker/],
+				["response_body", '{"error":"private-error', /HTTP 429.*reading the response/],
+			] as const;
+			for (const [phase, partial, notice] of cases) {
+				const f = toolTest("openai");
+				f.ui.onError = async (actions) => actions.find((action) => action === "Copy Diagnostic Report");
+				globalThis.fetch = async (_, init) => {
+					const signal = init!.signal!;
+					if (partial === undefined)
+						return new Promise<Response>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)));
+					const stream = new ReadableStream({
+						start(controller) {
+							controller.enqueue(new TextEncoder().encode(partial));
+							signal.addEventListener("abort", () => controller.error(signal.reason));
+						},
+					});
+					return new Response(stream, {
+						status: phase === "response_body" ? 429 : 200,
+						headers: { "x-request-id": "req_abcdef0123456789" },
+					});
+				};
+				await f.run();
+				const [report] = f.copied;
+				assert.equal(report.attempts.length, 1);
+				const [attempt] = report.attempts;
+				assert.equal(attempt.trigger, "tool_call");
+				assert.equal(attempt.errorCode, "TIMEOUT");
+				assert.deepEqual(attempt.timeout, { phase, limitMs: 30_000 });
+				assert.equal(attempt.trace, partial === undefined ? undefined : "x-request-id=req_abcdef0123456789");
+				assert.equal(attempt.headersMs === undefined, partial === undefined);
+				const observed = phase === "streaming" || phase === "after_terminal";
+				assert.equal(attempt.stream?.firstEventMs !== undefined, observed);
+				assert.equal(attempt.stream?.lastEventMs, attempt.stream?.firstEventMs);
+				assert.match(f.ui.errors[0], /Requesting the tool call.*30 seconds.*No request was retried/);
+				assert.match(f.ui.errors[0], notice);
+				assert.doesNotMatch(JSON.stringify([f.ui, f.logs, report]), /private-|sk-test|example.test/);
+			}
+			assert.deepEqual(
+				deadlines,
+				cases.map(() => 30_000)
+			);
+		});
+	});
+
+	it("limits each Gemini tool request to 60 seconds and other probes to 30, with no timeout retries", async () => {
+		await withProbeDeadlines(async (deadlines) => {
 			for (const transport of ["vertex", "responses"] as const) {
 				const f = toolTest(transport);
 				let count = 0;
@@ -816,6 +909,14 @@ describe("Test Model Connection", () => {
 				assert.equal(recent.length, 1);
 				assert.equal(failures[0].errorCode, "TIMEOUT");
 				assert.equal(failures[0].usage.retries.requests, 0);
+				assert.match(f.ui.errors[0], /Returning the tool result/);
+				assert.equal(failures[0].attempts[0].timeout, undefined);
+				assert.deepEqual(
+					failures[0].attempts[1].timeout,
+					transport === "vertex"
+						? { phase: "streaming", limitMs: 60_000 }
+						: { phase: "waiting_headers", limitMs: 30_000 }
+				);
 				assert.deepEqual(
 					failures[0].attempts.map((a) => [a.trigger, a.httpStatus, a.outcome, a.errorCode]),
 					[
@@ -831,9 +932,7 @@ describe("Test Model Connection", () => {
 				assert.doesNotMatch(JSON.stringify([f.ui, f.logs, failures]), /private-|sk-test/);
 			}
 			assert.deepEqual(deadlines, [60_000, 60_000, 30_000, 30_000]);
-		} finally {
-			globalThis.setTimeout = schedule;
-		}
+		});
 	});
 
 	it("honors cancellation between steps and stale model selections", async () => {

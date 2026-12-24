@@ -1,7 +1,8 @@
 import * as vscode from "vscode";
 
 import type { GenStudioChatModelProvider, GenStudioModelDescription } from "./provider";
-import { RequestRun } from "./requestDiagnostics";
+import { RequestRun, type RequestSummary } from "./requestDiagnostics";
+import { testProgress } from "./requestReport";
 import { ToolProbeError } from "./toolProbe";
 import { HttpError, RequestTimeoutError, sanitizeForLog, StreamParseError } from "./utils";
 import { formatTransport } from "./views/formatTransport";
@@ -78,19 +79,19 @@ async function selectTarget(
 	return pick && models[picks.indexOf(pick)];
 }
 
-function advice(status: number): string {
+function advice({ status, quota }: HttpError): string {
 	if (status === 401 || status === 403)
 		return vscode.l10n.t("Check the API key and model permissions for this provider.");
-	if (status === 402) return vscode.l10n.t("Check your account balance and quota.");
+	if (quota) return vscode.l10n.t("Check your account balance and quota.");
 	if (status === 429) return vscode.l10n.t("Rate limit reached. Wait before trying again.");
 	if (status >= 500) return vscode.l10n.t("The service is unavailable. Try again later.");
 	return vscode.l10n.t("Check the model ID, protocol and provider address.");
 }
 
 // Transport errors can contain credentials, custom URLs or raw provider responses.
-function failureMessage(error: unknown, target: string): string {
+function failureMessage(error: unknown, target: string, report: RequestSummary): string {
 	if (error instanceof HttpError)
-		return vscode.l10n.t("Connection failed for {0} (HTTP {1}). {2}", target, error.status, advice(error.status));
+		return vscode.l10n.t("Connection failed for {0} (HTTP {1}). {2}", target, error.status, advice(error));
 	if (error instanceof ToolProbeError)
 		return error.failure === "signature"
 			? vscode.l10n.t("The test tool call is missing a required Gemini thought signature. No tool result was sent.")
@@ -103,8 +104,8 @@ function failureMessage(error: unknown, target: string): string {
 					);
 	if (error instanceof RequestTimeoutError)
 		return vscode.l10n.t(
-			"The test timed out after {0} seconds. No request was retried. Try again later.",
-			error.timeoutMs / 1000
+			"{0} No request was retried. Try again later.",
+			testProgress(report.attempts.at(-1)) ?? target
 		);
 	if (error instanceof StreamParseError)
 		return vscode.l10n.t(
@@ -187,7 +188,7 @@ export async function testModelConnection(provider: ConnectionProvider, node?: u
 				: vscode.l10n.t("Manage Models");
 			const auth = error instanceof HttpError && (error.status === 401 || error.status === 403);
 			const choice = await vscode.window.showErrorMessage(
-				failureMessage(error, target),
+				failureMessage(error, target, report),
 				...(auth ? [manage] : []),
 				copy
 			);

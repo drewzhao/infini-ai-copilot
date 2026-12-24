@@ -1,14 +1,13 @@
 # GenStudio Provider for Copilot
 
-[简体中文](README.zh.md) · [What’s new in 0.7.5](CHANGELOG.md) · 2026-12-23
+[简体中文](README.zh.md) · [What’s new in 0.7.6](CHANGELOG.md)
 
 Use your GenStudio API key to chat with a model in VS Code or ask an Agent to work with your project files.
 For [supported models](#thinking-mode), the extension can restore reasoning from replies and tool calls when
 you reopen the same chat after restarting VS Code. No system environment variables are required.
 
-**New in 0.7.5** · For chats using Anthropic Messages, **GenStudio: Show Diagnostics** explains
-how a new chat can already have a cache hit. **GenStudio: Copy Diagnostic Report** now includes
-[where the extension placed cache breakpoints](#review-or-remove-local-usage-records).
+**New in 0.7.6** · When the service limits your request rate, GenStudio shows the wait
+and next attempt number. You can [cancel the retry or check its outcome](#handle-a-rate-limit).
 
 See [upgrade instructions](#upgrade-from-an-older-version) for existing installations.
 
@@ -193,7 +192,7 @@ selection rules. To use multiple gateways, [add a deployment](#add-a-deployment-
   `deepseek-v3.2-thinking`, `mimo-v2*`, `glm-5*`, `glm-4.7*`, and `minimax*`.
   On GenStudio Cloud, the Claude and Qwen4 Max models in the replay table below work without extra patterns.
 - `genstudio.thinkingReplayStore` controls local reasoning history. The default `"localEncrypted"` encrypts each record in `thinking-replay-v3.jsonl` with AES-256-GCM using a key derived from a secret in VS Code SecretStorage. If key storage is unavailable, the extension uses memory only. Each cache retains up to 2,000 entries or 16 MB for up to seven days. On upgrade, the extension removes old unencrypted caches in the active storage directory. Previous `"localPlaintext"` settings use encrypted storage.
-- `genstudio.retry`: Retry policy for retryable network and HTTP failures.
+- `genstudio.retry` controls [automatic retries](#handle-a-rate-limit) for chat requests.
 
 Model visibility has two independent layers:
 
@@ -442,6 +441,29 @@ start the test from the model row for the intended group.
 
 **Test Connection** checks HTTP acceptance. For Gemini it also checks for a complete streamed text reply.
 A tool test checks one round trip. It cannot confirm that Agent has permission to run a particular tool.
+
+If a test times out, the notification tells you which request timed out and how far it got.
+Each request has its own 30-second limit (60 seconds for a native Gemini tool test). Tests never
+retry automatically. Select **Copy Diagnostic Report** to check the HTTP status, trace ID and
+stream timing when available. A timeout before headers leaves no server trace ID in the report.
+
+### Handle a rate limit
+
+If a chat request returns HTTP 429, the extension checks the provider’s error code and type first.
+When a quota message says the limit will reset shortly, the extension can retry before a reply starts.
+Select **Cancel** in the notification to stop waiting. If the service reports insufficient funds or
+exhausted credit, check your account before trying again. To see each attempt and its trace ID, run
+**GenStudio: Copy Diagnostic Report**.
+
+By default, `genstudio.retry.max_attempts` includes the first request and allows three attempts in total.
+The extension honors a positive `retry-after-ms` or `Retry-After`, in that order. It stops if the requested
+wait exceeds 10 seconds. Without a usable hint, waits start at `interval_ms` (1,000 ms) and double
+with ±10% jitter, up to 10 seconds by default. Set `genstudio.retry.enabled` to `false` to disable these retries.
+
+Copilot can call the provider again after a failure. Within one extension host, GenStudio skips up to
+five identical callbacks in the same identified chat for up to 30 seconds. This can also affect an immediate
+manual retry. If that happens, wait 30 seconds and send the message again. A reply that stops after
+streaming starts needs [separate troubleshooting](#investigate-an-interrupted-reply).
 
 ### Investigate an interrupted reply
 

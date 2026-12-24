@@ -2,6 +2,8 @@ import * as vscode from "vscode";
 import { safeCacheRequest } from "./anthropic/cacheDiagnostics";
 import {
 	diagnosticThinking,
+	diagnosticTimeout,
+	diagnosticTransport,
 	type RequestHistory,
 	type RequestSummary,
 	type ThinkingDiagnostic,
@@ -137,13 +139,57 @@ export function formatThinkingDiagnostic(value: ThinkingDiagnostic, model?: stri
 		.join(" · ");
 }
 
+function transportDetails(r: RequestSummary) {
+	const last = diagnosticTransport(r.attempts.at(-1)?.transportDecision);
+	const first = r.attempts.find((a) => a.transportDecision?.action === "retry");
+	let result: string | undefined;
+	if (r.outcome === "completed" && first) result = vscode.l10n.t("Completed after retry");
+	else if (last?.reason === "quota") result = vscode.l10n.t("Quota exhausted");
+	else if (last?.action === "exhausted") result = vscode.l10n.t("Retry limit reached");
+	else if (last?.action === "delay_too_long") result = vscode.l10n.t("Requested wait exceeds the retry limit");
+	else if (last?.action === "cancelled") result = vscode.l10n.t("Retry cancelled");
+	else if (last?.action === "disabled") result = vscode.l10n.t("Retries disabled");
+	if (!first && !result) return;
+	return [first && (first.httpStatus ? "HTTP " + first.httpStatus : first.errorCode), result]
+		.filter(Boolean)
+		.join(" → ");
+}
+
+// Use the failed HTTP request's deadline. A tool test can include two
+// independent deadlines and the first response can already be complete.
+export function testProgress(attempt?: RequestSummary["attempts"][number]) {
+	if (!attempt) return "";
+	const step =
+		attempt.trigger === "tool_call"
+			? vscode.l10n.t("Requesting the tool call")
+			: attempt.trigger === "tool_result"
+				? vscode.l10n.t("Returning the tool result")
+				: undefined;
+	const timeout = diagnosticTimeout(attempt);
+	if (!timeout) return step;
+	const phase = {
+		waiting_headers: vscode.l10n.t("No HTTP response headers received."),
+		response_body: vscode.l10n.t(
+			"Received HTTP {0} but did not finish reading the response.",
+			attempt.httpStatus ?? "?"
+		),
+		waiting_first_event: vscode.l10n.t("Received HTTP headers but no complete streaming event."),
+		streaming: vscode.l10n.t("The response stream started but did not finish in time."),
+		after_terminal: vscode.l10n.t("Received an end marker but the request did not finish in time."),
+	}[timeout.phase];
+	const detail = timeout.limitMs
+		? vscode.l10n.t("Timed out after {0} seconds. {1}", timeout.limitMs / 1000, phase)
+		: phase;
+	return [step ?? vscode.l10n.t("Test Connection"), detail].join(" · ");
+}
+
 function details(r: RequestSummary) {
 	const attempt = r.attempts.at(-1);
 	const count = (u: RequestSummary["usage"]["all"]) =>
 		[u.inputTokens + (u.missingInput ? "+?" : ""), u.outputTokens + (u.missingOutput ? "+?" : "")].join("/");
 	return [
-		attempt?.trigger === "tool_call" && vscode.l10n.t("Requesting the tool call"),
-		attempt?.trigger === "tool_result" && vscode.l10n.t("Returning the tool result"),
+		testProgress(attempt),
+		transportDetails(r),
 		attempt?.httpStatus && "HTTP " + attempt.httpStatus,
 		attempt?.stream?.terminal,
 		r.thinking && formatThinkingDiagnostic(r.thinking, r.model),
@@ -188,6 +234,11 @@ export async function copyDiagnosticReport(record: RequestSummary, version: stri
 	const { extensionVersion = version, vscodeVersion = vscode.version, ...request } = record;
 	if (request.thinking) request.thinking = diagnosticThinking(request.thinking, request.model);
 	if (request.cacheRequest) request.cacheRequest = safeCacheRequest(request.cacheRequest);
+	request.attempts = request.attempts.map((a) => ({
+		...a,
+		timeout: diagnosticTimeout(a),
+		transportDecision: diagnosticTransport(a.transportDecision),
+	}));
 	try {
 		await vscode.env.clipboard.writeText(JSON.stringify({ extensionVersion, vscodeVersion, request }, null, 2));
 	} catch {

@@ -10,7 +10,7 @@ import type { RequestRun } from "./requestDiagnostics";
 import { buildResponsesRequest, processResponsesStream } from "./responses/responsesApi";
 import { observeSse } from "./sse";
 import { ThinkingReplayStore } from "./thinkingReplayStore";
-import { fetchWithCancellationAndTimeout, ProviderProtocolError } from "./utils";
+import { fetchWithCancellationAndTimeout, HttpError, ProviderProtocolError, readHttpErrorResponse } from "./utils";
 import { vertexCodec, vertexContents } from "./vertex/codec";
 import { GeminiSignatureError, VertexApi } from "./vertex/vertexApi";
 import { isNativeGeminiModel } from "./vertex/vertexOptions";
@@ -267,13 +267,14 @@ export async function runToolProbe(
 			async (response) => {
 				try {
 					const metrics = run.headers(response.status, response.headers);
+					if (response.status === 429) throw await readHttpErrorResponse(response, true);
 					if (!response.ok) return response.status;
 					if (!response.body) throw new ToolProbeError(first ? "call" : "result");
 					if (metrics) observeSse(response.body, metrics);
 					const next = await parseReply(policy, body, response.body, token, code, first, run);
 					return next ?? response.status;
 				} catch (error) {
-					if (error instanceof ToolProbeError) throw error;
+					if (error instanceof HttpError || error instanceof ToolProbeError) throw error;
 					if (first && error instanceof GeminiSignatureError) throw new ToolProbeError("signature");
 					throw new ToolProbeError(first ? "call" : "result");
 				} finally {

@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { BridgeRetries, RepeatedBridgeFailure } from "./bridgeRetries";
 import { canonicalResponsesMessage } from "./responses/codec";
 import { defaultProfile, isCloudProfile, type ProviderProfile } from "./providerProfile";
 import { sameDeployment, type Deployments } from "./deployments";
@@ -396,6 +397,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	private readonly replayStatus = new ReplayDiagnostics();
 	private readonly rejectedEmptySignatures = new RejectedEmptySignatures();
 	private readonly requests = new RequestHistory();
+	private readonly bridgeRetries = new BridgeRetries();
+	private readonly bridgeCalls = new WeakMap<RequestRun, { group: string; key?: string }>();
 	private messagesCache = new MessagesCacheTracker();
 	resetCacheComparison() {
 		this.messagesCache = new MessagesCacheTracker();
@@ -461,6 +464,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	dispose(): void {
 		this.cancelAllModelDiscoveries();
 		this.rejectedEmptySignatures.clear();
+		this.bridgeRetries.clear();
 		this._onDidChange.dispose();
 		this._onDidConsumeUsage.dispose();
 	}
@@ -483,6 +487,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	}
 
 	refreshModels(): void {
+		this.bridgeRetries.clear();
 		this.cancelAllModelDiscoveries();
 		this._cacheByKey.clear();
 		this._lastGoodCacheByKey.clear();
@@ -638,6 +643,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const binding = this._modelCredentials.get(model);
 		const run = new RequestRun(binding?.modelId ?? model.id);
 		const streamedProgress = this.createTrackingProgress(run, progress);
+		// The BYOK bridge sets this hint. Only a session-scoped POST can qualify.
+		if (binding && options.modelOptions?._enableThinking === true) this.bridgeCalls.set(run, { group: binding.name });
 		let failure: unknown;
 
 		try {
@@ -731,23 +738,42 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			failure = err ?? new Error();
 			throw err;
 		} finally {
-			this._lastRequestTime = Date.now();
-			const cancelled = token.isCancellationRequested || failure instanceof vscode.CancellationError;
-			const report = run.finish(failure, cancelled);
-			this.recordRequest(report);
-			if (report.outcome === "failed" || report.outcome === "incomplete") {
-				void showRecoveryError(report, this.extensionVersion)
-					.then((shown) => {
-						if (!shown)
-							return surfaceActionableError(failure, {
-								copyDiagnosticReport: () => this.copyDiagnosticReport(report),
-								modelId: model.id,
-								providerGroup: binding?.name,
-								dashboardUrl: binding?.profile?.dashboard ?? this.dashboardUrl,
-								managed: !!binding?.profile,
-							});
-					})
-					.catch(() => logWarn(this.output, "Could not display request diagnostics."));
+			if (failure instanceof RepeatedBridgeFailure) {
+				// No gateway request was made. Keep the original diagnostics and notification.
+				logInfo(
+					this.output,
+					`Suppressed duplicate Copilot retry id=${run.id} original=${failure.previous.id} remaining=${failure.previous.remaining}`
+				);
+			} else {
+				this._lastRequestTime = Date.now();
+				const cancelled = token.isCancellationRequested || failure instanceof vscode.CancellationError;
+				const report = run.finish(failure, cancelled);
+				const key = this.bridgeCalls.get(run)?.key;
+				const last = report.attempts.at(-1);
+				if (
+					key &&
+					last?.transportDecision &&
+					(report.outcome === "failed" || cancelled) &&
+					report.delivery.firstOutputMs === undefined &&
+					!report.delivery.uncertain
+				) {
+					this.bridgeRetries.remember(key, run.id, last.httpStatus, cancelled);
+				}
+				this.recordRequest(report);
+				if (report.outcome === "failed" || report.outcome === "incomplete") {
+					void showRecoveryError(report, this.extensionVersion)
+						.then((shown) => {
+							if (!shown)
+								return surfaceActionableError(failure, {
+									copyDiagnosticReport: () => this.copyDiagnosticReport(report),
+									modelId: model.id,
+									providerGroup: binding?.name,
+									dashboardUrl: binding?.profile?.dashboard ?? this.dashboardUrl,
+									managed: !!binding?.profile,
+								});
+						})
+						.catch(() => logWarn(this.output, "Could not display request diagnostics."));
+				}
 			}
 		}
 	}
@@ -913,6 +939,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				async (response) => {
 					try {
 						const metrics = run.headers(response.status, response.headers);
+						if (response.status === 429) throw await readHttpErrorResponse(response, true);
 						if (route.transport === "vertex" && response.ok) {
 							// An endpoint can return HTTP 200 with an empty body or a
 							// JSON array. Require the same valid SSE reply as a chat.
@@ -2139,6 +2166,14 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		token: CancellationToken,
 		trigger: "initial" | "signature_retry" | "empty_text_retry" | "continuation" | "resume" = "initial"
 	): Promise<Response> {
+		// Build once. Backoff must not regenerate a tool id, update timestamps or
+		// re-run SDK conversion on already accepted tool results.
+		const payload = JSON.stringify(body);
+		const bridge = this.bridgeCalls.get(run);
+		if (bridge && trigger === "initial") {
+			bridge.key = this.bridgeRetries.key(bridge.group, url, headers, payload);
+			if (bridge.key) this.bridgeRetries.check(bridge.key);
+		}
 		const retry = createRetryConfig();
 		if (trigger === "signature_retry") retry.enabled = false;
 		if (trigger === "empty_text_retry") retry.max_attempts = Math.max(1, (retry.max_attempts ?? 1) - run.attemptCount);
@@ -2155,7 +2190,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 							method: "POST",
 							redirect: "error",
 							headers,
-							body: JSON.stringify(body),
+							body: payload,
 						},
 						token
 					);
@@ -2181,7 +2216,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			},
 			retry,
 			token,
-			this.output
+			this.output,
+			(decision) => run.transportDecision(decision)
 		);
 	}
 
@@ -2412,7 +2448,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					this.ensureBackgroundDiscovery(group.apiKey, key, group.profile);
 				}
 			},
-			Math.max(0, retryAt - Date.now())
+			Math.min(2_147_483_647, Math.max(0, retryAt - Date.now()))
 		);
 		(timer as ReturnType<typeof setTimeout> & { unref?: () => void }).unref?.();
 		this._modelDiscoveryRetryTimers.set(key, timer);

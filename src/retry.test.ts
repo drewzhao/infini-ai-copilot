@@ -86,6 +86,20 @@ describe("retry configuration", () => {
 		assert.equal(attempts, 3);
 	});
 
+	it("keeps opaque continuation details private while recognizing quota and wait hints", async () => {
+		const utils = loadUtils({});
+		const error = await utils.readHttpErrorResponse(
+			Response.json(
+				{ error: { code: "insufficient_quota", message: "private token echo" } },
+				{ status: 429, headers: { "retry-after-ms": "2100", "retry-after": "9" } }
+			),
+			true
+		);
+		assert.equal(error.retryAfterMs, 2100);
+		assert.equal(error.retrySource, "retry-after-ms");
+		assert.equal(error.quota, true);
+		assert.doesNotMatch(error.message + JSON.stringify(error), /private|insufficient_quota/);
+	});
 	it("does not retry non-retryable HTTP errors", async () => {
 		const utils = loadUtils({
 			"genstudio.retry": {

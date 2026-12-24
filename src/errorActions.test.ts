@@ -78,6 +78,18 @@ describe("GenStudio actionable error classification", () => {
 		assert.equal(actions.categorizeError(error)?.category, "auth");
 	});
 
+	it("shows account guidance for an exhausted 429 even when the text includes API key", async () => {
+		const { actions, utils, notifications } = loadErrorActions();
+		const error = new utils.RateLimitError("Too Many Requests", "API key insufficient_quota");
+		assert.equal(actions.categorizeError(error)?.category, "quota");
+		await actions.surfaceActionableError(error);
+		assert.match(notifications[0].message, /quota/);
+		assert.doesNotMatch(notifications[0].message, /insufficient_quota/);
+		const wait = new utils.RateLimitError("Too Many Requests", "requests per minute", 60000);
+		await actions.surfaceActionableError(wait);
+		assert.match(notifications[1].message, /60s/);
+	});
+
 	it("keeps an unrelated 503 in the server category", () => {
 		const { actions, utils } = loadErrorActions();
 		const error = new utils.HttpError(503, "Service Unavailable", "upstream unavailable");

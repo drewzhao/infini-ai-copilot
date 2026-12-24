@@ -4,6 +4,16 @@ import { defaultProfile } from "./providerProfile";
 import { getGenStudioConfiguration } from "./brandConfiguration";
 import * as vscode from "vscode";
 import { RetryConfig } from "./types";
+import type { TransportDecision } from "./requestDiagnostics";
+import {
+	attemptLimit,
+	DEFAULT_ATTEMPTS,
+	exhaustedQuota,
+	INITIAL_DELAY_MS,
+	retryHint,
+	transportPolicy,
+	type WaitSource,
+} from "./transportRetry";
 import { OpenAIFunctionToolDef } from "./openai/openaiTypes";
 import { normalizeGenStudioModelsResponse, type NormalizedGenStudioModelsResponse } from "./modelDiscovery";
 import type { RequiredToolChoiceControl } from "./reasoningDialect";
@@ -16,7 +26,9 @@ export class HttpError extends Error {
 		readonly statusText: string,
 		readonly body: string,
 		readonly retryAfterMs?: number,
-		readonly traceContext?: string
+		readonly traceContext?: string,
+		readonly retrySource?: WaitSource,
+		readonly quota = exhaustedQuota(status, body)
 	) {
 		super(`HTTP ${status} ${statusText}${body ? `: ${body}` : ""}${traceContext ? ` [${traceContext}]` : ""}`);
 		this.name = "HttpError";
@@ -24,8 +36,15 @@ export class HttpError extends Error {
 }
 
 export class RateLimitError extends HttpError {
-	constructor(statusText: string, body: string, retryAfterMs?: number, traceContext?: string) {
-		super(429, statusText, body, retryAfterMs, traceContext);
+	constructor(
+		statusText: string,
+		body: string,
+		retryAfterMs?: number,
+		traceContext?: string,
+		source?: WaitSource,
+		quota?: boolean
+	) {
+		super(429, statusText, body, retryAfterMs, traceContext, source, quota);
 		this.name = "RateLimitError";
 	}
 }
@@ -108,21 +127,6 @@ export function sanitizeForLog(value: string, maxLength = 800): string {
 		.slice(0, maxLength);
 }
 
-function retryAfterToMs(value: string | null): number | undefined {
-	if (!value) {
-		return undefined;
-	}
-	const seconds = Number(value);
-	if (Number.isFinite(seconds)) {
-		return Math.max(0, seconds * 1000);
-	}
-	const date = Date.parse(value);
-	if (Number.isFinite(date)) {
-		return Math.max(0, date - Date.now());
-	}
-	return undefined;
-}
-
 function endpointForLog(url: string): string {
 	try {
 		const parsed = new URL(url);
@@ -134,19 +138,24 @@ function endpointForLog(url: string): string {
 
 export async function readHttpErrorResponse(response: Response, omitBody = false): Promise<HttpError> {
 	let body = "";
+	let quota = response.status === 402;
 	try {
-		if (omitBody) await response.body?.cancel();
-		else body = sanitizeForLog(await response.text());
+		if (omitBody && response.status !== 429) await response.body?.cancel();
+		else {
+			const raw = await response.text();
+			quota = exhaustedQuota(response.status, raw);
+			if (!omitBody) body = sanitizeForLog(raw);
+		}
 	} catch {
 		body = "";
 	}
-	const retryAfterMs = retryAfterToMs(response.headers.get("retry-after"));
+	const wait = retryHint(response.headers);
 	const traceContext = formatGatewayTraceContext(response.headers);
 	const statusText = omitBody ? "Request failed" : response.statusText;
 	if (response.status === 429) {
-		return new RateLimitError(statusText, body, retryAfterMs, traceContext || undefined);
+		return new RateLimitError(statusText, body, wait?.ms, traceContext || undefined, wait?.source, quota);
 	}
-	return new HttpError(response.status, statusText, body, retryAfterMs, traceContext || undefined);
+	return new HttpError(response.status, statusText, body, wait?.ms, traceContext || undefined, wait?.source, quota);
 }
 
 export async function cancellableDelay(ms: number, token: vscode.CancellationToken): Promise<void> {
@@ -458,76 +467,72 @@ export function createRetryConfig(): RetryConfig {
 	const config = getGenStudioConfiguration(vscode.workspace);
 	const retryConfig = config.get<RetryConfig>("retry", {
 		enabled: true,
-		max_attempts: RETRY_MAX_ATTEMPTS,
-		interval_ms: RETRY_INTERVAL_MS,
+		max_attempts: DEFAULT_ATTEMPTS,
+		interval_ms: INITIAL_DELAY_MS,
 	});
 
 	return {
 		enabled: retryConfig.enabled ?? true,
-		max_attempts: retryConfig.max_attempts ?? RETRY_MAX_ATTEMPTS,
-		interval_ms: retryConfig.interval_ms ?? RETRY_INTERVAL_MS,
+		max_attempts: retryConfig.max_attempts ?? DEFAULT_ATTEMPTS,
+		interval_ms: retryConfig.interval_ms ?? INITIAL_DELAY_MS,
 		status_codes: retryConfig.status_codes,
 	};
 }
 
-const RETRY_MAX_ATTEMPTS = 3;
-const RETRY_INTERVAL_MS = 1000;
+async function waitToRetry(
+	ms: number,
+	attempt: number,
+	max: number,
+	token: vscode.CancellationToken,
+	reason: TransportDecision["reason"]
+) {
+	if (!vscode.window?.withProgress) return cancellableDelay(ms, token);
+	const seconds = Math.ceil(ms / 100) / 10;
+	const title =
+		reason === "rate_limit"
+			? vscode.l10n.t("GenStudio rate limit reached. Retrying in {0}s (attempt {1}/{2}).", seconds, attempt, max)
+			: vscode.l10n.t("GenStudio request failed. Retrying in {0}s (attempt {1}/{2}).", seconds, attempt, max);
+	await vscode.window.withProgress(
+		{ location: vscode.ProgressLocation.Notification, title, cancellable: true },
+		async (_, cancel) => {
+			if (token.isCancellationRequested || cancel.isCancellationRequested) throw new vscode.CancellationError();
+			const linked = new vscode.CancellationTokenSource();
+			const listeners = [token, cancel].map((t) => t.onCancellationRequested(() => linked.cancel()));
+			try {
+				await cancellableDelay(ms, linked.token);
+			} finally {
+				for (const listener of listeners) listener.dispose();
+				linked.dispose();
+			}
+		}
+	);
+}
 
-// HTTP status codes that should trigger a retry.
-const RETRYABLE_STATUS_CODES = [408, 429, 500, 502, 503, 504];
-
-/**
- * Execute a function with retry logic for rate limiting.
- * @param fn The async function to execute
- * @param retryConfig Retry configuration
- * @returns Result of the function execution
- */
+// Only wrap the HTTP exchange up to acceptance. Never restart a streaming
+// parser, tool handoff, or history commit as part of a transport retry.
 export async function executeWithRetry<T>(
 	fn: (attempt: number) => Promise<T>,
-	retryConfig: RetryConfig,
+	config: RetryConfig,
 	token: vscode.CancellationToken,
-	output?: GenStudioLogger
+	output?: GenStudioLogger,
+	onDecision?: (decision: TransportDecision) => void
 ): Promise<T> {
-	if (!retryConfig.enabled) {
-		return await fn(1);
-	}
-
-	const maxAttempts = Math.max(1, retryConfig.max_attempts ?? RETRY_MAX_ATTEMPTS);
-	const intervalMs = retryConfig.interval_ms ?? RETRY_INTERVAL_MS;
-	// Merge user-configured status codes with default ones, removing duplicates
-	const retryableStatusCodes = retryConfig.status_codes
-		? [...new Set([...RETRYABLE_STATUS_CODES, ...retryConfig.status_codes])]
-		: RETRYABLE_STATUS_CODES;
-	let lastError: Error | undefined;
-
-	for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-		if (token.isCancellationRequested) {
-			throw new vscode.CancellationError();
-		}
+	const max = attemptLimit(config);
+	for (let attempt = 1; ; attempt++) {
+		if (token.isCancellationRequested) throw new vscode.CancellationError();
 		try {
 			return await fn(attempt);
 		} catch (error) {
-			lastError = error instanceof Error ? error : new Error(String(error));
-			if (lastError instanceof vscode.CancellationError) {
-				throw lastError;
-			}
-
-			const isNetworkError = lastError instanceof NetworkError;
-			const isRetryableError =
-				(lastError instanceof HttpError && retryableStatusCodes.includes(lastError.status)) || isNetworkError;
-
-			if (!isRetryableError || attempt >= maxAttempts) {
-				throw lastError;
-			}
-
-			const waitMs =
-				lastError instanceof HttpError && lastError.retryAfterMs !== undefined ? lastError.retryAfterMs : intervalMs;
-			logWarn(output, `Retryable error detected; retrying in ${waitMs}ms (attempt ${attempt}/${maxAttempts})`);
-
-			await cancellableDelay(waitMs, token);
+			if (token.isCancellationRequested) throw new vscode.CancellationError();
+			if (!(error instanceof HttpError || error instanceof NetworkError)) throw error;
+			const decision = transportPolicy(error instanceof HttpError ? error : {}, config, attempt);
+			onDecision?.(decision);
+			if (decision.action !== "retry" || decision.delayMs === undefined) throw error;
+			logWarn(
+				output,
+				`GenStudio retry reason=${decision.reason} source=${decision.source} waitMs=${decision.delayMs} nextAttempt=${attempt + 1}/${max}`
+			);
+			await waitToRetry(decision.delayMs, attempt + 1, max, token, decision.reason);
 		}
 	}
-
-	// This should never be reached, but TypeScript needs it
-	throw lastError || new Error("Retry failed");
 }

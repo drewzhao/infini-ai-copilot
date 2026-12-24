@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### 0.7.6
+
+- Identify which test request timed out and whether it reached the HTTP headers, the first
+  streaming event or the end marker. Diagnostic reports include per-request deadlines on
+  timeouts and the timing of the first and last observed streaming events for probes.
+- Distinguish rate limiting from exhausted credit on HTTP 429. Honor retry delays of up to
+  ten seconds, use exponential backoff with jitter when no valid delay is available,
+  and let users cancel the wait. The default remains three attempts including the first.
+- Check provider error codes and types before interpreting ambiguous quota messages.
+  Recognize temporary limits that reset, insufficient funds, low credit and usage limits.
+  Connection and tool tests show the same 429 guidance without retrying the probes.
+- Reuse the serialized request, including tool results and reasoning history, across transport
+  retries. Suppress repeated Copilot callbacks after a terminal failure in the same identified
+  chat and extension host for up to 30 seconds or five callbacks, whichever comes first.
+- Show the outcome of retries in diagnostics. Copied reports include per-attempt trace IDs
+  when available, the reason for retrying or stopping, and the source of the planned delay.
+
 ## [0.7.5] - 2026-12-23
 
 ### Changed
