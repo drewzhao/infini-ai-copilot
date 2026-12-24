@@ -224,7 +224,7 @@ of the next. Keep the default of `0` unless the service requires a gap. Adding a
 The extension exposes stable-safe model configuration through VS Code:
 
 - **Max output tokens** in **Manage Models** limits the length of a reply. For Chat Completions,
-  **Automatic** uses the output budget shown in VS Code or a lower limit requested by Copilot.
+  **Automatic** uses the output budget shown in VS Code or a lower limit requested by Copilot for regular chat.
   You can choose a smaller value. A larger saved setting cannot exceed this budget.
   Other protocols keep their own model limits.
 - **Input and output budgets** share one context window. By default the extension reserves up to a quarter
@@ -234,18 +234,18 @@ The extension exposes stable-safe model configuration through VS Code:
   32,000 output tokens. These figures describe the picker budget. The request limit depends on the protocol
   and your **Max output tokens** setting.
 - **Reasoning effort** appears in **Manage Models** and, for the selected model, in VS Code's inline **Thinking
-  Effort** control. With Chat Completions, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214` offer `Low`, `Medium`,
-  `High`, and `Max`. Leave **Automatic** selected to let the service choose the effort. The extension omits
-  `reasoning_effort` for these two models in that case.
+  Effort** control. With Chat Completions, `kimi-k3.1-pro` offers `Low`, `High`, and `Max`.
+  `deepseek-v4.1-flash-1214` also offers `Medium`. For both models, **Automatic** leaves the effort
+  to the service in regular chat. The extension ignores a previously saved `Medium` value for K3.1 Pro.
   With the same protocol, `kimi-k3`, GLM-5.3, and GLM-5.3-flash offer `Low`, `High`, and `Max` with a `Max` default.
   For `deepseek-v4.1-flash` and `deepseek-v4-pro-0813`, the choices are `Low`, `High`,
   and `Max`, with `High` as the default when thinking is enabled.
   `deepseek-v4-pro`, `deepseek-v4-flash`, and GLM-5.2 offer `High` and `Max`.
   DeepSeek V3.2 over Messages maps `Low`, `Medium`, and `High` to `output_config.effort`.
 - **Thinking mode** appears in **Manage Models** when the extension supports a toggle for that model and protocol.
-  Over Chat Completions, `kimi-k3.1-pro` and `deepseek-v4.1-flash-1214` have thinking on by default.
-  Like Kimi K2.5, Kimi K2.6 and `deepseek-v4.1-flash`, they support `Enabled` and `Disabled` through `thinking.type`.
-  Kimi K2.7 Code, `kimi-k3`, GLM-5.3, and GLM-5.3-flash have no toggle on this route.
+  Over Chat Completions, `deepseek-v4.1-flash-1214` has thinking on by default.
+  Like Kimi K2.5, Kimi K2.6 and `deepseek-v4.1-flash`, it supports `Enabled` and `Disabled` through `thinking.type`.
+  Kimi K2.7 Code, `kimi-k3`, `kimi-k3.1-pro`, GLM-5.3, and GLM-5.3-flash have no toggle on this route.
   Qwen maps to `enable_thinking`, OpenAI-compatible GLM/MiMo/DeepSeek V4 controls map to
   `thinking.type`, and Anthropic DeepSeek V3.2 maps to the Anthropic `thinking` object. On GenStudio Cloud, Claude Opus
   4.6, 4.7, 4.8 and Sonnet 4.6 use adaptive thinking by default. Select `Disabled` to turn it off. `claude-sonnet-4-5-20250929` maps `Enabled` to
@@ -350,8 +350,12 @@ back in the format the model expects. The following replay settings apply to the
 
 `qwen4-max` defaults to Chat Completions with thinking and history preservation enabled.
 You can also select Messages or Responses for this model.
-When Copilot asks for a session title with a 32-token limit, the extension turns off
-thinking for that Qwen Chat Completions request only. Incomplete titles are discarded.
+
+When Copilot requests a session title with a 32-token limit over Chat Completions, the extension
+turns off thinking for `qwen4-max`. For `kimi-k3.1-pro`, thinking is always on. The extension uses
+`Low` effort and allows up to 256 tokens for reasoning and the title combined. Lower model and user
+limits still apply. This exception covers only title generation and refinement. Copilot keeps the
+previous title if the response is incomplete.
 You can check title generation and refinement separately in request diagnostics.
 
 For example, when an Agent reads two files in parallel over Messages, the extension returns both results
