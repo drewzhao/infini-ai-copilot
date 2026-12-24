@@ -31,7 +31,8 @@
 2. 打开命令面板，在 macOS 上按 `Cmd+Shift+P`，在 Windows/Linux 上按 `Ctrl+Shift+P`，运行 **GenStudio: 添加提供方分组**。阅读 Group Name 说明后选择 **打开语言模型**。
 3. 在 Language Models 窗口中选择 **Add Models** > **GenStudio**。
 4. 只使用一个 API Key 时，保留默认的 **Group Name** `GenStudio`。使用多个 API Key 时，按用途为分组命名，例如 `Work` 或 `Personal`。在下一个提示框中输入 GenStudio API Key。
-5. 返回 Chat，从模型选择器中选择一个 GenStudio 模型，发送一条消息。例如，请模型解释当前文件中的一个函数。
+5. 返回 **Chat**，点击 **New Chat**（`+`）。建议在 **Session Target** 中选择 **Copilot**。我们在该模式下验证了重启 VS Code 和自动压缩上下文后的推理回传。
+6. 从模型选择器中选择一个 GenStudio 模型，发送一条消息。例如，请模型解释当前文件中的一个函数。
 
 使用[内置推理回传设置的模型](#为思考模型避免-http-400)时，保留默认的协议和推理设置即可。如果没有看到模型，请[检查分组并刷新模型列表](#没有模型出现)。
 
@@ -461,11 +462,14 @@ Marketplace 清单不声明任何 `enabledApiProposals`，也不包含 proposed 
 
 ### 普通选择器中可见，但 Agents 中缺失
 
+选择 **Copilot** 后，如果看不到任何 GenStudio 模型，请在 VS Code 设置中确认已启用 `chat.agentHost.byokModels.enabled`。更改此设置后，请重启 Agent Host。
+
+如果只有部分模型未显示，请检查这些模型能否调用工具。
+
 1. 在 GenStudio **模型** 树中查看该模型 tooltip 的 **Agent eligibility** 及来源。
 2. 运行 **GenStudio: 配置 Agent 可用性**。优先使用 **Automatic**；只有确认 GenStudio 路由支持工具
    调用和工具结果回放时才选择 **Enable for Agent**。
 3. 确认 `genstudio.disableToolCallingModels` 没有匹配该 ID，并检查是否存在阻止精确覆盖的通配符。
-4. 确认 VS Code 的 `chat.agentHost.byokModels.enabled` 已启用。修改 agent-host 设置后需要重启 agent host。
 
 模型可被选择只说明 VS Code 接受了能力元数据；如果 GenStudio 上游渠道不可用或协议不兼容，请求仍可能失败。
 
