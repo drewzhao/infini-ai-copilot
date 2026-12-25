@@ -1,6 +1,8 @@
 import { randomUUID } from "crypto";
 import { copilotTitlePurpose, CopilotTitleBuffer } from "./copilotTitle";
 import { copilotUsage } from "./copilotUsage";
+import { PRACTICAL_MAX_OUTPUT_TOKENS, QWEN4_MAX_CONTEXT } from "./tokenBudget";
+import { QwenPromptBudget } from "./qwenPromptBudget";
 import type { TokenUsage } from "./usageMetrics";
 import { BridgeRetries, RepeatedBridgeFailure } from "./bridgeRetries";
 import { canonicalResponsesMessage } from "./responses/codec";
@@ -402,6 +404,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	private readonly replayStatus = new ReplayDiagnostics();
 	private readonly rejectedEmptySignatures = new RejectedEmptySignatures();
 	private readonly requests = new RequestHistory();
+	private readonly qwenPromptBudget = new QwenPromptBudget();
 	private readonly bridgeRetries = new BridgeRetries();
 	private readonly bridgeCalls = new WeakMap<RequestRun, { group: string; key?: string }>();
 	private messagesCache = new MessagesCacheTracker();
@@ -416,6 +419,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	}
 	async clearDiagnosticHistory() {
 		this.requests.clear();
+		this.qwenPromptBudget.clear();
 		this.resetCacheComparison();
 		await this.archive?.clear();
 	}
@@ -429,7 +433,12 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		if (report.outcome === "failed" || report.outcome === "incomplete") {
 			void this.archive?.add(report).catch(() => logWarn(this.output, "Could not save the diagnostic report."));
 		}
-		const log = report.outcome === "failed" ? logError : report.outcome === "incomplete" ? logWarn : logInfo;
+		const log =
+			report.outcome === "failed"
+				? logError
+				: report.outcome === "incomplete" || report.context?.nearInputLimit
+					? logWarn
+					: logInfo;
 		log(this.output, "Request finished " + JSON.stringify(report));
 	}
 	private readonly displayedStale = new WeakSet<ModelCacheEntry>();
@@ -470,6 +479,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		this.cancelAllModelDiscoveries();
 		this.rejectedEmptySignatures.clear();
 		this.bridgeRetries.clear();
+		this.qwenPromptBudget.clear();
 		this._onDidChange.dispose();
 		this._onDidConsumeUsage.dispose();
 	}
@@ -674,16 +684,34 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 					throw new Error("GenStudio deployment changed. Select the model again.");
 				model = { ...model, id: binding.modelId! };
 			}
-			const cache = await this.getModelCache(apiKey, false, token, false, true, binding.profile);
+			// A long reply can outlive the discovery TTL. Wait for a shared
+			// refresh only when this caller could use the larger allowance.
+			const refreshLimits =
+				!purpose &&
+				options.modelOptions?._enableThinking === true &&
+				options.modelOptions.max_tokens === PRACTICAL_MAX_OUTPUT_TOKENS &&
+				!!this._lastGoodCacheByKey.get(binding.cacheKey)?.policies?.get(model.id)?.dynamicChatOutputLimit;
+			const cache = await this.getModelCache(apiKey, false, token, false, !refreshLimits, binding.profile);
 			const genStudioModel = cache.models.find((m) => m.id === model.id);
 			// Re-resolve settings even when discovery is stale or an older fetch just finished.
 			const current = this.toModelInfo(model, genStudioModel);
-			const policy = this.policyFor(
-				cache.rawModels?.find((m) => m.id === model.id) ?? current,
+			const discovered = cache.rawModels?.find((m) => m.id === model.id);
+			const resolved = this.policyFor(
+				discovered ?? current,
 				current,
 				resolveModelRoute(current, this.getRouteConfigs(binding.profile), binding.profile),
 				binding.profile
 			);
+			// A zero TTL means "fetch each time". A successful fetch for this
+			// request is usable, but a fallback after a failed refresh is not.
+			const policy =
+				resolved.dynamicChatOutputLimit &&
+				(!discovered ||
+					!refreshLimits ||
+					this._cacheByKey.get(cache.key) !== cache ||
+					this._modelDiscoveryFailures.has(cache.key))
+					? { ...resolved, dynamicChatOutputLimit: undefined }
+					: resolved;
 			const route = policy.route;
 			run.route(model.id, route.transport);
 			run.context(messages, model.maxInputTokens, model.maxOutputTokens, options.modelOptions?.max_tokens);
@@ -1323,7 +1351,7 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		// more space for Gemini 4 when the user opts into multi-request generation.
 		const modelConfigSchema = buildGenStudioModelConfigurationSchema(
 			model,
-			route.transport === "openai" ? maxOutput : (providerMaxOutput ?? maxOutput),
+			route.transport === "openai" ? (policy.dynamicChatOutputLimit ?? maxOutput) : (providerMaxOutput ?? maxOutput),
 			route.transport,
 			translateModelConfiguration,
 			policy.profile
@@ -1342,7 +1370,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		const tooltip = [
 			`GenStudio Model ${model.id}`,
 			modelTypeLabel ? `Type: ${modelTypeLabel}` : undefined,
-			model.context_length ? `Context: ${model.context_length.toLocaleString("en-US")} tokens` : undefined,
+			model.context_length || policy.qwenLimits
+				? `Context: ${policy.contextLength.toLocaleString("en-US")} tokens`
+				: undefined,
 			providerMaxOutput ? `Max output: ${providerMaxOutput.toLocaleString("en-US")} tokens` : undefined,
 			vscode.l10n.t(
 				'Thinking replay cache is encrypted locally by default. Set genstudio.thinkingReplayStore to "memory" to keep it off disk.'
@@ -1667,14 +1697,6 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			const budgetOptions = titlePolicy
 				? { modelOptions: { ...options.modelOptions, max_tokens: titlePolicy.maxTokens } }
 				: options;
-			applyChatCompletionsOutputBudget(
-				requestBody,
-				budgetOptions,
-				model.maxOutputTokens,
-				policy.budget.maxOutputTokens
-			);
-			if (titlePolicy) run.titleOutputLimit(requestBody.max_completion_tokens ?? requestBody.max_tokens);
-			run.chatCacheRequest(requestBody);
 			const replayPreservationControls =
 				!isTitle &&
 				buildReplayPreservationRequestControls({
@@ -1687,9 +1709,38 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				applyReasoningRequestControls(requestBody, reasoningProfile, replayPreservationControls);
 			}
 			if (policy.reasoningSupported === false) removeReasoningOptions(requestBody);
+			const thinkingDisabled = requestBodyHasDisabledThinking(requestBody);
+			const modeLimits =
+				policy.qwenLimits?.[policy.reasoningSupported === false || thinkingDisabled ? "nonThinking" : "thinking"];
+			if (modeLimits) run.chatInputLimit(modeLimits.input, policy.contextLength, requestMessages);
+			const measuredScope =
+				modeLimits && policy.contextLength === QWEN4_MAX_CONTEXT && conversationId && !isTitle
+					? replayScopeKey
+					: undefined;
+			const remaining =
+				measuredScope && modeLimits
+					? this.qwenPromptBudget.remaining(measuredScope, requestBody, modeLimits.input)
+					: undefined;
+			applyChatCompletionsOutputBudget(
+				requestBody,
+				budgetOptions,
+				model.maxOutputTokens,
+				policy.budget.maxOutputTokens,
+				policy.dynamicChatOutputLimit &&
+					!isTitle &&
+					!run.isSummaryRequest &&
+					conversationId &&
+					model.maxInputTokens === policy.budget.maxInputTokens
+					? { context: policy.contextLength, maximum: policy.dynamicChatOutputLimit }
+					: undefined,
+				modeLimits && Math.min(modeLimits.output, remaining ?? modeLimits.output)
+			);
+			if (titlePolicy) run.titleOutputLimit(requestBody.max_completion_tokens ?? requestBody.max_tokens);
+			if (!isTitle && model.id === "qwen4-max")
+				run.chatOutputLimit(requestBody.max_completion_tokens ?? requestBody.max_tokens);
+			run.chatCacheRequest(requestBody);
 			const thinkingSummary = summarizeThinkingMessages(requestMessages);
 			const requestInitiator = (options as { requestInitiator?: unknown }).requestInitiator;
-			const thinkingDisabled = requestBodyHasDisabledThinking(requestBody);
 			if (thinkingDisabled) {
 				logInfo(
 					this.output,
@@ -1743,6 +1794,15 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				throw new Error("No response body from GenStudio API");
 			}
 			await openaiApi.processStreamingResponse(response.body, progress, token);
+			if (
+				measuredScope &&
+				modeLimits &&
+				!run.isSummaryRequest &&
+				!token.isCancellationRequested &&
+				openaiApi.lastUsage
+			) {
+				this.qwenPromptBudget.remember(measuredScope, requestBody, modeLimits.input, openaiApi.lastUsage.inputTokens);
+			}
 			if (!openaiApi.responseComplete) {
 				if (!openaiApi.hasVisibleModelText) run.delivery.noVisibleModelText = true;
 				run.incomplete();

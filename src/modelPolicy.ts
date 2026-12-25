@@ -1,6 +1,6 @@
 import type { GenStudioModelInfo, ModelRoute, ModelTransport } from "./types";
 import { resolveReasoningDialectProfile } from "./reasoningDialect";
-import { computeLanguageModelTokenBudget } from "./tokenBudget";
+import { computeLanguageModelTokenBudget, PRACTICAL_MAX_OUTPUT_TOKENS, computeQwen4ChatBudget } from "./tokenBudget";
 import { isNativeGeminiModel, vertexMaxOutputTokens, vertexOutputBudget } from "./vertex/vertexOptions";
 import { isGenStudioCloudRoute } from "./verifiedReplay";
 import { cloudAgentDefaults } from "./modelDefaults";
@@ -155,6 +155,9 @@ export interface ResolvedModelPolicy {
 	readonly contextLength: number;
 	readonly contextSource: "api" | "catalog" | "fallback";
 	readonly providerMaxOutput?: number;
+	readonly qwenLimits?: ReturnType<typeof computeQwen4ChatBudget>["limits"];
+	/** A request ceiling. Never subtract it from the input window advertised to VS Code. */
+	readonly dynamicChatOutputLimit?: number;
 	readonly outputSource: "api" | "catalog" | "fallback";
 	readonly budget: ReturnType<typeof computeLanguageModelTokenBudget>;
 }
@@ -199,14 +202,35 @@ export function resolveModelPolicy(
 	const cloud = cloudDeployment && isGenStudioCloudRoute(route);
 	const metadata = cloud ? model : raw;
 	const nativeGemini = route.transport === "vertex" && isNativeGeminiModel(model.id);
-	const contextLength =
+	const reportedContext =
 		(nativeGemini ? raw.context_length : undefined) ??
 		metadata.context_length ??
 		(cloud ? inferContextLength(model.id) : undefined) ??
 		128000;
 	const liveOutput = outputLimit(raw);
 	const reportedMaxOutput = nativeGemini ? (liveOutput ?? outputLimit(metadata)) : outputLimit(metadata);
-	const providerMaxOutput = nativeGemini ? vertexMaxOutputTokens(model.id, reportedMaxOutput) : reportedMaxOutput;
+	// Tighten both the service and catalog values without changing discovery
+	// data. Only matching live metadata may unlock larger single replies.
+	const qwen =
+		cloud && raw.id === model.id && model.id === "qwen4-max" && route.transport === "openai"
+			? computeQwen4ChatBudget(
+					Math.min(raw.context_length ?? reportedContext, reportedContext),
+					reportedMaxOutput === undefined ? liveOutput : Math.min(liveOutput ?? reportedMaxOutput, reportedMaxOutput)
+				)
+			: undefined;
+	const contextLength = qwen?.contextLength ?? reportedContext;
+	const providerMaxOutput = nativeGemini
+		? vertexMaxOutputTokens(model.id, reportedMaxOutput)
+		: qwen && (reportedMaxOutput ?? liveOutput) !== undefined
+			? qwen.limits.thinking.output
+			: reportedMaxOutput;
+	const dynamicLimit =
+		qwen &&
+		raw.context_length === reportedContext &&
+		raw.max_output_length !== undefined &&
+		raw.max_output_length === reportedMaxOutput
+			? qwen.dynamicLimit
+			: 0;
 	const longDecodeMaxTokens = raw.max_output_length && raw.context_length ? settings.longDecodeMaxTokens : undefined;
 	const protocol = raw.protocolCapabilities?.[route.transport];
 	const supportedTransports = raw.supportedTransports;
@@ -366,16 +390,23 @@ export function resolveModelPolicy(
 		imageSource: image.source,
 		contextLength,
 		providerMaxOutput,
-		contextSource: raw.context_length ? "api" : metadata.context_length ? "catalog" : "fallback",
+		...(qwen && { qwenLimits: qwen.limits }),
+		...(dynamicLimit > PRACTICAL_MAX_OUTPUT_TOKENS && { dynamicChatOutputLimit: dynamicLimit }),
+		contextSource:
+			raw.context_length && (!qwen || raw.context_length === contextLength)
+				? "api"
+				: metadata.context_length
+					? "catalog"
+					: "fallback",
 		outputSource:
-			liveOutput && (!nativeGemini || liveOutput === providerMaxOutput)
+			liveOutput && ((!nativeGemini && !qwen) || liveOutput === providerMaxOutput)
 				? "api"
 				: providerMaxOutput
 					? "catalog"
 					: "fallback",
 		budget: nativeGemini
 			? vertexOutputBudget(model.id, contextLength, reportedMaxOutput, longDecodeMaxTokens)
-			: computeLanguageModelTokenBudget(contextLength, providerMaxOutput),
+			: (qwen?.budget ?? computeLanguageModelTokenBudget(contextLength, providerMaxOutput)),
 	};
 }
 

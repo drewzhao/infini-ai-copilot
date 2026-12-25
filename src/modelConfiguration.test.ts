@@ -400,6 +400,64 @@ describe("model configuration resolution", () => {
 });
 
 describe("Chat Completions output budget", () => {
+	const dynamic = { context: 1048576, maximum: 262144 };
+	const echo = { max_tokens: 32768, _enableThinking: true };
+	const prompt = { messages: [{ role: "user", content: "Write a report" }] };
+	function budget(fields: Record<string, unknown>, host: Record<string, unknown> = echo, limits = dynamic) {
+		const body: Record<string, unknown> = { model: "qwen4-max", ...prompt, ...fields };
+		applyChatCompletionsOutputBudget(body, { modelOptions: host }, 32768, 32768, limits);
+		return body;
+	}
+
+	it("distinguishes the automatic allowance from a deliberate picker cap", () => {
+		assert.equal(budget({}).max_tokens, 65536);
+		for (const n of [1024, 32768, 65536, 131072, 262144]) {
+			assert.equal(budget({ max_tokens: n }).max_tokens, n);
+		}
+		assert.equal(budget({ max_tokens: 524288 }).max_tokens, dynamic.maximum);
+		assert.equal(budget({}, echo, { ...dynamic, maximum: 48000 }).max_tokens, 48000);
+	});
+
+	it("does not override unknown callers, explicit host limits, or requests with unpriced inputs", () => {
+		for (const host of [
+			{},
+			{ max_tokens: 32768 },
+			{ ...echo, _enableThinking: false },
+			{ ...echo, max_tokens: 65536 },
+		]) {
+			assert.equal(budget({ max_tokens: 262144 }, host).max_tokens, 32768);
+		}
+		assert.equal(budget({}, { ...echo, max_tokens: 2048 }).max_tokens, 2048);
+		assert.equal(budget({}, { ...echo, max_completion_tokens: 8192 }).max_tokens, 8192);
+		assert.equal(budget({ max_completion_tokens: 65536 }).max_completion_tokens, 32768);
+		for (const messages of [[], [{ content: [{ type: "image_url" }] }], [{ content: null }]]) {
+			assert.equal(budget({ messages }).max_tokens, 32768);
+		}
+		for (const [selected, current] of [
+			[16384, 32768],
+			[32768, 16384],
+		]) {
+			const body = { ...prompt, max_tokens: 131072 };
+			applyChatCompletionsOutputBudget(body, { modelOptions: echo }, selected, current, dynamic);
+			assert.equal(body.max_tokens, 16384);
+		}
+	});
+
+	it("charges tools and restored UTF-8 reasoning before granting extra tokens", () => {
+		const request = {
+			model: "qwen4-max",
+			max_tokens: 262144,
+			messages: [
+				{ role: "assistant", content: null, tool_calls: [], reasoning_content: "中".repeat(200000) },
+				{ role: "tool", content: "0".repeat(150000) },
+			],
+			tools: [{ description: "a".repeat(150000) }],
+		};
+		const bytes = Buffer.byteLength(JSON.stringify(request));
+		assert.equal(budget(request).max_tokens, dynamic.context - 16384 - bytes);
+		assert.equal(budget({ messages: [{ content: "a".repeat(1048576) }] }).max_tokens, 32768);
+	});
+
 	it("bounds the request by both the original selection and the current model policy", () => {
 		for (const [selected, current] of [
 			[32768, 8192],

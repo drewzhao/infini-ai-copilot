@@ -1,4 +1,5 @@
 import type { LanguageModelChatRequestMessage } from "vscode";
+import type { OpenAIChatMessage } from "./openai/openaiTypes";
 import { isCompactedHistory, isCompactionInstruction } from "./copilotCompaction";
 import type { MessagesCacheRequest, PromptCacheObservation } from "./anthropic/cacheDiagnostics";
 import type { PromptCacheTtl } from "./anthropic/anthropicTypes";
@@ -26,6 +27,7 @@ type Code =
 	| "INVALID_SSE"
 	| "INVALID_RESPONSE"
 	| "PROVIDER_ERROR"
+	| "INPUT_LIMIT"
 	| "OUTPUT_LIMIT"
 	| "STREAM_INCOMPLETE"
 	| "DELIVERY_UNCERTAIN"
@@ -164,10 +166,49 @@ export interface ThinkingDiagnostic {
 interface ContextDiagnostic {
 	readonly maxInputTokens?: number;
 	readonly maxOutputTokens?: number;
+	/** Model policy for this request, independent of the advertised reserve. */
+	readonly inputLimit?: number;
+	readonly endsWithToolResult?: true;
+	readonly contextLength?: number;
+	readonly nearInputLimit?: true;
 	readonly hostMaxTokens?: number;
+	readonly requestMaxTokens?: number;
 	readonly titleMaxTokens?: number;
 	readonly summaryRequest?: true;
 	readonly compactedHistory?: true;
+}
+
+// Local 1.151 appends a separate instruction to the rendered request and
+// inserts the summary after the leading context. These markers classify a
+// request for budgeting and diagnostics only. Never use them to authorize replay.
+export function isLocalSummaryInstruction(instruction: string): boolean {
+	return (
+		instruction.startsWith("The conversation has grown too large for the context window and must be compacted now.") &&
+		instruction.endsWith("Your ONLY task right now is to produce a comprehensive summary of the conversation so far.")
+	);
+}
+
+function localChatCompaction(messages: readonly OpenAIChatMessage[]): ContextDiagnostic {
+	const last = messages.at(-1);
+	const instruction = last?.role === "user" && typeof last.content === "string" ? last.content.trim() : "";
+	const previous = messages.at(-2)?.role;
+	const summary = (previous === "user" || previous === "tool") && isLocalSummaryInstruction(instruction);
+	const compacted = messages.slice(0, 3).some((message) => {
+		if (message.role !== "user" || typeof message.content !== "string") return false;
+		const text = message.content.trim();
+		return text.startsWith("<conversation-summary>") && text.endsWith("</conversation-summary>");
+	});
+	return { ...(summary && { summaryRequest: true }), ...(compacted && { compactedHistory: true }) };
+}
+
+/** Diagnostic threshold for a measured API input, independent of the host's compaction trigger. */
+export function isNearInputLimit(inputTokens: number, inputLimit: number): boolean {
+	return (
+		Number.isSafeInteger(inputLimit) &&
+		inputLimit > 0 &&
+		Number.isSafeInteger(inputTokens) &&
+		inputTokens >= inputLimit * 0.95
+	);
 }
 
 export function diagnosticContext(value: ContextDiagnostic): ContextDiagnostic {
@@ -175,7 +216,12 @@ export function diagnosticContext(value: ContextDiagnostic): ContextDiagnostic {
 	return {
 		...(positive(value.maxInputTokens) && { maxInputTokens: value.maxInputTokens }),
 		...(positive(value.maxOutputTokens) && { maxOutputTokens: value.maxOutputTokens }),
+		...(positive(value.inputLimit) && { inputLimit: value.inputLimit }),
+		...(positive(value.inputLimit) && value.endsWithToolResult === true && { endsWithToolResult: true }),
+		...(positive(value.contextLength) && { contextLength: value.contextLength }),
+		...(positive(value.inputLimit) && value.nearInputLimit === true && { nearInputLimit: true }),
 		...(positive(value.hostMaxTokens) && { hostMaxTokens: value.hostMaxTokens }),
+		...(positive(value.requestMaxTokens) && { requestMaxTokens: value.requestMaxTokens }),
 		...(positive(value.titleMaxTokens) && { titleMaxTokens: value.titleMaxTokens }),
 		...(value.summaryRequest === true && { summaryRequest: true }),
 		...(value.compactedHistory === true && { compactedHistory: true }),
@@ -235,7 +281,7 @@ function exhaustedOutput(stream?: StreamSnapshot) {
 		stream?.finishReason ?? ""
 	);
 }
-function classify(error: unknown, stream?: StreamSnapshot): Code {
+function classify(error: unknown, stream?: StreamSnapshot, inputLimit?: number): Code {
 	const name = error instanceof Error ? error.name : "";
 	switch (name) {
 		case "GeminiHistorySignatureError":
@@ -245,6 +291,17 @@ function classify(error: unknown, stream?: StreamSnapshot): Code {
 		case "VertexPrefixMismatchError":
 			return "GEMINI_PREFIX_MISMATCH";
 		case "HttpError":
+			if (
+				inputLimit &&
+				error instanceof Error &&
+				"status" in error &&
+				error.status === 400 &&
+				"body" in error &&
+				typeof error.body === "string" &&
+				/\bRange of input length should be\s*\[\s*1\s*,\s*[1-9]\d{0,8}\s*\]/i.test(error.body)
+			)
+				return "INPUT_LIMIT";
+			return "HTTP";
 		case "RateLimitError":
 			return "HTTP";
 		case "RequestTimeoutError":
@@ -368,6 +425,21 @@ export class RequestRun {
 	}
 	get isSummaryRequest() {
 		return this.summary.context?.summaryRequest === true;
+	}
+	chatInputLimit(inputLimit: number, contextLength: number, messages: readonly OpenAIChatMessage[] = []) {
+		if (this.summary.model !== "qwen4-max" || this.summary.protocol !== "openai" || this.isTitle) return;
+		this.summary.context = diagnosticContext({
+			...this.summary.context,
+			inputLimit,
+			contextLength,
+			...localChatCompaction(messages),
+			...(messages.at(-1)?.role === "tool" && { endsWithToolResult: true }),
+		});
+	}
+	chatOutputLimit(limit: unknown) {
+		if (typeof limit === "number") {
+			this.summary.context = diagnosticContext({ ...this.summary.context, requestMaxTokens: limit });
+		}
 	}
 	get isTitle() {
 		return this.summary.purpose !== undefined;
@@ -512,7 +584,7 @@ export class RequestRun {
 			? "CANCELLED"
 			: this.delivery.uncertain
 				? "DELIVERY_UNCERTAIN"
-				: classify(error, this.wire);
+				: classify(error, this.wire, this.summary.context?.inputLimit);
 		this.close(error);
 	}
 	private close(error?: unknown) {
@@ -546,10 +618,16 @@ export class RequestRun {
 				? "CANCELLED"
 				: this.delivery.uncertain
 					? "DELIVERY_UNCERTAIN"
-					: (this.summary.errorCode ?? classify(error, this.wire));
+					: (this.summary.errorCode ?? classify(error, this.wire, this.summary.context?.inputLimit));
 			this.failedAttempt(error, cancelled);
 		}
 		this.close();
+		// Retries repeat the history. Only the final request measures its current size.
+		const input = this.summary.attempts.at(-1)?.stream?.usage?.inputTokens;
+		const context = this.summary.context;
+		if (context?.inputLimit && input !== undefined && isNearInputLimit(input, context.inputLimit)) {
+			this.summary.context = { ...context, nearInputLimit: true };
+		}
 		if (this.summary.outcome === "incomplete") this.summary.errorCode = this.summary.attempts.at(-1)?.errorCode;
 		this.summary.durationMs = Date.now() - this.started;
 		return this.summary;

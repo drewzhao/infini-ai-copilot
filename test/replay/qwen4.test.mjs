@@ -232,3 +232,151 @@ for (const endpoint of ["chat/completions", "responses"]) {
 		}
 	});
 }
+
+test("Qwen4-Max uses a per-request Copilot allowance without taking input space from compaction", async (t) => {
+	const workspace = await mkdtemp(join(tmpdir(), "genstudio-output-"));
+	t.after(() => rm(workspace, { recursive: true, force: true }));
+	let stale = false;
+	let failRefresh = false;
+	let discoveries = 0;
+	t.mock.method(host.workspace, "getConfiguration", () => ({
+		get: (_, fallback) => fallback,
+		inspect: (k) => (k === "modelCacheTtlMs" && stale ? { globalValue: 0 } : {}),
+	}));
+	const sent = [];
+	t.mock.method(globalThis, "fetch", async (url, init) => {
+		if (init.method === "GET") {
+			discoveries++;
+			if (failRefresh) return new Response(null, { status: 503 });
+			return Response.json({
+				object: "list",
+				data: [{ id, object: "model", model_type: "大语言模型", context_length: 1048576, max_output_length: 262144 }],
+			});
+		}
+		assert.equal(url, "https://cloud.infini-ai.com/maas/v1/chat/completions");
+		sent.push(JSON.parse(init.body));
+		return new Response(chatFixture({ turn: sent.length, answer: "OK" }), {
+			headers: { "Content-Type": "text/event-stream" },
+		});
+	});
+	const session = await host.openProvider({
+		baseUrl: "http://127.0.0.1:1",
+		workspace,
+		key: randomBytes(32),
+		diagnostics: true,
+	});
+	t.after(() => session.dispose());
+	const model = session.models.find((m) => m.id === id);
+	assert.equal(model.maxInputTokens, 967232);
+	assert.equal(model.maxOutputTokens, 32768);
+	assert.deepEqual(model.configurationSchema.properties.maxOutputTokens.enum.slice(-4), [32768, 65536, 131072, 262144]);
+
+	assert.match(model.tooltip, /Context: 1,000,000 tokens/);
+	const ask = async (expected, maxOutputTokens, overrides = {}, query = "Report", thinkingMode) => {
+		const modelOptions = Object.freeze({
+			_conversationId: randomUUID(),
+			_enableThinking: true,
+			max_tokens: 32768,
+			...overrides,
+		});
+		await session.provider.provideLanguageModelChatResponse(
+			model,
+			[message(User, query)],
+			{ modelOptions, tools, toolMode: host.LanguageModelChatToolMode.Auto, modelConfiguration: { maxOutputTokens, thinkingMode } },
+			{ report() {} },
+			session.token
+		);
+		const body = sent.at(-1);
+		const { context } = session.provider.getRecentRequests().recent[0];
+		assert.equal(body.max_tokens, expected);
+		assert.equal(body.max_completion_tokens, undefined);
+		assert.equal(context.maxInputTokens, 967232);
+		assert.equal(context.maxOutputTokens, 32768);
+		assert.equal(context.hostMaxTokens, modelOptions.max_tokens);
+		assert.equal(context.requestMaxTokens, expected);
+		assert.equal(context.contextLength, 1000000);
+		assert.equal(context.inputLimit, thinkingMode === "disabled" ? 991808 : 983616);
+		if (thinkingMode === "disabled") assert.equal(body.enable_thinking, false);
+	};
+	await ask(65536);
+	await ask(131072, 131072);
+	await ask(131072, 262144, {}, "Report", "disabled");
+	await ask(1024, 1024, {}, "Report", "disabled");
+	await ask(262144, 262144);
+	await ask(32768, 32768);
+	await ask(1024, 1024);
+	await ask(2048, 262144, { max_tokens: 2048 });
+	await ask(32768, 262144, { _conversationId: undefined });
+	await ask(32768, 262144, { _enableThinking: undefined });
+	await ask(
+		32768,
+		262144,
+		{},
+		"Please create a detailed summary of the conversation so far. The history is being compacted now. Please respond only with the summary text."
+	);
+	await ask(32768, 262144, {}, "中".repeat(340000));
+	// Simulate a reply outliving the model catalog. A successful refresh
+	// preserves the choice. A last-known fallback must not enable it.
+	const initial = discoveries;
+	stale = true;
+	await ask(262144, 262144);
+	assert.equal(discoveries, initial + 1);
+	failRefresh = true;
+	await ask(32768, 262144);
+	assert.ok(discoveries > initial + 1);
+});
+
+test("Qwen4-Max reduces the next request only for a measured near-full continuation", async (t) => {
+	const workspace = await mkdtemp(join(tmpdir(), "genstudio-near-limit-"));
+	t.after(() => rm(workspace, { recursive: true, force: true }));
+	t.mock.method(host.workspace, "getConfiguration", () => ({ get: (_, fallback) => fallback, inspect: () => ({}) }));
+	const sent = [];
+	t.mock.method(globalThis, "fetch", async (url, init) => {
+		if (init.method === "GET")
+			return Response.json({
+				object: "list",
+				data: [{ id, object: "model", model_type: "大语言模型", context_length: 1048576, max_output_length: 262144 }],
+			});
+		assert.equal(url, "https://cloud.infini-ai.com/maas/v1/chat/completions");
+		sent.push(JSON.parse(init.body));
+		const usage = { prompt_tokens: 975000, completion_tokens: 23 };
+		const stream = chatFixture({ turn: sent.length, answer: "OK" }).replace(
+			"data: [DONE]",
+			"data: " + JSON.stringify({ choices: [], usage }) + "\n\ndata: [DONE]"
+		);
+		return new Response(stream, { headers: { "Content-Type": "text/event-stream" } });
+	});
+	const session = await host.openProvider({
+		baseUrl: "http://127.0.0.1:1",
+		workspace,
+		key: randomBytes(32),
+		diagnostics: true,
+	});
+	t.after(() => session.dispose());
+	const model = session.models.find((m) => m.id === id);
+	const history = [message(User, "Report.")];
+	const conversation = randomUUID();
+	async function request(_conversationId = conversation) {
+		const modelOptions = { _conversationId, max_tokens: 32768 };
+		await session.provider.provideLanguageModelChatResponse(
+			model,
+			history,
+			{ modelOptions, tools, toolMode: host.LanguageModelChatToolMode.Auto },
+			{ report() {} },
+			session.token
+		);
+		const { context } = session.provider.getRecentRequests().recent[0];
+		assert.equal(context.inputLimit, 983616);
+		assert.equal(context.nearInputLimit, true);
+		assert.equal(context.requestMaxTokens, sent.at(-1).max_tokens);
+		return sent.at(-1);
+	}
+	assert.equal((await request()).max_tokens, 32768);
+	history.push(message(Assistant, "OK"), message(User, "Repeat."));
+	const followUp = await request();
+	assert.equal(followUp.messages[1].reasoning_content, "synthetic 1 推理 ");
+	assert.equal(followUp.max_tokens, 25000 - Buffer.byteLength(JSON.stringify(followUp.messages.slice(1))));
+	assert.equal((await request(randomUUID())).max_tokens, 32768);
+	history[0] = message(User, "Edited.");
+	assert.equal((await request()).max_tokens, 32768);
+});

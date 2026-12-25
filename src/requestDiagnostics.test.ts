@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { cacheRead, describeCacheRequest } from "./anthropic/cacheDiagnostics";
-import { RequestHistory, RequestRun, type RequestSummary } from "./requestDiagnostics";
+import { isNearInputLimit, RequestHistory, RequestRun, type RequestSummary } from "./requestDiagnostics";
 
 function setup() {
 	const writes: string[] = [];
@@ -145,6 +145,161 @@ describe("Window request diagnostics", () => {
 			assert.equal(copied.purpose, purpose);
 			assert.deepEqual(copied.thinking, { effective: "disabled", source: "title" });
 			assert.doesNotMatch(writes[0], /private/);
+		}
+	});
+
+	it("keeps the advertised, host and wire output limits distinct in copied diagnostics", async () => {
+		const { history, report, select, writes } = setup();
+		const run = new RequestRun("qwen4-max");
+		run.route("qwen4-max", "openai");
+		run.context([], 1015808, 32768, 32768);
+		run.chatOutputLimit(131072);
+		run.begin("initial");
+		history.add(run.finish());
+		const text = report.requestLines(history.snapshot()).join("\n");
+		assert.match(text, /Host output limit 32768.*Request output limit 131072/);
+		await select(0);
+		assert.deepEqual(JSON.parse(writes[0]).request.context, {
+			maxInputTokens: 1015808,
+			maxOutputTokens: 32768,
+			hostMaxTokens: 32768,
+			requestMaxTokens: 131072,
+		});
+	});
+
+	it("flags measured input near the current mode's limit without raising a popup", async () => {
+		const { history, report, select, writes, alert, notices } = setup();
+		const run = new RequestRun("qwen4-max");
+		run.route("qwen4-max", "openai");
+		run.context([], 967232, 32768, 32768);
+		run.chatInputLimit(983616, 1000000);
+		run.begin("initial");
+		const stream = run.headers(200, new Headers())!;
+		stream.observe(
+			JSON.stringify({ choices: [{ finish_reason: "stop" }], usage: { prompt_tokens: 981198, completion_tokens: 15 } })
+		);
+		const item = run.finish();
+		assert.equal(await alert(item), false);
+		assert.deepEqual(notices, []);
+		history.add(item);
+		const text = report.requestLines(history.snapshot()).join("\n");
+		assert.match(text, /Input limit 983616 · Context window 1000000/);
+		assert.match(text, /Last API input\/output 981198\/15.*at least 95%/);
+		await select(0);
+		assert.deepEqual(JSON.parse(writes[0]).request.context, {
+			maxInputTokens: 967232,
+			maxOutputTokens: 32768,
+			hostMaxTokens: 32768,
+			inputLimit: 983616,
+			contextLength: 1000000,
+			nearInputLimit: true,
+		});
+		assert.equal(isNearInputLimit(934435, 983616), false);
+		assert.equal(isNearInputLimit(934436, 983616), true);
+		assert.equal(isNearInputLimit(934436, 991808), false);
+		assert.equal(isNearInputLimit(0, 0), false);
+		assert.equal(isNearInputLimit(Infinity, 983616), false);
+	});
+
+	it("does not use cumulative attempts, missing usage, or output counts as the last request's input", () => {
+		for (const prompt_tokens of [undefined, 25000]) {
+			const run = new RequestRun("qwen4-max");
+			run.route("qwen4-max", "openai");
+			run.chatInputLimit(983616, 1000000);
+			run.begin("initial");
+			run.headers(200, new Headers())!.observe(JSON.stringify({ usage: { prompt_tokens: 981198 } }));
+			run.failedAttempt(new Error());
+			run.begin("transport_retry");
+			run.headers(200, new Headers())!.observe(JSON.stringify({ usage: { prompt_tokens, completion_tokens: 80 } }));
+			assert.equal(run.finish().context?.nearInputLimit, undefined);
+		}
+	});
+
+	it("recognizes Local background summaries separately from tool output, ordinary prompts and quoted examples", () => {
+		const prompt =
+			"The conversation has grown too large for the context window and must be compacted now.\nprivate\nYour ONLY task right now is to produce a comprehensive summary of the conversation so far.\n";
+		const summary = "<conversation-summary>\nprivate\n</conversation-summary>";
+		for (const [previous, last, expected] of [
+			["user", prompt, true],
+			["tool", prompt, true],
+			["assistant", prompt, false],
+			["user", "Quoted: " + prompt, false],
+			["user", prompt + "more", false],
+		] as const) {
+			const run = new RequestRun("qwen4-max");
+			run.route("qwen4-max", "openai");
+			run.context([], 967232, 32768);
+			run.chatInputLimit(983616, 1000000, [
+				{ role: "system", content: "private" },
+				{ role: "user", content: "context" },
+				{ role: "user", content: summary },
+				{ role: previous, content: "private" },
+				{ role: "user", content: last },
+			]);
+			assert.equal(run.isSummaryRequest, expected);
+			const item = run.finish();
+			assert.equal(item.context?.compactedHistory, true);
+			assert.doesNotMatch(JSON.stringify(item), /private/);
+		}
+		const normal = new RequestRun("qwen4-max");
+		normal.route("qwen4-max", "openai");
+		normal.chatInputLimit(983616, 1000000, [
+			{ role: "user", content: "quoted " + summary },
+			{ role: "tool", content: prompt },
+		]);
+		assert.deepEqual(normal.finish().context, { inputLimit: 983616, contextLength: 1000000, endsWithToolResult: true });
+	});
+
+	it("offers input-limit recovery without copying the response body or restarting a failed summary", async () => {
+		for (const phase of ["normal", "tool", "summary"]) {
+			const summary = phase === "summary";
+			const { alert, writes, notices, report } = setup();
+			const run = new RequestRun("qwen4-max");
+			run.route("qwen4-max", "openai");
+			const value = summary
+				? "Please create a detailed summary of the conversation so far. The history is being compacted private, respond only with the summary text."
+				: "private message";
+			run.context([{ role: 1, content: [{ value }] }], 967232, 32768);
+			run.chatInputLimit(983616, 1000000, phase === "tool" ? [{ role: "tool", content: "private tool result" }] : []);
+			run.begin("initial");
+			run.headers(400, new Headers());
+			const err = Object.assign(new Error("private error"), {
+				name: "HttpError",
+				status: 400,
+				body: JSON.stringify({ error: { message: "Range of input length should be [1, 983616] private body" } }),
+			});
+			run.failedAttempt(err);
+			const item = run.finish(err);
+			assert.equal(item.errorCode, "INPUT_LIMIT");
+			assert.equal(item.attempts[0].errorCode, "INPUT_LIMIT");
+			assert.equal(item.context?.nearInputLimit, undefined);
+			assert.equal(await alert(item, "Copy Diagnostic Report"), true);
+			assert.match(notices[0], summary ? /too long to summarize.*new chat/i : /\/compact.*new chat/);
+			if (summary) assert.doesNotMatch(notices[0], /\/compact/);
+			assert.equal(notices[0].includes("smaller excerpt"), phase === "tool");
+			const text = report.requestLines({ recent: [], failures: [item] }).join("\n");
+			assert.ok(text.includes(notices[0]));
+			assert.doesNotMatch(text + writes[0], /private|Range of input/);
+			assert.equal(JSON.parse(writes[0]).request.errorCode, "INPUT_LIMIT");
+		}
+	});
+
+	it("keeps unrelated HTTP failures on the existing path", () => {
+		const range = "Range of input length should be [1, 991808]";
+		for (const [id, protocol, enabled, status, body] of [
+			["qwen4-max", "openai", false, 400, range],
+			["qwen4-max", "openai", true, 429, range],
+			["qwen4-max", "openai", true, 400, "Range of output length should be [1, 991808]"],
+			["qwen4-max", "anthropic", true, 400, range],
+			["other", "openai", true, 400, range],
+		] as const) {
+			const run = new RequestRun(id);
+			run.route(id, protocol);
+			if (enabled) run.chatInputLimit(991808, 1000000);
+			run.begin("initial");
+			run.headers(status, new Headers());
+			const item = run.finish(Object.assign(new Error(), { name: "HttpError", status, body }));
+			assert.equal(item.errorCode, "HTTP");
 		}
 	});
 
