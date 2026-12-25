@@ -131,7 +131,7 @@ for (const endpoint of ["chat/completions", "responses"]) {
 				assert.equal(body.preserve_thinking, chat && !disabled ? true : undefined);
 				assert.equal(parts.filter((part) => part.mimeType === "usage").length, 1);
 				assert.equal(parts.at(-1).mimeType, "usage");
-				assert.deepEqual(JSON.parse(Buffer.from(parts.at(-1).data).toString()), usage);
+				assert.deepEqual(JSON.parse(Buffer.from(parts.at(-1).data).toString()), { ...usage, total_tokens: 39300 });
 				const { replay, delivery, outcome } = (await session.provider.getRequestHistory()).recent[0];
 				assert.equal(outcome, "completed");
 				assert.equal(delivery.uncertain, false);

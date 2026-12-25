@@ -99,6 +99,17 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 	const recent = async () => (await provider.getDiagnostics(token)).requests.recent[0];
 	const match = { "gemini.signatureRetry": "matchPrefix" };
 
+	await t.test("MAX_TOKENS reports measured output including thoughts without completing the turn", async () => {
+		await send([event([{ text: "Cut short" }], "MAX_TOKENS")]);
+		const run = await recent();
+		assert.equal(run.outcome, "incomplete");
+		assert.equal(run.errorCode, "OUTPUT_LIMIT");
+		assert.deepEqual(
+			usageParts.map((p) => JSON.parse(Buffer.from(p.data).toString())),
+			[{ prompt_tokens: 13, completion_tokens: 9, total_tokens: 22, completion_tokens_details: { reasoning_tokens: 2 } }]
+		);
+	});
+
 	await t.test("HTTP 400 on an empty signed text part", async (t) => {
 		const first = { text: "First", thoughtSignature: "signed-visible" };
 		const second = { text: "Second" };
@@ -231,7 +242,7 @@ test("Gemini provider recovery and delivery safety", async (t) => {
 			// Billing includes the failed attempt. The host receives the successful prompt exactly once.
 			assert.deepEqual(
 				usageParts.map((p) => JSON.parse(Buffer.from(p.data).toString())),
-				[{ prompt_tokens: 13, completion_tokens: 9, completion_tokens_details: { reasoning_tokens: 2 } }]
+				[{ prompt_tokens: 13, completion_tokens: 9, total_tokens: 22, completion_tokens_details: { reasoning_tokens: 2 } }]
 			);
 			assert.equal(run.delivery.otherParts, 0);
 			assert.equal(run.usage.failed.inputTokens, 13);

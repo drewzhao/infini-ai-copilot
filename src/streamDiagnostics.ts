@@ -29,6 +29,8 @@ export interface StreamSnapshot {
 	terminal?: string;
 	done: boolean;
 	usage?: Partial<TokenUsage>;
+	/** A cumulative count from before the limit (e.g. message_start) can be stale. */
+	limitOutputMeasured?: true;
 	reasoningContent: boolean;
 	reasoningDetails: boolean;
 	encryptedContent: boolean;
@@ -193,6 +195,8 @@ export class StreamDiagnostics {
 		const candidate = fields(list(payload.candidates)[0]);
 		this.finish(candidate.finishReason);
 		if (candidate.finishReason) s.terminal = s.finishReason;
+		if (s.finishReason === "MAX_TOKENS" && count(fields(payload.usageMetadata).candidatesTokenCount))
+			s.limitOutputMeasured = true;
 		for (const [part, value] of list(fields(candidate.content).parts).entries()) {
 			const p = fields(value);
 			const event = s.events - 1;
@@ -254,6 +258,11 @@ export class StreamDiagnostics {
 		const delta = fields(choice.delta);
 		this.finish(choice.finish_reason);
 		if (choice.finish_reason) s.terminal = s.finishReason;
+		// The final usage-only event often follows the last choice.
+		if (s.finishReason === "length") {
+			const usage = fields(payload.usage);
+			if (count(usage.completion_tokens ?? usage.output_tokens)) s.limitOutputMeasured = true;
+		}
 		s.textBytes += bytes(delta.content);
 		for (const [index, item] of list(delta.tool_calls).entries()) {
 			const call = fields(item);
@@ -280,7 +289,14 @@ export class StreamDiagnostics {
 		const s = this.stats;
 		const delta = fields(payload.delta);
 		if (type === "message_stop") s.terminal = "message_stop";
-		if (type === "message_delta") this.finish(delta.stop_reason);
+		if (type === "message_delta") {
+			this.finish(delta.stop_reason);
+			if (
+				(s.finishReason === "max_tokens" || s.finishReason === "model_context_window_exceeded") &&
+				count(fields(payload.usage).output_tokens)
+			)
+				s.limitOutputMeasured = true;
+		}
 		if (type !== "content_block_start" && type !== "content_block_delta") return;
 		const block = type === "content_block_start" ? fields(payload.content_block) : delta;
 		if (block.type === "tool_use") this.call(payload.index, block.id);
@@ -308,6 +324,12 @@ export class StreamDiagnostics {
 		if (typeof type !== "string" || !responseTerminals.has(type)) return;
 		s.terminal = type;
 		this.finish(fields(response.incomplete_details).reason ?? response.status);
+		if (
+			type === "response.incomplete" &&
+			s.finishReason === "max_output_tokens" &&
+			count(fields(response.usage).output_tokens)
+		)
+			s.limitOutputMeasured = true;
 		let text = 0,
 			thought = 0;
 		for (const [index, raw] of list(response.output).entries()) {

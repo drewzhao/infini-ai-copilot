@@ -380,10 +380,8 @@ export class AnthropicApi extends CommonApi {
 
 		if (chunk.type === "message_delta" && chunk.delta) {
 			this.mergeUsage(chunk.usage);
-			if (
-				this.requireSignedThinking &&
-				["max_tokens", "model_context_window_exceeded"].includes(chunk.delta.stop_reason ?? "")
-			)
+			// An unsigned thinking block can be truncated just like a signed one.
+			if (["max_tokens", "model_context_window_exceeded"].includes(chunk.delta.stop_reason ?? ""))
 				this.abortReplayTurn();
 			return;
 		}

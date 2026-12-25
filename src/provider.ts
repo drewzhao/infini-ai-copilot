@@ -7,7 +7,7 @@ import { canonicalResponsesMessage } from "./responses/codec";
 import { defaultProfile, isCloudProfile, type ProviderProfile } from "./providerProfile";
 import { sameDeployment, type Deployments } from "./deployments";
 import { responsesReplay } from "./responsesReplay";
-import { buildResponsesRequest, processResponsesStream } from "./responses/responsesApi";
+import { buildResponsesRequest, processResponsesStream, ResponsesOutputLimitError } from "./responses/responsesApi";
 import { getGenStudioConfiguration } from "./brandConfiguration";
 import { ReplayDiagnostics, replaySnapshot, type ReplaySnapshot } from "./replayDiagnostics";
 import * as vscode from "vscode";
@@ -1476,6 +1476,17 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 			finish("completed");
 			return result.usage;
 		} catch (error) {
+			if (
+				error instanceof ResponsesOutputLimitError &&
+				!token.isCancellationRequested &&
+				!run.isTitle &&
+				!run.isSummaryRequest &&
+				!run.wire?.calls
+			) {
+				run.incomplete();
+				finish?.("incomplete");
+				return error.usage;
+			}
 			finish?.(token.isCancellationRequested ? "cancelled" : "failed");
 			throw error;
 		} finally {
@@ -1732,7 +1743,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				throw new Error("No response body from GenStudio API");
 			}
 			await openaiApi.processStreamingResponse(response.body, progress, token);
-			if (!openaiApi.responseComplete) run.incomplete();
+			if (!openaiApi.responseComplete) {
+				if (!openaiApi.hasVisibleModelText) run.delivery.noVisibleModelText = true;
+				run.incomplete();
+			}
 			finish(token.isCancellationRequested ? "cancelled" : openaiApi.responseComplete ? "completed" : "incomplete");
 		} catch (error) {
 			finish?.(token.isCancellationRequested ? "cancelled" : "failed");

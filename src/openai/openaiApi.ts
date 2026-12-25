@@ -62,6 +62,11 @@ export class OpenaiApi extends CommonApi {
 	private sawHiddenThinkingContent = false;
 	private hasEmittedVisibleText = false;
 
+	/** Nonblank model text after stripping XML thinking, excluding our fallback notice. */
+	get hasVisibleModelText() {
+		return this.hasEmittedVisibleText;
+	}
+
 	constructor(options: OpenaiApiOptions = {}) {
 		super();
 		this.thinkingReplayStore = options.thinkingReplayStore;
@@ -776,6 +781,5 @@ export class OpenaiApi extends CommonApi {
 		}
 		progress.report(new vscode.LanguageModelTextPart(message));
 		this._hasEmittedAssistantText = true;
-		this.hasEmittedVisibleText = true;
 	}
 }

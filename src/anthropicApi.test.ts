@@ -696,6 +696,22 @@ describe("Anthropic reasoning replay on stable VS Code", () => {
 		return { api, store, storage, replayStore, modelId, profile, replayScopeKey, TextPart };
 	}
 
+	it("does not commit truncated thinking when signatures are optional", async () => {
+		for (const stop_reason of ["max_tokens", "model_context_window_exceeded"]) {
+			const { api, storage } = await setup();
+			await api.processStreamingResponse(
+				stream([
+					...events.slice(0, -1),
+					{ type: "message_delta", delta: { stop_reason }, usage: { output_tokens: 123 } },
+					{ type: "message_stop" },
+				]),
+				{ report() {} },
+				token()
+			);
+			assert.deepEqual(await storage.load(), []);
+		}
+	});
+
 	it("sends one user message for three separate VS Code results after reloading signed parallel calls", async () => {
 		const { api, storage, replayStore, modelId, profile, replayScopeKey, TextPart } = await setup();
 		const calls = ["a", "b", "c"].map((id) => ({ type: "tool_use", id, name: "view", input: { path: id } }));

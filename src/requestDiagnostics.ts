@@ -217,6 +217,7 @@ export interface RequestSummary {
 		Partial<Pick<ReplaySnapshot, "empty">>;
 	delivery: {
 		textBytes: number;
+		noVisibleModelText?: true;
 		otherParts: number;
 		toolsAttempted: number;
 		toolsSubmitted: number;
@@ -364,6 +365,9 @@ export class RequestRun {
 			this.summary.protocol === "anthropic" &&
 			["max_tokens", "model_context_window_exceeded"].includes(this.wire?.finishReason ?? "")
 		);
+	}
+	get isSummaryRequest() {
+		return this.summary.context?.summaryRequest === true;
 	}
 	get isTitle() {
 		return this.summary.purpose !== undefined;
