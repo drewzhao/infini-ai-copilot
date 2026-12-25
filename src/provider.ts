@@ -60,6 +60,7 @@ import {
 } from "./modelPolicy";
 import { applyReasoningRequestControls, buildReplayPreservationRequestControls } from "./reasoningRequest";
 import { applyAnthropicThinkingReplay, applyThinkingReplay, decideThinkingReplayRequest } from "./thinkingReplay";
+import { localTranscript, prepareLocalBinding } from "./localCompaction";
 import { prepareCompactionBinding, prepareMessagesBinding } from "./copilotCompaction";
 import { openAIReplayPrefix } from "./replayFingerprint";
 import { anthropicReplayPrefix } from "./anthropicReplay";
@@ -460,7 +461,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		private readonly deployments?: Deployments,
 		private readonly extensionVersion = "unknown",
 		private readonly archive?: DiagnosticArchive,
-		private readonly legacyThinking?: LegacyThinking
+		private readonly legacyThinking?: LegacyThinking,
+		private readonly workspaceStorage?: string
 	) {}
 
 	private defaultProfile() {
@@ -1570,7 +1572,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		} = this.requestContext(policy, apiKey, options);
 		const captureAssistantMessages = !!conversationId && reasoningProfile.replayScope === "all-assistant-messages";
 		await thinkingReplayStore.prune();
+		const transcript = policy.qwenLimits && localTranscript(this.workspaceStorage, conversationId, openaiMessages);
 		const replayPreflight = applyThinkingReplay({
+			localTranscript: transcript,
 			modelId: model.id,
 			profile: reasoningProfile,
 			messages: openaiMessages,
@@ -1659,7 +1663,9 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 							replayDecision.allowThinkingRoundTrip &&
 							reasoningProfile.allowsMissingReplayPayload &&
 							!reasoningProfile.resetThinkingHistoryOnReplayGap
-								? prepareCompactionBinding(openaiMessages)
+								? transcript
+									? prepareLocalBinding(openaiMessages, transcript)
+									: prepareCompactionBinding(openaiMessages)
 								: undefined,
 						captureAssistantMessages,
 						allowsMissingReplayPayload:

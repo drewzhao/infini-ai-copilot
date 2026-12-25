@@ -37,19 +37,27 @@ function renderUser(body: string): string {
 	return open + (body.length > listLimit ? body.slice(0, listLimit - 16) + "...<truncated>..." : body) + close;
 }
 
-// Copilot keeps the first prompt and a contiguous recent suffix. Never guess
-// which intermediate prompts survived if the received list differs.
-function projectList(users: string[], omitted: number): string {
+// Copilot keeps the first and last prompts. A long middle prompt can be
+// omitted while earlier short prompts still fit. Keep each gap in place:
+// a different host projection must never match the same summary binding.
+function projectList(users: string[], omittedBefore: readonly number[]): string {
 	const last = users.length - 1;
 	if (last === 0) return users[0];
-	let from = last;
+	const reversed = [users[last]];
 	let size = users[0].length + users[last].length;
-	while (from > 1 && size + users[from - 1].length + 1 <= listLimit) {
-		size += users[--from].length + 1;
+	let gap = omittedBefore[last] ?? 0;
+	for (let i = last - 1; i >= 0; i--) {
+		if (i > 0 && size + users[i].length + 1 > listLimit) {
+			gap++;
+		} else {
+			if (gap) reversed.push("... " + gap + " messages omitted ...");
+			reversed.push(users[i]);
+			size += users[i].length + 1;
+			gap = 0;
+		}
+		gap += omittedBefore[i] ?? 0;
 	}
-	const count = omitted + from - 1;
-	const gap = count ? "\n... " + count + " messages omitted ...\n" : "\n";
-	return users[0] + gap + users.slice(from).join("\n");
+	return reversed.reverse().join("\n");
 }
 const separator = "\n\nHere is a summary of the prior context:\n<summary>\n";
 
@@ -153,7 +161,7 @@ function bind(
 	// any omission markers. The *entire* prior summary is still part of the
 	// source fingerprint. Never follow a chain of summary-to-summary lookups.
 	const users: string[] = [];
-	let omitted = 0;
+	const omittedBefore: number[] = [];
 	const previous = history[1]?.content;
 	if (hasCompactedPrefix(history) && typeof previous === "string") {
 		const end = previous.indexOf(separator, introduction.length);
@@ -162,10 +170,7 @@ function bind(
 		if (!list.startsWith(open) || !list.endsWith(close) || list.length > 64 * 1024) return;
 		const parts = list.split(/\n<\/user_message>\n(?:\.\.\. (\d{1,8}) messages omitted \.\.\.\n)?<user_message>\n/);
 		for (let i = 0; i < parts.length; i += 2) {
-			if (parts[i + 1]) {
-				if (i !== 0) return;
-				omitted = Number(parts[i + 1]);
-			}
+			if (parts[i + 1]) omittedBefore[users.length + 1] = Number(parts[i + 1]);
 			users.push((i ? open : "") + parts[i] + (i + 2 < parts.length ? close : ""));
 		}
 	}
@@ -198,7 +203,7 @@ function bind(
 		sawUser = true;
 	}
 	if (!sawUser) return;
-	const list = projectList(users, omitted);
+	const list = projectList(users, omittedBefore);
 	return (summary) => {
 		if (!summary.trim()) return;
 		const target = targetKey(introduction + list + separator + summary + "\n</summary>\n", reminders);
@@ -209,12 +214,13 @@ function bind(
 // A continuation binds one complete assistant tool group and its ordered results
 // to the exact parent. A different call, result or intervening user invalidates it.
 // Save digests only. No transcript or serialized incremental hash state is retained.
-function link(parent: ReplayPrefix, tail: ReplayPrefix, current: ReplayPrefix): CompactionBinding {
-	const target = createHash("sha256")
-		.update("tool-continuation-v1")
-		.update(parent.historyKey)
-		.update(tail.historyKey)
-		.digest("hex");
+function link(
+	parent: ReplayPrefix,
+	tail: ReplayPrefix,
+	current: ReplayPrefix,
+	domain = "tool-continuation-v1"
+): CompactionBinding {
+	const target = createHash("sha256").update(domain).update(parent.historyKey).update(tail.historyKey).digest("hex");
 	return { source: current.historyKey, sourceTools: current.toolHistoryKey, target };
 }
 function complete(ids: string[], results: (string | undefined)[]) {
@@ -247,6 +253,32 @@ export function toolContinuation(
 	)
 		return;
 	return link(prev, openAIReplayPrefix(messages.slice(i)), current);
+}
+
+// Local's background summarizer can finish several ordinary turns late.
+// Bind each transition to the preceding reply AND the entire next user turn.
+export function localContinuation(
+	messages: readonly OpenAIChatMessage[],
+	prefixes: Map<number, ReplayPrefix>,
+	current: ReplayPrefix
+) {
+	if (messages.at(-1)?.role === "tool") return toolContinuation(messages, prefixes, current);
+	const i = messages.length - 2;
+	const parent = prefixes.get(i);
+	const answer = messages[i];
+	const next = messages[i + 1];
+	if (
+		!parent ||
+		answer?.role !== "assistant" ||
+		answer.tool_calls?.length ||
+		typeof answer.content !== "string" ||
+		!answer.content.trim() ||
+		next?.role !== "user" ||
+		typeof next.content !== "string" ||
+		!next.content.trim()
+	)
+		return;
+	return link(parent, openAIReplayPrefix(messages.slice(i)), current, "local-user-continuation-v1");
 }
 
 export function messagesContinuation(
@@ -283,7 +315,8 @@ export function retainedHistory<T extends { role: string }>(
 		messages: readonly T[],
 		prefixes: Map<number, ReplayPrefix>,
 		current: ReplayPrefix
-	) => CompactionBinding | undefined
+	) => CompactionBinding | undefined,
+	projection?: { target: string; followUp?: { index: number; prefix: ReplayPrefix } }
 ) {
 	const first = enabled ? messages.findIndex((m) => m.role === "assistant") : -1;
 	const matched = new Map<number, ReplayPrefix>();
@@ -291,12 +324,13 @@ export function retainedHistory<T extends { role: string }>(
 		prefix(index: number) {
 			const current = prefixes.get(index);
 			if (first < 0 || !current) return;
-			if (index === first) return store.retainedPrefix(scope, current.historyKey);
+			if (index === first) return store.retainedPrefix(scope, projection?.target ?? current.historyKey);
 			if (!matched.size) return;
+			if (projection?.followUp?.index === index && matched.has(first)) return projection.followUp.prefix;
 			const link = continuation(messages.slice(0, index), matched, current);
 			return link && store.retainedPrefix(scope, link.target, "continuation");
 		},
-		matchedTool(index: number, source: ReplayPrefix) {
+		matchedTurn(index: number, source: ReplayPrefix) {
 			matched.set(index, source);
 		},
 	};

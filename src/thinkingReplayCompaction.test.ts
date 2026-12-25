@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { localTranscript, prepareLocalBinding } from "./localCompaction";
 import { prepareCompactionBinding } from "./copilotCompaction";
 import type { OpenAIChatMessage } from "./openai/openaiTypes";
 import { resolveModelPolicy } from "./modelPolicy";
@@ -6,7 +7,7 @@ import { openAIReplayPrefix } from "./replayFingerprint";
 import { applyThinkingReplay } from "./thinkingReplay";
 import { isReplayEntry, ThinkingReplayStore, type ThinkingReplayEntry } from "./thinkingReplayStore";
 
-describe("Copilot concurrent compaction and ordinary replies", () => {
+describe("Concurrent compaction and ordinary replies", () => {
 	const modelId = "qwen4-max";
 	const model = { id: modelId, object: "model", owned_by: "infini", created: 1 };
 	const { profile } = resolveModelPolicy(
@@ -71,7 +72,7 @@ describe("Copilot concurrent compaction and ordinary replies", () => {
 		now = 1;
 		await reload();
 	});
-	function begin(messages: OpenAIChatMessage[], content: string, thought: string) {
+	function begin(messages: OpenAIChatMessage[], content: string, thought: string, localTranscript?: string) {
 		const { turnId } = store.beginTurn({
 			modelId,
 			profileId: profile.id,
@@ -81,8 +82,11 @@ describe("Copilot concurrent compaction and ordinary replies", () => {
 			captureAssistantMessages: true,
 			allowsMissingReplayPayload: true,
 			...openAIReplayPrefix(messages),
-			bindCompaction: prepareCompactionBinding(messages),
-			continuation: applyThinkingReplay({ modelId, profile, messages, replayScopeKey: scope, store }).continuation,
+			bindCompaction: localTranscript
+				? prepareLocalBinding(messages, localTranscript)
+				: prepareCompactionBinding(messages),
+			continuation: applyThinkingReplay({ modelId, profile, messages, replayScopeKey: scope, store, localTranscript })
+				.continuation,
 		});
 		store.appendAssistantContent(turnId, content);
 		if (thought) store.appendReasoning(turnId, thought);
@@ -207,6 +211,35 @@ describe("Copilot concurrent compaction and ordinary replies", () => {
 		assert.ok(!isReplayEntry({ ...entry, compaction: { ...entry.compaction, target: undefined } }));
 		assert.ok(!isReplayEntry({ ...entry, compaction: { ...entry.compaction, target: "fake" } }));
 	});
+	it("keeps short users before an oversized middle prompt and binds the exact omission position", async () => {
+		const line = (value: string) => "<user_message>\n" + value + "\n</user_message>";
+		const prompts = ["start", "older", "newer", "x".repeat(165000), "pending"];
+		const history = [system, reminder, ...prompts.flatMap((v) => [user(timestamp + v), answer]).slice(0, -1)];
+		await store.commit(reply(history));
+		await store.commit(summarize(history));
+		await reload();
+		const gap = "... 1 messages omitted ...";
+		const projected = [line("start"), line("older"), line("newer"), gap, line("pending")];
+		const restore = (list: string[]) => replay(compacted.with(1, frame(list.join("\n"))));
+		assert.equal(restore(projected).messages[3].reasoning_content, "original");
+		assert.equal(restore([line("start"), gap, line("older"), line("newer"), line("pending")]).replayedCount, 0);
+		assert.equal(restore(projected.with(1, line("edited"))).replayedCount, 0);
+		assert.equal(restore(projected.with(3, "... 2 messages omitted ...")).replayedCount, 0);
+		assert.doesNotMatch(JSON.stringify(entries), /x{100}/);
+	});
+
+	it("preserves the location of earlier gaps across a second compaction", async () => {
+		const prior =
+			"<user_message>\nfirst\n</user_message>\n<user_message>\nsecond\n</user_message>\n... 2 messages omitted ...\n<user_message>\nlast\n</user_message>";
+		const history = [system, frame(prior), reminder, answer, user(timestamp + "x".repeat(100000)), answer, prompt];
+		await store.commit(reply(history));
+		await store.commit(summarize(history));
+		await reload();
+		const next = prior + "\n... 1 messages omitted ...\n<user_message>\nread record\n</user_message>";
+		assert.equal(replay(compacted.with(1, frame(next))).messages[3].reasoning_content, "original");
+		assert.equal(replay(compacted.with(1, frame(next.replace("2 messages", "1 messages")))).replayedCount, 0);
+	});
+
 	it("carries prior omissions forward and matches the host's clipped final user prompt", async () => {
 		const first = "<user_message>\nfirst\n</user_message>";
 		const prior = first + "\n... 2 messages omitted ...\n<user_message>\nlast\n</user_message>";
@@ -294,5 +327,129 @@ describe("Copilot concurrent compaction and ordinary replies", () => {
 		const line = "<user_message>\nread record\n</user_message>";
 		assert.equal(replay(compacted.with(1, frame(line + "\n" + line))).messages[3].reasoning_content, "original");
 		assert.equal(replay().replayedCount, 0);
+	});
+
+	describe("Local background summaries", () => {
+		const id = "555950fd-f06e-45ce-8f30-f31517853fc7";
+		const memory = user("<userMemory>private</userMemory>\n<repoMemory>private</repoMemory>");
+		const pending = user("<context>date</context>\n<userRequest>read file</userRequest>\n");
+		const history = [system, memory, user("previous private request"), answer, pending];
+		const path = localTranscript("/workspace/extension", id, history)!;
+		const instruction = user(
+			"The conversation has grown too large for the context window and must be compacted now.\n\n" +
+				"Instructions\nDo NOT call any tools. Your ONLY task right now is to produce a comprehensive summary of the conversation so far.\n"
+		);
+		const body = "<analysis>scratch</analysis>\n<summary>\n" + summary + "\n</summary>";
+		const hint =
+			'\nIf you need specific details from before compaction (such as exact code snippets, error messages, tool results, or content you previously generated), use the read_file tool to look up the full uncompacted conversation transcript at: "' +
+			path +
+			'"' +
+			'\nAt the time this summary was created, the transcript had 15 lines.\nExample usage: read_file(filePath: "' +
+			path +
+			'")';
+		const localFrame = (suffix = hint) =>
+			user("<conversation-summary>\n" + summary + suffix + "\n</conversation-summary>\n");
+		const kept = [system, memory, localFrame(), pending, answer, user("next")];
+		const generate = (source = history, output = body) => begin([...source, instruction], output, "summary-only", path);
+		const restore = (messages = kept, replayScopeKey = scope, transcript: string | undefined = path) =>
+			applyThinkingReplay({ modelId, profile, messages, store, replayScopeKey, localTranscript: transcript });
+
+		it("matches the rendered summary, workspace and pending user across reload, independently of commit order", async () => {
+			assert.ok(path);
+			assert.equal(localTranscript(undefined, id, history), undefined);
+			assert.equal(localTranscript("/workspace", "../other", history), undefined);
+			assert.equal(localTranscript("/workspace", id, source), undefined);
+			await store.commit(generate());
+			assert.equal(restore().replayedCount, 0);
+			await store.commit(reply(history));
+			await reload();
+			assert.equal(restore().messages[4].reasoning_content, "original");
+			assert.equal(restore(kept.with(2, localFrame(""))).replayedCount, 1);
+			assert.equal(restore(kept.with(2, localFrame("")), scope, path + "changed").replayedCount, 0);
+			assert.equal(restore(kept.with(2, localFrame(hint.replace(/\nAt the time.*lines\./, "")))).replayedCount, 1);
+			assert.equal(replay(kept).replayedCount, 0);
+			assert.equal(restore(kept, "v3:" + "a".repeat(64)).replayedCount, 0);
+			assert.equal(restore(kept, scope, path + "changed").replayedCount, 0);
+			assert.ok(entries.every(isReplayEntry));
+			assert.doesNotMatch(JSON.stringify(entries), /private|scratch|workspace|555950fd/);
+			now += 1100;
+			assert.equal(restore().replayedCount, 0);
+		});
+		it("does not use edited context, mismatched transcript hints, or an incomplete or ambiguous summary", async () => {
+			await store.commit(reply(history));
+			store.abort(generate());
+			for (const invalid of ["", "text", "<summary>  </summary>", body.slice(0, -2), body + body]) {
+				assert.equal(prepareLocalBinding([...history, instruction], path)?.(invalid), undefined);
+			}
+			assert.equal(prepareLocalBinding([...history, user("quoted " + instruction.content)], path), undefined);
+			assert.equal(prepareLocalBinding([...history, call, tool, instruction], path), undefined);
+			assert.equal(restore().replayedCount, 0);
+			await store.commit(generate());
+			for (const [index, changed] of [
+				[0, { ...system, content: "other" }],
+				[1, user("other")],
+				[2, user("edited")],
+				[2, localFrame("extra")],
+				[2, localFrame(hint.replace(id, "other"))],
+				[2, localFrame(hint.replace("15 lines.", "15 lines.\nedited"))],
+				[3, user("new")],
+				[4, { ...answer, content: "rewritten" }],
+			] as const)
+				assert.equal(restore(kept.with(index, changed)).replayedCount, 0);
+			await store.commit(generate(history.with(2, user("branch"))));
+			await reload();
+			assert.equal(restore().replayedCount, 0);
+		});
+		it("verifies an interrupted Local tool round after restart without rewriting the user message", async () => {
+			const reminder =
+				"<context>\nThe current date is 2026-12-25.\n</context>\n<reminderInstructions>\nRead only.\n</reminderInstructions>\n";
+			const request = "<userRequest>\nRead the file.\n</userRequest>\n";
+			const original = user(reminder + request);
+			const next = user(reminder + "<userRequest>\nRepeat.\n</userRequest>\n");
+			const h = history.with(-1, original);
+			const invoke = begin(h, "", "tool thought", path);
+			store.recordToolCall(invoke, "c", "read", {});
+			await store.commit(invoke);
+			await store.commit(generate(h));
+			const followUp = [system, memory, localFrame(), original, call, tool, next];
+			await store.commit(begin(followUp, "private-visible", "recovered", path));
+			await reload();
+			const resumed = [...followUp.with(3, user(request)), answer, user("continue")];
+			const result = restore(resumed);
+			assert.equal(result.messages[4].reasoning_content, "tool thought");
+			assert.equal(result.messages[7].reasoning_content, "recovered");
+			assert.equal(result.messages[3].content, request);
+			assert.equal(restore(resumed.with(3, user(request.replace("file", "folder")))).replayedCount, 0);
+			assert.equal(restore(resumed.with(6, user(String(next.content).replace("2026", "2025")))).replayedCount, 0);
+			assert.equal(restore(resumed.with(6, user("unverified"))).replayedCount, 0);
+			assert.equal(restore(resumed.with(4, { ...call, content: "other" })).replayedCount, 0);
+			assert.equal(restore(resumed.with(5, { ...tool, content: "changed" })).replayedCount, 1);
+			assert.equal(restore(resumed.with(7, { ...answer, content: "changed" })).replayedCount, 1);
+		});
+
+		it("follows each complete ordinary reply and tool result while the summary is pending", async () => {
+			const first = [...history, answer, user("second request")];
+			const second = [...first, call, tool];
+			await store.commit(reply(history));
+			const invoke = begin(first, "", "tool thought", path);
+			store.recordToolCall(invoke, "c", "read", {});
+			await store.commit(invoke);
+			await store.commit(begin(second, "private-visible", "after tool", path));
+			await store.commit(generate());
+			await reload();
+			const after = [...kept.slice(0, 4), ...second.slice(history.length), answer, user("next")];
+			assert.deepEqual(
+				restore(after)
+					.messages.filter((m) => m.role === "assistant")
+					.map((m) => m.reasoning_content),
+				["original", "tool thought", "after tool"]
+			);
+			assert.equal(restore(after.with(5, user("edit"))).replayedCount, 1);
+			assert.equal(
+				restore(after.with(6, { ...call, tool_calls: [{ ...call.tool_calls![0], id: "other" }] })).replayedCount,
+				1
+			);
+			assert.equal(restore(after.with(7, { ...tool, content: "changed" })).replayedCount, 2);
+		});
 	});
 });

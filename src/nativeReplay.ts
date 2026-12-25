@@ -75,7 +75,7 @@ export function nativeReplay<T>(
 		if (verifyingSearch && (!relocatedAssistantKey || saved?.relocatedAssistantKey !== relocatedAssistantKey)) return;
 		const output = saved?.reasoningDetails;
 		if (codec.valid(output) && buildOpenAIAssistantReplayKey("", codec.project(output)) === digest) {
-			if (source && assistant.tool_calls?.length && index !== undefined) retained.matchedTool(index, source);
+			if (source && assistant.tool_calls?.length && index !== undefined) retained.matchedTurn(index, source);
 			return output;
 		}
 	}

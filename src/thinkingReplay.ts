@@ -1,4 +1,6 @@
+import { localRetainedTarget } from "./localCompaction";
 import {
+	localContinuation,
 	hasCompactedPrefix,
 	type CompactionBinding,
 	toolContinuation,
@@ -210,6 +212,7 @@ export function applyThinkingReplay(input: {
 	readonly modelId: string;
 	readonly profile?: ReasoningDialectProfile;
 	readonly messages: readonly OpenAIChatMessage[];
+	readonly localTranscript?: string;
 	readonly allowAssistantLookup?: boolean;
 	readonly store: ThinkingReplayStore;
 	readonly replayScopeKey?: string;
@@ -238,18 +241,21 @@ export function applyThinkingReplay(input: {
 		profileId: input.profile?.id ?? "legacy-reasoning-content",
 		carrier,
 	};
+	const localTarget = input.localTranscript ? localRetainedTarget(input.messages, input.localTranscript) : undefined;
+	const continuation = input.localTranscript ? localContinuation : toolContinuation;
 	const retained = retainedHistory(
 		!!(
 			replayAllAssistantMessages &&
 			input.profile?.allowsMissingReplayPayload &&
 			!input.profile.resetThinkingHistoryOnReplayGap &&
-			hasCompactedPrefix(input.messages)
+			(localTarget || hasCompactedPrefix(input.messages))
 		),
 		input.store,
 		lookupScope,
 		input.messages,
 		prefixes,
-		toolContinuation
+		continuation,
+		localTarget
 	);
 	const capturePrefix = restoreSearchPrefixes(
 		input.messages,
@@ -336,7 +342,7 @@ export function applyThinkingReplay(input: {
 				conflictingCallIds.push(...replayByCallId.map((entry) => entry.callId));
 				return { ...message };
 			}
-			if (source) retained.matchedTool(messageIndex, source);
+			if (source) retained.matchedTurn(messageIndex, source);
 			if (first.entry.observedWithoutReplayPayload) {
 				emptyTurnIndexes.push(messageIndex);
 				return { ...message };
@@ -372,12 +378,20 @@ export function applyThinkingReplay(input: {
 			!message.tool_call_id
 		) {
 			const source = retained.prefix(messageIndex);
-			if (source)
+			if (source) {
 				entry = input.store.lookupAssistant({
 					...lookupScope,
 					assistantMessageKey: buildOpenAIAssistantReplayKey(source.historyKey, message),
 					readOnly: true,
 				});
+				if (
+					localTarget &&
+					entry &&
+					!entry.conflictingReplayPayload &&
+					(entry.observedWithoutReplayPayload || replayPayloadKey(entry, carrier))
+				)
+					retained.matchedTurn(messageIndex, source);
+			}
 		}
 		if (!entry) {
 			// A shorter history and matching text alone do not prove that a
@@ -414,7 +428,7 @@ export function applyThinkingReplay(input: {
 		...(capturePrefix ? { capturePrefix } : {}),
 		...(current &&
 			replayAllAssistantMessages && {
-				continuation: toolContinuation(input.messages, prefixes, capturePrefix ?? current),
+				continuation: continuation(input.messages, prefixes, capturePrefix ?? current),
 			}),
 		messages,
 		allRequiredReasoningReplayed:
@@ -609,7 +623,7 @@ export function applyAnthropicThinkingReplay(input: {
 			return clonedMessage;
 		}
 		if (!first) {
-			if (source) retained.matchedTool(messageIndex, source);
+			if (source) retained.matchedTurn(messageIndex, source);
 			emptyTurnIndexes.push(messageIndex);
 			return clonedMessage;
 		}
@@ -618,7 +632,7 @@ export function applyAnthropicThinkingReplay(input: {
 			conflictingCallIds.push(...toolUses.map((tool) => tool.id));
 			return clonedMessage;
 		}
-		if (source) retained.matchedTool(messageIndex, source);
+		if (source) retained.matchedTurn(messageIndex, source);
 		replayedCount++;
 		return { ...clonedMessage, content: restored };
 	};
