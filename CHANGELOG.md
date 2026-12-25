@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.8] - 2026-12-25
+
+### Changed
+
+- Show estimated input in the status bar before a reply and switch to API input
+  when available. Hover to see token counts and the VS Code input budget.
+- Improve extension estimates for long Chinese text, mixed code and tool results
+  on GenStudio Cloud with `qwen4-max` over Chat Completions. Local still uses its
+  own tokenizer for message compaction.
+- Reduce overestimation of registered tool definitions when Local counts tokens
+  for `qwen4-max` with Chat Completions on GenStudio Cloud. The Copilot harness
+  uses its own estimator.
+- Allow longer text replies from `qwen4-max` in Copilot chats on GenStudio Cloud
+  with Chat Completions. Automatic allows up to 64K when space permits. Choose
+  32K to keep the earlier cap, or up to 256K for longer replies. VS Code still
+  normally reserves 32K for output. With thinking off, output is capped at 128K.
+- Use a maximum 1,000,000-token window for this route. Respect the input limit for each
+  thinking mode and lower the output cap on measured near-full continuations.
+  Request diagnostics flag inputs near the limit and explain how to recover after a rejection.
+  Both Local and Copilot summary requests are identified separately from regular chat on this route.
+
+### Fixed
+
+- Report the total token count alongside input and output counts so the Local harness
+  can read usage for completed turns. Copilot continues to receive separate counts.
+  Cached input and reasoning tokens are counted only once.
+- Report measured usage when a text reply reaches its output limit and the service
+  supplies final counts. Keep the response marked incomplete and exclude its
+  unfinished reasoning from history.
+- Restore the reasoning of a retained reply when Copilot compacts a conversation
+  and skips a large user message between shorter prompts.
+- Restore reasoning for verified replies and tool calls retained after Local applies
+  a background summary with `qwen4-max` on GenStudio Cloud Chat Completions.
+  If a request exceeds the input limit after a tool result, suggest reading a smaller excerpt.
+
 ## [0.7.7] - 2026-12-24
 
 ### Changed

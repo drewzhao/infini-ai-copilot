@@ -10,12 +10,49 @@ Use Node 24 or newer and npm from the extension root. The host stub uses Node’
 | `node test/replay/gpt-session.mjs --live --model ID`                 | Compiled provider, encrypted disk storage, Node process restarts, GenStudio discovery and Responses | Host, settings, session hint and task. The read tool accesses a generated local file |
 | `npm run test:replay:genstudio -- --live --observe --model kimi-k3` | Manual Agent session, GenStudio Provider for Copilot, GenStudio API, file reads       | Generated workspace and catalog. The operator confirms the harness and restarts                                |
 
+Track host dependencies and version-specific observations in the [VS Code API compatibility record](VSCODE-API-COMPATIBILITY.md).
+
 Use **Copilot** as the regression baseline. Keep any **Local** comparison in a separate report. Check the
 `harness` field before comparing runs. The manual observer records the operator's selection. Provider workers
 and cache benchmarks use `simulated-vscode-host` even with live traffic. Stable host tests use `none` because
 they call the model directly. Reports without a recorded selection display `unknown`.
 
 The protocol verifier derives expected history from each original response stream, independently of extension telemetry. It compares the reasoning parts, signature, order, tool IDs, names, arguments and result pairing on subsequent requests. Totals count the reasoning resubmitted on each restart. An already counted part may appear again. Empty turns must remain empty. A failed request, missing history or unexpected injection fails its session. A model needs at least one ordinary and one tool sample with reasoning across the sessions in the report. Messages also needs a signature sample. A missing sample fails coverage even if every observed part matched.
+
+## Compare input estimates across a restart
+
+The stable provider API exposes token limits but no pre-send host estimate. Use this offline check
+when an isolated harness test supplies the estimate independently. Compare the last main request
+before a verified process restart with the first main request after reopening the same session.
+Use short, equivalent prompts. Keep tools and history consistent and exclude summaries and titles.
+
+Run `node test/replay/restart-estimates.mjs < counts.json` with sanitized counts only. Keep each
+harness's results separate. For each request, `apiInput` is the service's actual input token count,
+including cache reads once. Use the Copilot pre-send estimate for `hostEstimate`. On Local 1.151.1,
+record the rendered message tokens and tool definition tokens at the post-render compaction check.
+Local uses `max(render + tools, lastInput)`. Use the latest prompt count actually restored by the host
+for `lastInput`. Local can skip a turn if it lacks a nonzero input or output count, so copying the last
+API response blindly can give the wrong floor. Set `lastInput` to `null` only if the host has no floor.
+Omit any pair missing a measurement. The examples use synthetic counts.
+
+```json
+[
+  {
+    "harness": "Copilot",
+    "before": { "hostEstimate": 99, "apiInput": 100 },
+    "resumed": { "hostEstimate": 90, "apiInput": 120 }
+  },
+  {
+    "harness": "Local",
+    "before": { "render": 80, "tools": 20, "lastInput": null, "apiInput": 100 },
+    "resumed": { "render": 100, "tools": 20, "lastInput": 100, "apiInput": 110 }
+  }
+]
+```
+
+An optional `followUp` uses the same fields as `resumed`. Positive errors indicate overestimation.
+`changePercentagePoints` subtracts the pre-restart percentage error from the resumed error.
+A large error with little change may already have been present before the restart.
 
 ## Gemini signature recovery
 
