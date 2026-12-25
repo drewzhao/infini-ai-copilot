@@ -5,7 +5,7 @@ const { readFile } = require("node:fs/promises");
 const { join } = require("node:path");
 const host = require("./provider.cjs");
 
-async function invoke({ workspace, servingWindow, key, apiKey, id, history, steps, session, live }) {
+async function invoke({ workspace, servingWindow, key, apiKey, id, history, hostThinking, steps, session, live }) {
 	// The parent permits a second POST only after a recognized HTTP 400
 	// and verifies the exact empty-text omission before sending it.
 	const config = { retry: { enabled: true, max_attempts: 2 } };
@@ -31,6 +31,8 @@ async function invoke({ workspace, servingWindow, key, apiKey, id, history, step
 		const [{ text, type, status = 200 }] = await reply;
 		return new Response(text, { status, headers: { "content-type": type } });
 	};
+	const summary = () => ["Display", " only"];
+	const restore = host.historyReader(history, hostThinking, summary);
 	const { vscode, provider, models, token, dispose } = await host.openProvider({
 		baseUrl: "http://127.0.0.1:1",
 		workspace,
@@ -58,15 +60,6 @@ async function invoke({ workspace, servingWindow, key, apiKey, id, history, step
 				additionalProperties: false,
 			},
 		}));
-		const restore = ({ role, parts }) => ({
-			role,
-			content: parts.map((p) => {
-				if (p.kind === "call") return new vscode.LanguageModelToolCallPart(p.callId, p.name, p.input);
-				const text = new vscode.LanguageModelTextPart(p.value);
-				return p.kind === "result" ? new vscode.LanguageModelToolResultPart(p.callId, [text]) : text;
-			}),
-		});
-
 		for (const step of steps) {
 			let inputs = [{ kind: "text", value: step.prompt }];
 			if (!step.prompt) {
@@ -87,6 +80,7 @@ async function invoke({ workspace, servingWindow, key, apiKey, id, history, step
 			}
 			history.push({ role: 1, parts: inputs });
 			const parts = [];
+			const thinking = [];
 			await provider.provideLanguageModelChatResponse(
 				model,
 				history.map(restore),
@@ -97,7 +91,8 @@ async function invoke({ workspace, servingWindow, key, apiKey, id, history, step
 				},
 				{
 					report(part) {
-						if (part instanceof vscode.LanguageModelTextPart) parts.push({ kind: "text", value: part.value });
+						if (hostThinking && part instanceof vscode.LanguageModelThinkingPart) thinking.push(part.value);
+						else if (part instanceof vscode.LanguageModelTextPart) parts.push({ kind: "text", value: part.value });
 						else if (part instanceof vscode.LanguageModelToolCallPart)
 							parts.push({ kind: "call", callId: part.callId, name: part.name, input: part.input });
 						else throw Error("private");
@@ -105,6 +100,7 @@ async function invoke({ workspace, servingWindow, key, apiKey, id, history, step
 				},
 				token
 			);
+			if (hostThinking && thinking.flat().join("") !== summary().join("")) throw Error("thinking");
 			if (!parts.length) throw Error("empty");
 			history.push({ role: 2, parts });
 		}
@@ -118,7 +114,7 @@ process.once("message", async (input) => {
 	try {
 		process.send(await invoke(input));
 	} catch (e) {
-		const known = ["authorization", "eligibility", "call", "empty", "private"];
+		const known = ["authorization", "eligibility", "call", "empty", "private", "thinking"];
 		process.send({ error: known.includes(e.message) ? e.message : "provider" });
 	} finally {
 		process.disconnect();

@@ -34,6 +34,75 @@ const responses: ModelRoute = { ...chat, transport: "responses", endpointKind: "
 const routeFor = { anthropic: messages, openai: chat, responses };
 
 describe("Model policy", () => {
+	it("uses the decimal Qwen4-Max window and independent mode ceilings without rewriting discovery", () => {
+		for (const context_length of [1000000, 1048576]) {
+			const live = { ...raw("qwen4-max"), context_length, max_output_length: 262144 };
+			const policy = resolveModelPolicy(live, enrichModelWithBuiltInMetadata(live), chat, settings);
+			assert.equal(live.context_length, context_length);
+			assert.equal(policy.contextLength, 1000000);
+			assert.equal(policy.contextSource, context_length === 1000000 ? "api" : "catalog");
+			assert.deepEqual(policy.budget, { maxInputTokens: 967232, maxOutputTokens: 32768 });
+			assert.deepEqual(policy.qwenLimits, {
+				thinking: { input: 983616, output: 262144 },
+				nonThinking: { input: 991808, output: 131072 },
+			});
+			assert.equal(policy.dynamicChatOutputLimit, 262144);
+		}
+	});
+
+	it("only expands replies on confirmed Qwen4-Max cloud Chat requests", () => {
+		const live = { ...raw("qwen4-max"), context_length: 1048576, max_output_length: 262144 };
+		const resolve = (row = live, route = chat) => resolveModelPolicy(row, row, route, settings);
+		assert.equal(resolve({ ...live, max_output_length: 98304 }).dynamicChatOutputLimit, 98304);
+		assert.equal(resolve({ ...live, max_output_length: 524288 }).dynamicChatOutputLimit, 262144);
+		assert.equal(resolve({ ...live, context_length: 262144 }).dynamicChatOutputLimit, 65536);
+		assert.equal(resolve({ ...live, max_output_length: 32768 }).dynamicChatOutputLimit, undefined);
+		for (const untouched of [
+			resolve({ ...live, id: "qwen4-max-private" }),
+			resolve(live, messages),
+			resolve(live, responses),
+			resolve(live, { ...chat, baseUrl: "https://other.invalid/v1" }),
+			resolveModelPolicy(live, live, chat, settings, false),
+		]) {
+			assert.equal(untouched.dynamicChatOutputLimit, undefined);
+			assert.equal(untouched.qwenLimits, undefined);
+			assert.equal(untouched.contextLength, live.context_length);
+			assert.deepEqual(untouched.budget, { maxInputTokens: 1015808, maxOutputTokens: 32768 });
+		}
+		// The catalog can fill gaps, but it cannot opt a request into expansion.
+		for (const missing of ["context_length", "max_output_length"] as const) {
+			const policy = resolveModelPolicy({ ...live, [missing]: undefined }, live, chat, settings);
+			assert.equal(policy.dynamicChatOutputLimit, undefined);
+		}
+		for (const mismatch of [{ context_length: 1000000 }, { max_output_length: 262145 }, { id: "other" }]) {
+			assert.equal(
+				resolveModelPolicy({ ...live, ...mismatch }, live, chat, settings).dynamicChatOutputLimit,
+				undefined
+			);
+		}
+	});
+
+	it("preserves smaller live Qwen limits when enriched metadata disagrees", () => {
+		const live = { ...raw("qwen4-max"), context_length: 131072, max_output_length: 8192 };
+		const catalog = { ...live, context_length: 1048576, max_output_length: 262144 };
+		const policy = resolveModelPolicy(live, catalog, chat, settings);
+		assert.equal(policy.contextLength, 131072);
+		assert.equal(policy.providerMaxOutput, 8192);
+		assert.deepEqual(policy.budget, { maxInputTokens: 122880, maxOutputTokens: 8192 });
+		assert.deepEqual(policy.qwenLimits?.thinking, { input: 131072, output: 8192 });
+		assert.deepEqual(policy.qwenLimits?.nonThinking, { input: 131072, output: 8192 });
+		assert.equal(policy.dynamicChatOutputLimit, undefined);
+	});
+
+	it("never advertises inputs past the stricter Qwen cap when output is small or unknown", () => {
+		for (const max_output_length of [undefined, 8192]) {
+			const live = { ...raw("qwen4-max"), context_length: 1048576, max_output_length };
+			const policy = resolveModelPolicy(live, live, chat, settings);
+			assert.deepEqual(policy.budget, { maxInputTokens: 983616, maxOutputTokens: max_output_length ?? 4096 });
+			assert.equal(policy.dynamicChatOutputLimit, undefined);
+		}
+	});
+
 	it("keeps Kimi on Chat by default and recognizes tools when users select cloud Messages", () => {
 		const selected = { ...messages, source: "user" } as const;
 		for (const id of ["kimi-k3", "kimi-k3.1-pro"]) {

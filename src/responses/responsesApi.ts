@@ -80,6 +80,13 @@ function responsesUsage(usage: unknown, ttftMs?: number): ApiUsage | undefined {
 	return counts && ttftMs !== undefined ? { ...counts, ttftMs } : counts;
 }
 
+// Keep partial output out of the successful result type and the replay store.
+export class ResponsesOutputLimitError extends StreamParseError {
+	constructor(readonly usage: ApiUsage) {
+		super("Responses reached the output limit.");
+	}
+}
+
 function parseData(data: string): Record<string, unknown> {
 	try {
 		const event: unknown = JSON.parse(data);
@@ -144,6 +151,18 @@ export async function processResponsesStream(
 			}
 			if (payload.error != null || type === "error" || type === "response.failed") {
 				throw new StreamParseError("Responses returned a failure event.");
+			}
+			if (type === "response.incomplete" && streamed.trim() && isRecord(payload.response)) {
+				const response = payload.response;
+				if (
+					response.error == null &&
+					(response.status === undefined || response.status === "incomplete") &&
+					isRecord(response.incomplete_details) &&
+					response.incomplete_details.reason === "max_output_tokens"
+				) {
+					const usage = responsesUsage(response.usage, ttftMs);
+					if (usage?.outputTokens) throw new ResponsesOutputLimitError(usage);
+				}
 			}
 			if (type === "response.incomplete" || type === "response.cancelled") {
 				throw new StreamParseError("Responses ended before generation completed.");

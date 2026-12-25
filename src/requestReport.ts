@@ -247,13 +247,33 @@ function contextDetails(r: RequestSummary) {
 		context?.maxInputTokens &&
 			context.maxOutputTokens &&
 			vscode.l10n.t("Advertised input/output limits {0}/{1}", context.maxInputTokens, context.maxOutputTokens),
+		context?.inputLimit &&
+			context.contextLength &&
+			vscode.l10n.t("Input limit {0} · Context window {1}", context.inputLimit, context.contextLength),
 		context?.hostMaxTokens && vscode.l10n.t("Host output limit {0}", context.hostMaxTokens),
+		context?.requestMaxTokens && vscode.l10n.t("Request output limit {0}", context.requestMaxTokens),
 		context?.titleMaxTokens && vscode.l10n.t("Title request output limit {0}", context.titleMaxTokens),
 		usage && vscode.l10n.t("Last API input/output {0}/{1}", usage.inputTokens ?? "?", usage.outputTokens ?? "?"),
+		context?.nearInputLimit && vscode.l10n.t("This request used at least 95% of the input limit."),
+		r.errorCode === "INPUT_LIMIT" && inputLimitAdvice(r),
 		usage?.reasoningTokens !== undefined && vscode.l10n.t("Of which reasoning tokens {0}", usage.reasoningTokens),
 	]
 		.filter(Boolean)
 		.join(" · ");
+}
+
+function inputLimitAdvice(record: RequestSummary) {
+	if (record.context?.summaryRequest) {
+		return vscode.l10n.t("The chat was too long to summarize. Start a new chat with only the key details.");
+	}
+	if (record.context?.endsWithToolResult) {
+		return vscode.l10n.t(
+			"The input exceeded the limit after a tool returned a result. Run /compact and ask for a smaller excerpt. If that fails, start a new chat."
+		);
+	}
+	return vscode.l10n.t(
+		"The input was too long. Shorten your message, attach fewer files, or run /compact. If that fails, start a new chat."
+	);
 }
 
 function details(r: RequestSummary) {
@@ -378,6 +398,7 @@ export function registerClearDiagnosticHistory(clear: () => Promise<void>) {
 }
 
 export async function showRecoveryError(record: RequestSummary, version: string) {
+	if (record.errorCode === "INPUT_LIMIT") return offerDiagnostics(record, version, inputLimitAdvice(record));
 	const history = record.errorCode === "GEMINI_HISTORY_SIGNATURE_MISSING";
 	const mismatch = record.errorCode === "GEMINI_PREFIX_MISMATCH";
 	const unsigned = record.errorCode?.startsWith("GEMINI_SIGNATURE_");
@@ -407,6 +428,10 @@ export async function showRecoveryError(record: RequestSummary, version: string)
 						: vscode.l10n.t(
 								"Gemini’s first tool call lacked a valid signature. No tool was submitted. Send the message again."
 							);
+	return offerDiagnostics(record, version, message);
+}
+
+async function offerDiagnostics(record: RequestSummary, version: string, message: string) {
 	const show = vscode.l10n.t("Show Diagnostics"),
 		report = vscode.l10n.t("Copy Diagnostic Report");
 	const choice = await vscode.window.showWarningMessage(message, show, report);

@@ -213,6 +213,98 @@ test("a successful HTTP 429 retry retains both attempts and counts usage only wh
 	});
 });
 
+test("only visible output with a final count at the limit sends usage, while the turn stays incomplete", async (t) => {
+	let current;
+	const { ask, history } = await setup(t, () => current);
+	const partialChat =
+		event({ choices: [{ delta: { content: privateText } }], usage: { prompt_tokens: 42, completion_tokens: 1 } }) +
+		event({ choices: [{ delta: {}, finish_reason: "length" }] });
+	const done = "data: [DONE]\n\n";
+	const partialMessages = messagesFixture({
+		...reply,
+		usage: { input_tokens: 10, cache_read_input_tokens: 20, cache_creation_input_tokens: 12, output_tokens: 1 },
+	}).split("event: message_delta")[0];
+	const limit = (usage) => event({ type: "message_delta", delta: { stop_reason: "max_tokens" }, usage });
+	const stop = event({ type: "message_stop" });
+	const partialResponse = event({ type: "response.output_text.delta", delta: privateText });
+	const incomplete = (reason, output = []) =>
+		event({
+			type: "response.incomplete",
+			response: {
+				status: "incomplete",
+				incomplete_details: { reason },
+				output,
+				usage: { input_tokens: 42, output_tokens: 32768 },
+			},
+		});
+	const usage = { prompt_tokens: 42, completion_tokens: 32768 };
+	const total = { ...usage, total_tokens: 32810 };
+	for (const [id, body, expected, failed] of [
+		[chat, partialChat + event({ choices: [], usage }) + done, [total]],
+		[
+			messages,
+			partialMessages + limit({ output_tokens: 32768 }) + stop,
+			[{ ...total, prompt_tokens_details: { cached_tokens: 20 } }],
+		],
+		[responses, partialResponse + incomplete("max_output_tokens"), [total]],
+		// Earlier counters can be stale. Don't pass them to the host or count an interrupted stream.
+		[chat, partialChat + done, []],
+		[messages, partialMessages + limit() + stop, []],
+		[messages, partialMessages + limit({ output_tokens: 32768 }), []],
+		[responses, partialResponse + incomplete("content_filter"), [], true],
+		[responses, partialResponse + incomplete("max_output_tokens", [{ type: "function_call" }]), [], true],
+	]) {
+		current = body;
+		const parts = [];
+		const result = ask(id, (part) => {
+			if (part instanceof host.LanguageModelDataPart && part.mimeType === "usage")
+				parts.push(JSON.parse(Buffer.from(part.data).toString()));
+		});
+		if (failed) await assert.rejects(result);
+		else assert.equal(await result, privateText);
+		assert.deepEqual(parts, expected, id);
+		const {
+			recent: [record],
+			failures,
+		} = await history();
+		assert.equal(record.outcome, failed ? "failed" : "incomplete");
+		if (!failed) assert.equal(record.errorCode, "OUTPUT_LIMIT");
+		assert.equal(record.id, failures[0].id);
+	}
+});
+
+test("a Chat fallback cannot turn hidden or blank output into a measured partial reply", async (t) => {
+	let current;
+	const { ask, history } = await setup(t, () => current);
+	const usage = { prompt_tokens: 42, completion_tokens: 19 };
+	const hidden = ["<thi", "nk>" + privateText + "</thin", "k>"];
+	for (const [name, chunks, finish_reason, expected, measured] of [
+		["split XML", hidden, "length", /hidden reasoning/, false],
+		["unfinished XML", ["<think>" + privateText], "length", /hidden reasoning/, false],
+		["whitespace", [" \t", "\n"], "length", /without returning a final answer/, false],
+		["partial answer", [...hidden, "answer"], "length", /^answer$/, true],
+		["completed fallback", hidden, "stop", /hidden reasoning/, true],
+	]) {
+		await t.test(name, async () => {
+			current =
+				chunks.map((content) => event({ choices: [{ delta: { content } }] })).join("") +
+				event({ choices: [{ delta: {}, finish_reason }], usage }) +
+				"data: [DONE]\n\n";
+			const parts = [];
+			const answer = await ask(chat, (part) => {
+				if (part.mimeType === "usage") parts.push(JSON.parse(Buffer.from(part.data).toString()));
+			});
+			assert.match(answer, expected);
+			assert.ok(!answer.includes(privateText));
+			const record = (await history()).recent[0];
+			assert.equal(record.delivery.noVisibleModelText, measured ? undefined : true);
+			assert.equal(record.outcome, finish_reason === "length" ? "incomplete" : "completed");
+			assert.equal(record.usage.all.outputTokens, usage.completion_tokens);
+			assert.deepEqual(parts, measured ? [{ ...usage, total_tokens: 61 }] : []);
+		});
+	}
+});
+
 test("visible partial text does not hide Chat output limits or a missing message_stop", async (t) => {
 	const { ask, history } = await setup(t, (id) => {
 		if (id === chat)

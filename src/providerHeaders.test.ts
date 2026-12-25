@@ -469,13 +469,14 @@ describe("GenStudioChatModelProvider resolved model policy", () => {
 		}
 	});
 
-	it("keeps Qwen Chat Completions limits within the advertised and Runtime budgets", async () => {
+	it("offers a larger Qwen cap but keeps the reserve without Copilot session hints", async () => {
 		const { provider, model, send } = await policyFixture("qwen4-max", "openai");
 		try {
 			assert.equal(model.maxOutputTokens, 32768);
 			const picker = model.configurationSchema?.properties.maxOutputTokens;
-			assert.equal(picker?.maximum, 32768);
-			assert.deepEqual(picker?.enum, [0, 1024, 4096, 8192, 16384, 32768]);
+			assert.equal(model.maxInputTokens, 229376);
+			assert.equal(picker?.maximum, 65536);
+			assert.deepEqual(picker?.enum, [0, 1024, 4096, 8192, 16384, 32768, 65536]);
 			for (const [maxOutputTokens, runtimeLimit, expected] of [
 				[undefined, undefined, 32768],
 				[0, 32768, 32768],

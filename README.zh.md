@@ -1,12 +1,14 @@
 # GenStudio Provider for Copilot
 
-[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.7 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md)
+[English](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/README.md) · [0.7.8 更新说明](https://github.com/drewzhao/infini-ai-copilot/blob/infini-ai-copilot/CHANGELOG.md)
 
 在 VS Code 中添加 GenStudio API Key 后，您可以在 Chat 中向模型提问，也可以让 Agent 读取和修改项目文件。
 
 重启 VS Code 后，您可以打开原来的对话继续工作。使用[支持推理回传的模型](#为思考模型避免-http-400)时，扩展会把与此前回复和工具调用相匹配的推理内容发回模型，无需设置系统环境变量。
 
-**0.7.7 更新**　扩展会将服务端返回的 Token 用量传给 Copilot，帮助它估算长会话中还剩多少上下文空间。使用 Chat Completions 时，如果服务端返回缓存用量，可以在诊断报告中查看读取量和写入量。已安装旧版的用户请参见[从旧版本升级](#从旧版本升级)。
+**0.7.8 更新**　Copilot 和 Local 都能使用 GenStudio 返回的 Token 用量。在 GenStudio 公有云上通过 Chat Completions 使用 `qwen4-max` 时，诊断报告会提示输入是否接近上限，并在超限时说明如何继续对话。
+
+已安装旧版的用户请参见[从旧版本升级](#从旧版本升级)。
 
 ## 文档导航
 
@@ -165,7 +167,9 @@ npm run build
 
 在 **Manage Models** 中可以查看和调整模型设置。
 
-- **Max output tokens** 用于限制回复长度。使用 Chat Completions 时，**Automatic** 会采用 VS Code 显示的输出预算。普通对话中，如果 Copilot 要求的上限更低，以较低的值为准。你可以选择更小的值。以前保存的较大值也不会超过当前预算。其他协议沿用各自的模型上限。
+- **Max output tokens** 用于限制回复长度。通过 Chat Completions 使用大多数模型时，**Automatic** 采用 VS Code 显示的输出预算。你或 Copilot 设置的上限更低时，以较低的值为准。其他协议沿用各自的模型上限。
+- 在 GenStudio 公有云上通过 Chat Completions 使用 `qwen4-max` 时，VS Code 的上下文窗口最多为 1,000,000 个 Token。通常分配给输入 967,232 个，给输出 32,768 个。在 Copilot 中使用 **Automatic** 时，空间充足的普通文本对话单次最多可输出 64K。要保持原来的上限，请选择 32K。开启思考时，推理和回答合计最多可选 256K。关闭思考后，输出最多为 128K。回复越长，等待时间和费用可能越多。
+  开启思考时，服务端最多接受 983,616 个输入 Token，关闭思考时为 991,808 个。接近上限时，扩展可在继续相同对话时缩小输出预算。如果输入过长，请缩短消息、减少附件，或使用 `/compact` 压缩对话。如果生成摘要时仍然超限，请新建会话。
 - **输入和输出预算**共用一个上下文窗口。默认情况下，扩展最多为输出预留四分之一的上下文，上限为 32,768 个 Token。通过原生协议使用 Gemini 4 时，上限为 65,536 个 Token。模型的输出上限更低时，以模型为准。除 Gemini 原生协议外，未获取到输出上限时，按 4,096 计算。其余 Token 留给输入。例如，上下文长度为 128,000、输出上限为 64,000 时，VS Code 显示的输入和输出预算分别为 96,000 和 32,000。请求中实际发送的输出限制取决于协议和 **Max output tokens** 设置。
 - **Reasoning effort** 用于设置推理强度。通过 Chat Completions 使用 `kimi-k3.1-pro` 时，可选择 `Low`、`High` 或 `Max`。扩展会忽略以前为该模型保存的 `Medium`。使用 `deepseek-v4.1-flash-1214` 时，还可选择 `Medium`。这两款模型在普通对话中选择 **Automatic** 时，扩展会省略 `reasoning_effort`，由服务端决定推理强度。
   使用同一协议时，`kimi-k3`、GLM-5.3 和 GLM-5.3-flash 提供 `Low`、`High` 和 `Max`，默认值为 `Max`。
@@ -282,7 +286,11 @@ HTTP 400 — reasoning_content is required when the previous assistant message c
 
 例如，“工具调用 2/3 轮”表示本次请求需要带回 3 轮工具调用的推理内容，实际带回了 2 轮。使用 Messages 时，报告会分别统计同时包含正文和签名的推理块，以及带签名但正文为空的推理块。使用 Responses 时，报告统计的是带有 `encrypted_content` 的轮次。收到完整回复也可能只回传了部分推理内容。
 
-Copilot 自动压缩对话后，请查看第一条包含压缩后历史的请求。对于摘要后保留的回复，扩展会核对原来的会话历史和工具结果，匹配成功后再回传推理内容。已经用摘要替代的对话不会重新发送。诊断中的输入和输出上限表示模型单次请求的 Token 预算，具体何时压缩由 Copilot 决定。
+Copilot 自动压缩对话后，请查看第一条包含压缩后历史的请求。对于摘要后保留的回复，扩展会核对原来的会话历史和工具结果，匹配成功后再回传推理内容。已经用摘要替代的对话不会重新发送。具体何时压缩由当前选择的 Copilot 或 Local 决定。
+
+在 GenStudio 公有云上通过 Chat Completions 使用 `qwen4-max` 时，Local 应用后台生成的摘要后，扩展也会核对摘要后保留的回复和工具调用。只有工作区、会话和历史记录都匹配时，扩展才会回传对应的推理内容。
+
+对话接近输入上限时，建议先输入 `/compact` 压缩对话，再让模型读取大文件，或直接指定需要读取的行。如果连生成摘要的请求也超出上限，请新建对话，只提供必要的信息。
 
 ### 各协议使用的推理字段
 
@@ -364,6 +372,10 @@ Token 数量来自服务端返回的用量。缺失的数据会单独标记。�
 清除后，如果模型要求回传历史推理，请新建对话。
 
 ## 查看本地用量
+
+状态栏的百分比表示本次输入占 VS Code 输入预算的比例。发送请求时显示**估算**，数值可能未计入随后恢复的历史推理内容。收到服务端返回的有效输入用量后，标记变为 **API**。如果没有可用的输入用量，状态栏会保留估算值。将鼠标悬停在百分比上可查看 Token 数量。
+
+通过 GenStudio 公有云的 Chat Completions 使用 `qwen4-max` 时，扩展会针对较长的中文、代码和工具结果分别估算用量。Local 在判断何时压缩对话时会自行估算消息长度，因此压缩时机可能和状态栏显示的比例不一致。
 
 在 **GenStudio** 的**用量**视图中，展开对应的模型和协议，可查看缓存读取量、写入量和首个 Token 的延迟。
 

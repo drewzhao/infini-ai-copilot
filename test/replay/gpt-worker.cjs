@@ -4,7 +4,7 @@ const { readFile } = require("node:fs/promises");
 const { join } = require("node:path");
 const host = require("./provider.cjs");
 
-async function invoke({ baseUrl, workspace, servingWindow, key, apiKey, id, history, steps, defaults }) {
+async function invoke({ baseUrl, workspace, servingWindow, key, apiKey, id, history, hostThinking, steps, defaults }) {
 	if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw Error("relay");
 	// Intercept fetch after route resolution. Never give the worker a real key.
 	const config = { retry: { enabled: false } };
@@ -27,6 +27,9 @@ async function invoke({ baseUrl, workspace, servingWindow, key, apiKey, id, hist
 			throw Error("route");
 		return send(baseUrl + target.pathname, { ...options, redirect: "error" });
 	};
+	// Simulate a host adding a display summary. The provider keeps encrypted output private.
+	const summary = (turn) => ["synthetic ", "summary " + turn];
+	const restore = host.historyReader(history, hostThinking, summary);
 	const { vscode, provider, models, token, dispose } = await host.openProvider({
 		baseUrl,
 		workspace,
@@ -51,14 +54,6 @@ async function invoke({ baseUrl, workspace, servingWindow, key, apiKey, id, hist
 				additionalProperties: false,
 			},
 		};
-		const restore = ({ role, parts }) => ({
-			role,
-			content: parts.map((p) => {
-				if (p.kind === "call") return new vscode.LanguageModelToolCallPart(p.callId, p.name, p.input);
-				const text = new vscode.LanguageModelTextPart(p.value);
-				return p.kind === "result" ? new vscode.LanguageModelToolResultPart(p.callId, [text]) : text;
-			}),
-		});
 		for (const step of steps) {
 			if (step.name === "new") history = [];
 			let input = { kind: "text", value: step.prompt };

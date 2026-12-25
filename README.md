@@ -1,14 +1,14 @@
 # GenStudio Provider for Copilot
 
-[简体中文](README.zh.md) · [What’s new in 0.7.7](CHANGELOG.md)
+[简体中文](README.zh.md) · [What’s new in 0.7.8](CHANGELOG.md)
 
 Use your GenStudio API key to chat with a model in VS Code or ask an Agent to work with your project files.
 For [supported models](#thinking-mode), the extension can restore reasoning from replies and tool calls when
 you reopen the same chat after restarting VS Code. No system environment variables are required.
 
-**New in 0.7.7** · GenStudio reports token usage to Copilot to help it track the remaining
-context in long chats. Chat Completions diagnostics show how much input was read from
-the cache and how much was written, when the service reports those counts.
+**New in 0.7.8** · Copilot and Local can use the token counts returned by GenStudio.
+For `qwen4-max` on GenStudio Cloud with Chat Completions, diagnostics now flag requests
+near the input limit and explain how to continue if the conversation is too long.
 
 See [upgrade instructions](#upgrade-from-an-older-version) for existing installations.
 
@@ -224,10 +224,18 @@ of the next. Keep the default of `0` unless the service requires a gap. Adding a
 
 The extension exposes stable-safe model configuration through VS Code:
 
-- **Max output tokens** in **Manage Models** limits the length of a reply. For Chat Completions,
-  **Automatic** uses the output budget shown in VS Code or a lower limit requested by Copilot for regular chat.
-  You can choose a smaller value. A larger saved setting cannot exceed this budget.
-  Other protocols keep their own model limits.
+- **Max output tokens** in **Manage Models** limits the length of a reply. For most Chat Completions
+  models, **Automatic** uses the output budget shown in VS Code. A smaller limit set by you or Copilot
+  takes precedence. Other protocols use their own model limits.
+- For `qwen4-max` on GenStudio Cloud with Chat Completions, VS Code gets a window of up to
+  1,000,000 tokens, normally split into 967,232 for input and 32,768 for output. In Copilot chat,
+  **Automatic** allows up to 64K for a text reply when space permits. Choose 32K to keep the earlier cap.
+  With thinking on, up to 256K is available for reasoning and the answer combined. Turning thinking off
+  limits output to 128K. Longer replies can take more time and cost more.
+  The service accepts up to 983,616 input tokens with thinking on and 991,808 with it off.
+  Near these limits the extension can reduce the output budget on a matching continuation.
+  If the input is too long, shorten it, attach fewer files, or run `/compact`. If the summary also
+  exceeds the limit, start a new chat.
 - **Input and output budgets** share one context window. By default the extension reserves up to a quarter
   of the window for output, capped at 32,768 tokens (65,536 for native Gemini 4). A lower model limit
   takes precedence. Outside native Gemini, a missing output limit defaults to 4,096. The rest is available for input.
@@ -585,9 +593,25 @@ turns with `encrypted_content`. A response can complete even when replay is part
 After automatic compaction, check the first request marked **Compacted history prefix detected**.
 The extension can restore reasoning for turns Copilot kept alongside the summary when it can verify
 the original history and any tool results. Turns replaced by the summary stay out of the request.
-The advertised token limits describe the model budget. Copilot decides when to compact the conversation.
+For `qwen4-max` on GenStudio Cloud with Chat Completions, the extension also checks replies and
+tool calls kept after Local applies a background summary. It skips reasoning it cannot match to the
+same workspace, session and history.
+
+The active harness decides when to compact. Near the input limit, run `/compact` before asking
+the agent to read a large file, or specify the lines you need. If even the summary request exceeds
+the limit, start a new chat with the key details.
 
 ### Review or remove local usage records
+
+The status bar shows this request's input as a percentage of the VS Code input budget.
+**Est.** marks an estimate that may omit restored reasoning.
+When the service reports a usable input count, the label
+changes to **API**. Otherwise the estimate stays visible. Hover to see the token counts.
+
+For `qwen4-max` on GenStudio Cloud over Chat Completions, the extension accounts for
+long Chinese passages, code and tool results when estimating input. Local uses its
+own message tokenizer to decide when to compact, so the timing can differ from
+what the status bar suggests.
 
 In **GenStudio** > **Usage**, expand a model and protocol to review cache reads, writes and first-token latency.
 **Cache read share** divides total tokens read from the service’s prompt cache by total input tokens across

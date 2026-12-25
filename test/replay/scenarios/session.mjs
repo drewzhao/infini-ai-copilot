@@ -30,6 +30,7 @@ function worker(input) {
 			const failures = new Map([
 				["tool", "Expected a single marker tool call"],
 				["answer", "Missing marker or reply"],
+				["thinking", "Unexpected thinking UI output"],
 				["tool-fragment", "Tool argument fragment without active tool"],
 				["ProviderProtocolError", "Unexpected provider stream event"],
 				["StreamParseError", "Stream could not be parsed"],
@@ -74,7 +75,8 @@ function episodes(restarts) {
 	return rounds.map((steps) => steps.map((s) => ({ ...s, session: s.reset ? randomUUID() : session })));
 }
 
-export async function runSession({ id, live = false, restarts = 3 }) {
+export async function runSession({ id, live = false, hostThinking, restarts = 3 }) {
+	if (live && hostThinking) throw Error("Offline fixture only");
 	const batches = episodes(restarts);
 	const server = await testServer({ id, live, steps: batches.flat() });
 	const workspace = await mkdtemp(join(tmpdir(), "genstudio-replay-"));
@@ -97,6 +99,7 @@ export async function runSession({ id, live = false, restarts = 3 }) {
 				key,
 				id,
 				history,
+				hostThinking,
 				steps,
 			});
 			result.completedRestarts = i;

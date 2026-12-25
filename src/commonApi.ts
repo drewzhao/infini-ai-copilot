@@ -205,8 +205,8 @@ export abstract class CommonApi {
 	}
 
 	/**
-	 * Track that a reasoning/thinking sequence is active in stable mode.
-	 * Thinking content is intentionally not emitted as response parts.
+	 * Track a thinking sequence and report chunks when the host exposes the
+	 * constructor and the caller supplies a progress reporter.
 	 * @param text The thinking text chunk observed in the stream
 	 */
 	protected bufferThinkingContent(text: string, progress?: Progress<vscode.LanguageModelResponsePart>): void {
@@ -219,12 +219,8 @@ export abstract class CommonApi {
 			this._currentThinkingId = this.generateThinkingId();
 		}
 
-		// Optional UI/transport probe: Marketplace builds do not declare the
-		// `languageModelThinkingPart` proposal, but local/custom hosts may still
-		// expose `LanguageModelThinkingPart`. If present, emit thinking chunks as
-		// response parts for experimentation. Correct replay for MiMo V2 /
-		// DeepSeek V4 does not rely on this path; the extension-owned replay store
-		// captures and preflights reasoning_content separately.
+		// The replay store captures and preflights reasoning_content independently
+		// of whether the host accepts or retains these response parts.
 		const Ctor = getThinkingPartCtor();
 		if (Ctor && progress) {
 			progress.report(new Ctor(text, this._currentThinkingId) as unknown as vscode.LanguageModelResponsePart);

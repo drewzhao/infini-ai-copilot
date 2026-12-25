@@ -120,7 +120,8 @@ export async function activate(context: vscode.ExtensionContext) {
 		deployments,
 		extVersion,
 		diagnosticArchive,
-		legacyThinking
+		legacyThinking,
+		context.storageUri?.fsPath
 	);
 	// Register the GenStudio provider under the vendor id used in package.json
 	context.subscriptions.push(

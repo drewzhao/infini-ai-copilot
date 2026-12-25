@@ -3,10 +3,9 @@ import * as vscode from "vscode";
 /**
  * Runtime detector for the optional `LanguageModelThinkingPart` constructor.
  *
- * Marketplace builds intentionally do not declare `enabledApiProposals`, so
- * Stable and normal Insiders installs should return undefined here. The probe is
- * kept for local development, custom host builds, or allowlisted environments
- * that expose the constructor anyway.
+ * The manifest declares no proposals. A host can still expose the constructor.
+ * Its presence does not establish Stable API support or guarantee that the
+ * selected chat harness will preserve thinking parts.
  *
  * Replay correctness does not depend on this API. MiMo V2 / DeepSeek V4 safety
  * comes from the extension-owned replay store and fail-local preflight.

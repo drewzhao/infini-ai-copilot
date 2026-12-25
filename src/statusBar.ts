@@ -1,95 +1,128 @@
 import * as vscode from "vscode";
-import { LanguageModelChatInformation, LanguageModelChatRequestMessage, CancellationTokenSource } from "vscode";
-import { prepareTokenCount } from "./provideToken";
+import { estimateInputTokens } from "./provideToken";
+import { isCompactionInstruction } from "./copilotCompaction";
+import { isLocalSummaryInstruction } from "./requestDiagnostics";
 
 export function initStatusBar(context: vscode.ExtensionContext): vscode.StatusBarItem {
-	// Create status bar item for token count display
-	const tokenCountStatusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
-	tokenCountStatusBarItem.name = "Token Count";
-	tokenCountStatusBarItem.text = "$(symbol-numeric) Ready";
-	tokenCountStatusBarItem.tooltip = "Current model token usage - Click to Manage Models";
-	tokenCountStatusBarItem.command = "genstudio.openManageModels";
-	context.subscriptions.push(tokenCountStatusBarItem);
-	// Show the status bar item initially
-	tokenCountStatusBarItem.show();
-	return tokenCountStatusBarItem;
+	const initial = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
+	initial.name = vscode.l10n.t("GenStudio input tokens");
+	initial.text = "$(symbol-numeric) GenStudio";
+	initial.tooltip = vscode.l10n.t("Click to manage models");
+	initial.command = "genstudio.openManageModels";
+	context.subscriptions.push(initial);
+	initial.show();
+	return initial;
 }
 
-/**
- * Format number to thousands (K, M, B) format
- * @param value The number to format
- * @returns Formatted string (e.g., "2.3K", "168.0K")
- */
-export function formatTokenCount(value: number): string {
-	if (value >= 1_000_000_000) {
-		return (value / 1_000_000_000).toFixed(1) + "B";
-	} else if (value >= 1_000_000) {
-		return (value / 1_000_000).toFixed(1) + "M";
-	} else if (value >= 1_000) {
-		return (value / 1_000).toFixed(1) + "K";
+const opusSummarySuffix =
+	"IMPORTANT: Do NOT call any tools. Your only task is to generate a text summary of the conversation. Do not attempt to execute any actions or make any tool calls.";
+
+// These markers affect the status bar only. Never use them for history replay.
+function background(messages: readonly vscode.LanguageModelChatRequestMessage[], hasTools: boolean) {
+	const first = messages[0];
+	const last = messages.at(-1);
+	if (last?.role !== vscode.LanguageModelChatMessageRole.User) return false;
+	// Local uses role 3 for a system message. It isn't in the stable enum.
+	const instruction = Number(first.role) === 3 ? first.content[0] : undefined;
+	if (!hasTools && instruction instanceof vscode.LanguageModelTextPart) {
+		if (
+			messages.length === 2 &&
+			(instruction.value.startsWith("You are an expert in crafting ultra-compact titles for chatbot conversations.") ||
+				instruction.value.startsWith(
+					"You are an expert in writing short, catchy, and encouraging progress messages for a coding assistant."
+				))
+		)
+			return true;
+		// Local foreground compaction wraps the rendered conversation in a
+		// separate summary prompt. Its usage belongs to that prompt alone.
+		if (
+			instruction.value.startsWith(
+				"Your task is to create a comprehensive, detailed summary of the entire conversation"
+			) &&
+			last.content.some(
+				(part) =>
+					part instanceof vscode.LanguageModelTextPart &&
+					part.value.startsWith(
+						"Summarize the conversation history so far, paying special attention to the most recent agent commands and tool results that triggered this summarization."
+					) &&
+					part.value.trimEnd().endsWith("with special emphasis on the most recent operations.")
+			)
+		)
+			return true;
 	}
-	return value.toLocaleString();
-}
-
-/**
- * Create a visual progress bar showing token usage
- * @param usedTokens Tokens used
- * @param maxTokens Maximum tokens available
- * @returns Progress bar string (e.g., "▆ 75%")
- */
-export function createProgressBar(usedTokens: number, maxTokens: number): string {
-	const blocks = ["▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"];
-	const usagePercentage = Math.min((usedTokens / maxTokens) * 100, 100);
-	const blockIndex = Math.min(Math.floor((usagePercentage / 100) * blocks.length), blocks.length - 1);
-
-	return `${blocks[blockIndex]} ${Math.round(usagePercentage)}%`;
-}
-
-/**
- * Update the status bar with token usage information
- * @param messages The chat messages to count tokens for
- * @param model The language model information
- * @param statusBarItem The status bar item to update
- * @param provideTokenCount Callback function to count tokens for a message
- */
-export async function updateContextStatusBar(
-	messages: readonly LanguageModelChatRequestMessage[],
-	model: LanguageModelChatInformation,
-	statusBarItem: vscode.StatusBarItem
-): Promise<void> {
-	// Create a single CancellationTokenSource for all token count operations
-	const cancellationTokenSource = new CancellationTokenSource();
-	let totalTokenCount = 0;
-	try {
-		// Calculate tokens for all messages in parallel
-		const tokenCountPromises = messages.map((message) =>
-			prepareTokenCount(model, message, cancellationTokenSource.token)
+	return last.content.some((part) => {
+		if (!(part instanceof vscode.LanguageModelTextPart)) return false;
+		const text = part.value.trim();
+		return (
+			isCompactionInstruction(text) ||
+			isLocalSummaryInstruction(
+				text.endsWith(opusSummarySuffix) ? text.slice(0, -opusSummarySuffix.length).trimEnd() : text
+			)
 		);
+	});
+}
 
-		const tokenCounts = await Promise.all(tokenCountPromises);
-		totalTokenCount = tokenCounts.reduce((sum, count) => sum + count, 0);
-	} finally {
-		cancellationTokenSource.dispose();
+function renderInput(
+	item: vscode.StatusBarItem,
+	model: vscode.LanguageModelChatInformation,
+	input: number,
+	measured: boolean,
+	output?: number
+) {
+	const limit = model.maxInputTokens;
+	if (!Number.isSafeInteger(limit) || limit <= 0 || !Number.isSafeInteger(input) || input < 0) return;
+	const percent = (input / limit) * 100;
+	const label = measured ? "API" : vscode.l10n.t("Est.");
+	const value = input.toLocaleString("en-US");
+	const budget = limit.toLocaleString("en-US");
+	const lines = [
+		model.id,
+		measured
+			? vscode.l10n.t("API input {0} / {1} tokens", value, budget)
+			: vscode.l10n.t("Estimated input {0} / {1} tokens", value, budget),
+	];
+	if (!measured) lines.push(vscode.l10n.t("The estimate may exclude reasoning restored before sending."));
+	if (output !== undefined) lines.push(vscode.l10n.t("API output {0} tokens", output.toLocaleString("en-US")));
+	lines.push(vscode.l10n.t("Percentage of the VS Code input budget."), vscode.l10n.t("Click to manage models"));
+	item.text = `$(symbol-parameter) ${label} ${percent > 0 && percent < 1 ? "<1" : Math.round(percent)}%`;
+	item.tooltip = lines.join("\n");
+	item.backgroundColor =
+		percent >= 90
+			? new vscode.ThemeColor("statusBarItem.errorBackground")
+			: percent >= 70
+				? new vscode.ThemeColor("statusBarItem.warningBackground")
+				: undefined;
+	item.show();
+}
+
+// One status item per window. A slow response cannot replace the latest chat,
+// even when several conversations share a model. Keep no messages in this state.
+export class InputStatus {
+	private current = 0;
+	constructor(private readonly item: vscode.StatusBarItem) {}
+
+	begin(
+		model: vscode.LanguageModelChatInformation,
+		messages: readonly vscode.LanguageModelChatRequestMessage[],
+		tools: readonly vscode.LanguageModelChatTool[] | undefined,
+		qwen: boolean
+	) {
+		let id: number;
+		try {
+			if (background(messages, !!tools?.length)) return;
+			id = ++this.current;
+			renderInput(this.item, model, estimateInputTokens(messages, tools, qwen), false);
+		} catch {
+			// A malformed part or an unavailable status item must not interrupt chat.
+			return;
+		}
+		return (input: number, output?: number) => {
+			if (this.current !== id) return;
+			try {
+				renderInput(this.item, model, input, true, output);
+			} catch {
+				// The window may have closed while the model was responding.
+			}
+		};
 	}
-
-	// Update status bar with token count and model context window
-	const maxTokens = model.maxInputTokens + model.maxOutputTokens;
-
-	// Create visual progress bar with single progressive block
-	const progressBar = createProgressBar(totalTokenCount, maxTokens);
-	const displayText = `$(symbol-parameter) ${progressBar}`;
-	statusBarItem.text = displayText;
-	statusBarItem.tooltip = `Token Usage: ${formatTokenCount(totalTokenCount)} / ${formatTokenCount(maxTokens)}\n\n${progressBar}\n\nClick to Manage Models`;
-
-	// Add color coding based on token usage
-	const usagePercentage = (totalTokenCount / maxTokens) * 100;
-	if (usagePercentage >= 90) {
-		statusBarItem.backgroundColor = new vscode.ThemeColor("statusBarItem.errorBackground");
-	} else if (usagePercentage >= 70) {
-		statusBarItem.backgroundColor = new vscode.ThemeColor("statusBarItem.warningBackground");
-	} else {
-		statusBarItem.backgroundColor = undefined;
-	}
-
-	statusBarItem.show();
 }

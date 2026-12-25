@@ -1,4 +1,5 @@
 import type { ProvideLanguageModelChatResponseOptions } from "vscode";
+import { PRACTICAL_MAX_OUTPUT_TOKENS } from "./tokenBudget";
 
 import {
 	resolveReasoningDialectProfile,
@@ -116,9 +117,11 @@ function formatTokenLabel(value: number): string {
 	return value.toLocaleString("en-US");
 }
 
-function getMaxOutputTokenChoices(maxOutputTokens: number, firstChoice: number): number[] {
+function getMaxOutputTokenChoices(maxOutputTokens: number, firstChoice: number, additional: number[]): number[] {
 	const bounded = Math.max(1, Math.floor(maxOutputTokens));
-	return uniqueNumbers([0, firstChoice, 4096, 8192, 16384, bounded].filter((value) => value === 0 || value <= bounded));
+	return uniqueNumbers(
+		[0, firstChoice, 4096, 8192, 16384, ...additional, bounded].filter((value) => value === 0 || value <= bounded)
+	);
 }
 
 function getReasoningEffortParameterName(control: ReasoningEffortControl): string {
@@ -277,14 +280,23 @@ export function buildGenStudioModelConfigurationSchema(
 		profile.currentTurnControl.kind === "anthropic-thinking" &&
 		profile.currentTurnControl.enableMode !== "adaptive" &&
 		profile.defaultRequestThinkingMode === "enabled";
-	const outputChoices = getMaxOutputTokenChoices(maximum, budgeted ? 2048 : 1024);
+	const expanded = model.id === "qwen4-max" && transport === "openai" && maximum > PRACTICAL_MAX_OUTPUT_TOKENS;
+	const outputChoices = getMaxOutputTokenChoices(
+		maximum,
+		budgeted ? 2048 : 1024,
+		expanded ? [32768, 65536, 131072] : []
+	);
 	const defaultOutputLabel = transport === "openai" ? translate("Automatic") : translate("Model default");
 	const outputLabels = outputChoices.map((value) => (value === 0 ? defaultOutputLabel : formatTokenLabel(value)));
 	const properties: Record<string, GenStudioModelConfigurationPropertySchema> = {
 		maxOutputTokens: {
 			type: "number",
 			title: translate("Max output tokens"),
-			description: translate("Caps the number of tokens the model may produce for a response."),
+			description: expanded
+				? translate(
+						"Automatic allows up to 65,536 tokens in Copilot chat. Longer replies require enough context space."
+					)
+				: translate("Caps the number of tokens the model may produce for a response."),
 			enum: outputChoices,
 			enumItemLabels: outputLabels,
 			default: 0,
@@ -363,16 +375,44 @@ export function applyChatCompletionsOutputBudget(
 	body: Record<string, unknown>,
 	options: Pick<ProvideLanguageModelChatResponseOptions, "modelOptions">,
 	advertisedOutputTokens: number,
-	policyOutputTokens: number
+	policyOutputTokens: number,
+	dynamic?: { context: number; maximum: number },
+	requestCeiling?: number
 ): void {
 	const completionLimit = normalizeMaxOutputTokens(body.max_completion_tokens);
+	// Copilot echoes the advertised reserve. Replace just that hint for an
+	// eligible request. The picker cap already in the body is independent.
+	const host = options.modelOptions;
+	let reserve = Math.min(advertisedOutputTokens, policyOutputTokens);
+	let hostLimit = host?.max_tokens;
+	if (
+		dynamic &&
+		host?._enableThinking === true &&
+		hostLimit === PRACTICAL_MAX_OUTPUT_TOKENS &&
+		advertisedOutputTokens === hostLimit &&
+		policyOutputTokens === hostLimit &&
+		host?.max_completion_tokens === undefined &&
+		completionLimit === undefined &&
+		Array.isArray(body.messages) &&
+		body.messages.length > 0 &&
+		body.messages.every((m) => typeof m?.content === "string" || (m?.content == null && Array.isArray(m?.tool_calls)))
+	) {
+		// Use the assembled request including replayed reasoning and tool
+		// schemas. Count each UTF-8 byte as a token and allow extra space for
+		// server framing. This estimate can only grant extra space, never
+		// shrink the normal host reserve for a long conversation.
+		const remaining = dynamic.context - Buffer.byteLength(JSON.stringify(body), "utf8") - 16384;
+		const target = normalizeMaxOutputTokens(body.max_tokens) ?? 65536;
+		reserve = Math.max(reserve, Math.min(target, dynamic.maximum, remaining));
+		hostLimit = reserve;
+	}
 	const limits = [
-		advertisedOutputTokens,
-		policyOutputTokens,
-		options.modelOptions?.max_tokens,
+		reserve,
+		hostLimit,
 		options.modelOptions?.max_completion_tokens,
 		body.max_tokens,
 		completionLimit,
+		requestCeiling,
 	]
 		.map((value) => normalizeMaxOutputTokens(value))
 		.filter((limit) => limit !== undefined);
