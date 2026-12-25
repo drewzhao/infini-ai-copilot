@@ -218,7 +218,8 @@ async function forward(path, raw, sessionId) {
 	return { status: 200, text: await response.text() };
 }
 
-export async function runResponses({ live = false, model, defaults = false } = {}) {
+export async function runResponses({ live = false, hostThinking, model, defaults = false } = {}) {
+	if (live && hostThinking) throw Error("Offline fixture only");
 	const id = live || defaults ? model?.trim() : fixtureId;
 	if (!id || id.includes("*")) throw Error("Pass an exact --model ID.");
 	if (live && !process.env.GENSTUDIO_API_KEY) throw Error("Set GENSTUDIO_API_KEY before --live.");
@@ -328,6 +329,7 @@ export async function runResponses({ live = false, model, defaults = false } = {
 				apiKey,
 				id,
 				history,
+				hostThinking,
 				steps: batch,
 				defaults,
 			});

@@ -4,25 +4,19 @@ import fs from "node:fs";
 import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { manifestViolations, sourceViolations } from "./stable-api-policy.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPT_DIR, "..");
 const SRC_DIR = path.join(REPO_ROOT, "src");
 const PACKAGE_JSON = path.join(REPO_ROOT, "package.json");
-const GRAY_HELPER = path.join("src", "grayLanguageModelMetadata.ts");
+const GRAY_HELPER = "src/grayLanguageModelMetadata.ts";
 const DEFAULT_VSCODE_APP = "/Applications/Visual Studio Code.app";
 const DEFAULT_VSCODE_SOURCE = path.resolve(REPO_ROOT, "../vscode");
 const AGENT_HOST_LAUNCHER = "src/vs/platform/agentHost/node/copilot/copilotSessionLauncher.ts";
 const AGENT_HOST_BYOK_BRIDGE_FILES = [
 	"src/vs/platform/agentHost/common/agentHostByokLm.ts",
 	"src/vs/workbench/contrib/chat/browser/agentSessions/agentHost/agentHostByokLmHandler.ts",
-];
-
-const HARD_GATED_PATTERNS = [
-	"targetChatSessionType",
-	"requiresAuthorization",
-	"isDefault",
-	"editTools",
 ];
 
 const STABLE_SAFE_GRAY_FIELDS = ["isBYOK", "isUserSelectable", "statusIcon", "configurationSchema"];
@@ -49,6 +43,9 @@ const REQUIRED_SOURCE_PATTERNS = [
 			"modelConfiguration: options.configuration",
 			"knownModel.info",
 			"m.capabilities.editTools",
+			"m.capabilities.apiType !== undefined",
+			"m.capabilities.adaptiveThinking !== undefined",
+			"checkProposedApiEnabled(data.extension, 'languageModelCapabilities')",
 			"checkProposedApiEnabled(data.extension, 'chatProvider')",
 			"m.requiresAuthorization && isProposedApiEnabled(data.extension, 'chatProvider')",
 			"m.isDefault === true",
@@ -137,36 +134,20 @@ function jsBundleFiles(outDir) {
 }
 
 function checkManifestPolicy() {
-	const raw = readText(PACKAGE_JSON);
-	const manifest = JSON.parse(raw);
-	if (Object.hasOwn(manifest, "enabledApiProposals")) {
-		fail("Manifest does not declare enabledApiProposals", "package.json has enabledApiProposals");
+	const violations = manifestViolations(JSON.parse(readText(PACKAGE_JSON)));
+	if (violations.length) {
+		fail("Manifest policy", violations.join(", "));
 	} else {
-		pass("Manifest does not declare enabledApiProposals");
-	}
-
-	if (raw.includes("enableProposedApi")) {
-		fail("Manifest/source policy does not mention enableProposedApi", "package.json contains enableProposedApi");
-	} else {
-		pass("Manifest has no enableProposedApi string");
+		pass("Manifest avoids proposed APIs and Copilot dependencies");
 	}
 }
 
 function checkRuntimeSourcePolicy() {
-	const violations = [];
-	for (const file of sourceFiles()) {
-		const relative = relativeRepoPath(file);
-		const content = readText(file);
-		for (const pattern of HARD_GATED_PATTERNS) {
-			if (content.includes(pattern)) {
-				violations.push(`${relative}:${pattern}`);
-			}
-		}
-	}
+	const violations = sourceViolations(REPO_ROOT);
 	if (violations.length) {
-		fail("Runtime source avoids proposal-gated fields", violations.join(", "));
+		fail("Stable API policy", violations.join(", "));
 	} else {
-		pass("Runtime source avoids proposal-gated fields");
+		pass("No new proposal usage detected", "existing thinking probe remains provisional");
 	}
 }
 
@@ -315,8 +296,8 @@ function checkOptionalVSCodeSource() {
 function printClassification() {
 	console.log("");
 	console.log("Candidate classification:");
-	console.log("- safe gray surface: isBYOK, isUserSelectable, statusIcon, configurationSchema, modelConfiguration");
-	console.log("- proposal-gated: capabilities.editTools, requiresAuthorization, isDefault");
+	console.log("- observed host metadata: isBYOK, isUserSelectable, statusIcon, configurationSchema, modelConfiguration");
+	console.log("- proposal-gated: capabilities.editTools, capabilities.apiType, capabilities.adaptiveThinking, requiresAuthorization, isDefault");
 	console.log("- trap / avoid: targetChatSessionType for Agents-window compatibility");
 	for (const note of agentWindowNotes) {
 		console.log(`- Agents window: ${note}`);

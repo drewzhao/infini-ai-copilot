@@ -133,4 +133,39 @@ async function openProvider({
 		throw err;
 	}
 }
-module.exports = { ...vscode, openProvider };
+
+// Each worker has a fresh host. Only the visible transcript crosses the process
+// boundary. Recreate optional UI parts from the public offline fixture, without
+// giving the host any signatures, redacted blocks or encrypted reasoning items.
+function historyReader(history, hostThinking, summary) {
+	const restored = history.length;
+	if (hostThinking) {
+		if (!["lost", "partial", "full"].includes(hostThinking)) throw Error("Unknown host thinking mode");
+		vscode.LanguageModelThinkingPart = class {
+			constructor(value, id, metadata) {
+				Object.assign(this, { value, id, metadata });
+			}
+		};
+	}
+	return ({ role, parts }, index) => {
+		const content = parts.map((p) => {
+			if (p.kind === "call") return new vscode.LanguageModelToolCallPart(p.callId, p.name, p.input);
+			const text = new vscode.LanguageModelTextPart(p.value);
+			return p.kind === "result" ? new vscode.LanguageModelToolResultPart(p.callId, [text]) : text;
+		});
+		if (hostThinking && role === vscode.LanguageModelChatMessageRole.Assistant) {
+			// In-process replies retain the whole display text. Only a restart
+			// can drop a part or return just its first fragment.
+			const mode = index < restored ? hostThinking : "full";
+			const turn = (index + 1) / 2;
+			const chunks = summary(turn);
+			if (mode !== "lost") {
+				const value = mode === "partial" ? chunks[0] : chunks;
+				content.unshift(new vscode.LanguageModelThinkingPart(value, "ui-" + turn));
+			}
+		}
+		return { role, content };
+	};
+}
+
+module.exports = Object.assign(vscode, { openProvider, historyReader });

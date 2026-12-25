@@ -163,8 +163,8 @@ function worker(input, dispatch) {
 	});
 }
 
-export async function runGemini({ live = false, model, simulateRejection = false } = {}) {
-	if (live && simulateRejection) throw new Failure("Offline fixture only");
+export async function runGemini({ live = false, hostThinking, model, simulateRejection = false } = {}) {
+	if (live && (simulateRejection || hostThinking)) throw new Failure("Offline fixture only");
 	const id = live ? model : "gemini-example";
 	if (!id || !/^gemini-[a-z0-9][a-z0-9.-]{0,100}$/.test(id) || id.includes(".."))
 		throw new Failure("Pass an exact Gemini --model ID.");
@@ -175,6 +175,7 @@ export async function runGemini({ live = false, model, simulateRejection = false
 		workspace,
 		id,
 		live,
+		hostThinking,
 		apiKey: randomUUID(),
 		key: randomBytes(32).toString("base64"),
 		session: randomUUID(),

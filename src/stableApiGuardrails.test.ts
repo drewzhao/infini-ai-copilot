@@ -1,5 +1,5 @@
 import assert from "assert/strict";
-import { existsSync, readdirSync, readFileSync, statSync } from "fs";
+import { readdirSync, readFileSync, statSync } from "fs";
 import path from "path";
 
 import { BUILT_IN_GENSTUDIO_MODEL_METADATA } from "./generated/genstudioCatalogMetadata.generated";
@@ -8,13 +8,14 @@ const REPO_ROOT = process.cwd();
 const PACKAGE_JSON_PATH = path.join(REPO_ROOT, "package.json");
 const RUNTIME_SOURCE_ROOT = path.join(REPO_ROOT, "src");
 
-const HARD_GATED_METADATA_FIELDS = [
-	"targetChatSessionType",
-	"requiresAuthorization",
-	"isDefault",
-	"editTools",
-] as const;
-const PROPOSED_API_MANIFEST_FIELDS = ["enabledApi" + "Proposals", "enable" + "ProposedApi"] as const;
+const {
+	capabilityFields,
+	manifestViolations,
+	metadataFields,
+	runtimeViolations,
+	sourceViolations,
+} = require("../scripts/stable-api-policy.mjs");
+const { checkPackage } = require("../scripts/validate-stable-vsix.mjs");
 
 function readPackageJson(): Record<string, any> {
 	return JSON.parse(readFileSync(PACKAGE_JSON_PATH, "utf8"));
@@ -244,11 +245,13 @@ describe("Stable API guardrails", () => {
 		assert.equal(pkg.devDependencies?.["@types/vscode"], "1.125.0");
 	});
 
-	it("does not declare proposed API usage in the manifest", () => {
-		const pkg = readPackageJson();
-		for (const field of PROPOSED_API_MANIFEST_FIELDS) {
-			assert.equal(Object.prototype.hasOwnProperty.call(pkg, field), false);
+	it("keeps proposal flags and Copilot dependencies out of the manifest", () => {
+		assert.deepEqual(manifestViolations(readPackageJson()), []);
+		for (const key of ["enabledApiProposals", "enableProposedApi"]) {
+			assert.deepEqual(manifestViolations({ [key]: false }), [key]);
 		}
+		const dependency = "github.copilot-chat";
+		assert.deepEqual(manifestViolations({ extensionDependencies: [dependency] }), [dependency]);
 	});
 
 	it("keeps replay independent of proposed thinking parts and Copilot resume flags", () => {
@@ -272,25 +275,72 @@ describe("Stable API guardrails", () => {
 	});
 
 	it("does not ship hard-gated language model metadata fields", () => {
-		for (const field of HARD_GATED_METADATA_FIELDS) {
+		for (const field of metadataFields) {
 			const paths = findObjectPathsWithKey(BUILT_IN_GENSTUDIO_MODEL_METADATA, field);
 			assert.deepEqual(paths, [], `${field} must not appear in built-in model metadata`);
 		}
-	});
-
-	it("keeps hard-gated language model metadata out of runtime source", () => {
-		const matches: string[] = [];
-		for (const file of walkFiles(RUNTIME_SOURCE_ROOT)) {
-			if (!existsSync(file)) {
-				continue;
-			}
-			const content = readFileSync(file, "utf8");
-			for (const field of HARD_GATED_METADATA_FIELDS) {
-				if (content.includes(field)) {
-					matches.push(`${path.relative(REPO_ROOT, file)}:${field}`);
-				}
+		for (const [id, model] of Object.entries(BUILT_IN_GENSTUDIO_MODEL_METADATA)) {
+			for (const field of capabilityFields) {
+				assert.ok(!Object.hasOwn(model.capabilities ?? {}, field), `${id}.capabilities.${field}`);
 			}
 		}
-		assert.deepEqual(matches, []);
+	});
+
+	it("limits proposed API declarations and runtime references to the existing probe", () => {
+		assert.deepEqual(sourceViolations(REPO_ROOT), []);
+		for (const expression of [
+			"require('./proposedApi')",
+			"vscode.LanguageModelThinkingPart",
+			"vscode['LanguageModelChatApiType']",
+			"vscode.lm.getModelProxy()",
+			"getThinkingPartCtor()",
+			"hasThinkingPartApi()",
+			"process.env.COPILOT_STRIP_REASONING_ON_RESUME",
+		]) {
+			assert.ok(runtimeViolations("extension/out/replay.js", expression).length, expression);
+		}
+		assert.deepEqual(runtimeViolations("src/commonApi.ts", "getThinkingPartCtor()"), []);
+		assert.ok(runtimeViolations("src/commonApi.ts", "getThinkingPartCtor(); getThinkingPartCtor()").length);
+		assert.ok(runtimeViolations("src/openai/openaiApi.ts", "new vscode.LanguageModelThinkingPart()").length);
+	});
+
+	it("distinguishes gated capabilities from protocol values and comments", () => {
+		const check = (code: string) => runtimeViolations("src/provider.ts", code);
+		for (const field of ["apiType", "adaptiveThinking"]) {
+			for (const code of [
+				`const model = { capabilities: { ${field}: false } }`,
+				`const model = { capabilities: { ...(flag && { ${field} }) } }`,
+				`model.capabilities?.${field}`,
+				`model["capabilities"]["${field}"] = 1`,
+				`const { ${field} } = model.capabilities`,
+			]) {
+				assert.ok(check(code).length, code);
+			}
+			assert.deepEqual(check(`const payload = { ${field}: true }; // model.capabilities.${field}`), []);
+			assert.deepEqual(check(`const model = { capabilities: { toolCalling: payload.${field} } }`), []);
+		}
+	});
+
+	it("checks both packaged manifests and shipped code independently of the source tree", async () => {
+		const pkg = readPackageJson();
+		const xml = (proposal = "") =>
+			Buffer.from(`<PackageManifest><Metadata>
+				<Identity Id="${pkg.name}" Publisher="${pkg.publisher}" Version="${pkg.version}" />
+				<Properties><Property Id="Microsoft.VisualStudio.Code.EnabledApiProposals" Value="${proposal}" /></Properties>
+			</Metadata></PackageManifest>`);
+		const files = new Map([
+			["extension/package.json", Buffer.from(JSON.stringify(pkg))],
+			["extension.vsixmanifest", xml()],
+			["extension/out/extension.js", Buffer.from("require('vscode').lm.registerLanguageModelChatProvider()")],
+		]);
+		assert.deepEqual(await checkPackage(files), ["extension/out/extension.js"]);
+		await assert.rejects(checkPackage(new Map(files).set("extension.vsixmanifest", xml("chatProvider"))), /proposed/);
+		const badManifest = Buffer.from(JSON.stringify({ ...pkg, enabledApiProposals: ["chatProvider"] }));
+		await assert.rejects(checkPackage(new Map(files).set("extension/package.json", badManifest)), /manifest/);
+		const badCode = Buffer.from("vscode.LanguageModelThinkingPart");
+		await assert.rejects(checkPackage(new Map(files).set("extension/out/extra.js", badCode)), /extra.js/);
+		await assert.rejects(checkPackage(new Map(files).set("extension/out/extra.test.js", Buffer.alloc(0))), /test.js/);
+		files.delete("extension/out/extension.js");
+		await assert.rejects(checkPackage(files), /entry point/);
 	});
 });
