@@ -74,6 +74,7 @@ async function openProvider({
 	diagnostics = false,
 	legacyThinking,
 	apiKey = "local-replay-only",
+	statusBarItem = { show() {}, hide() {} },
 }) {
 	if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(baseUrl)) throw Error("Local replay server required");
 	Object.assign(settings, {
@@ -107,7 +108,7 @@ async function openProvider({
 	await initializeWindowReplay(workspaceRoot, globalRoot, "localEncrypted", secrets, warn);
 	const provider = new GenStudioChatModelProvider(
 		"genstudio-replay-test",
-		{ show() {}, hide() {} },
+		statusBarItem,
 		{ appendLine() {} },
 		undefined,
 		"test",

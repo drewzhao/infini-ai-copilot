@@ -1,7 +1,8 @@
 import { randomUUID } from "crypto";
 import { copilotTitlePurpose, CopilotTitleBuffer } from "./copilotTitle";
-import { copilotUsage } from "./copilotUsage";
+import { copilotUsage, measuredInput } from "./copilotUsage";
 import { PRACTICAL_MAX_OUTPUT_TOKENS, QWEN4_MAX_CONTEXT } from "./tokenBudget";
+import { QwenToolTokens } from "./qwenToolTokens";
 import { QwenPromptBudget } from "./qwenPromptBudget";
 import type { TokenUsage } from "./usageMetrics";
 import { BridgeRetries, RepeatedBridgeFailure } from "./bridgeRetries";
@@ -73,7 +74,7 @@ import {
 	parseModelRouteConfigs,
 	type ProtocolSwitchTransport,
 } from "./route";
-import { updateContextStatusBar } from "./statusBar";
+import { InputStatus } from "./statusBar";
 import { getVisibleGenStudioTestModels } from "./testModelSelection";
 
 import {
@@ -448,6 +449,8 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 	private readonly _modelDiscoveryOperations = new Map<string, ModelDiscoveryOperation>();
 	private readonly _modelDiscoveryFailures = new Map<string, ModelDiscoveryFailure>();
 	private readonly _modelDiscoveryRetryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	private readonly inputStatus: InputStatus;
+	private readonly qwenToolTokens = new QwenToolTokens();
 	private readonly _modelCredentials = new WeakMap<LanguageModelChatInformation, ModelCredentialBinding>();
 	private readonly _providerGroups = new Map<string, ProviderGroupState>();
 	private readonly _connectionIds = new WeakMap<ModelCacheEntry, string>();
@@ -456,14 +459,16 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 
 	constructor(
 		private readonly userAgent: string,
-		private readonly statusBarItem: vscode.StatusBarItem,
+		statusBarItem: vscode.StatusBarItem,
 		private readonly output: GenStudioLogger,
 		private readonly deployments?: Deployments,
 		private readonly extensionVersion = "unknown",
 		private readonly archive?: DiagnosticArchive,
 		private readonly legacyThinking?: LegacyThinking,
 		private readonly workspaceStorage?: string
-	) {}
+	) {
+		this.inputStatus = new InputStatus(statusBarItem);
+	}
 
 	private defaultProfile() {
 		return defaultProfile(getGenStudioConfiguration(vscode.workspace));
@@ -651,15 +656,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		token: CancellationToken
 	): Promise<void> {
 		const purpose = copilotTitlePurpose(messages, options);
-		if (!purpose) {
-			void updateContextStatusBar(messages, model, this.statusBarItem).catch((err) => {
-				logDebug(
-					this.output,
-					`Status bar update failed: ${sanitizeForLog(err instanceof Error ? err.message : String(err))}`
-				);
-			});
-		}
-
+		const updateInput =
+			purpose || token.isCancellationRequested
+				? undefined
+				: this.inputStatus.begin(model, messages, options.tools, this.usesQwenEstimator(model));
 		const binding = this._modelCredentials.get(model);
 		const run = new RequestRun(binding?.modelId ?? model.id);
 		if (purpose) run.title(purpose);
@@ -795,6 +795,10 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 				const report = run.finish(failure, cancelled);
 				// Usage is metadata, not a visible response or a reason to repeat a completed tool call.
 				const counts = copilotUsage(usage, report);
+				if (updateInput && !report.context?.summaryRequest) {
+					const input = counts?.prompt_tokens ?? measuredInput(usage, report);
+					if (input !== undefined) updateInput(input, counts?.completion_tokens);
+				}
 				if (counts) {
 					try {
 						progress.report(new vscode.LanguageModelDataPart(Buffer.from(JSON.stringify(counts)), "usage"));
@@ -832,12 +836,24 @@ export class GenStudioChatModelProvider implements LanguageModelChatProvider, vs
 		}
 	}
 
+	private usesQwenEstimator(model: LanguageModelChatInformation): boolean {
+		const binding = this._modelCredentials.get(model);
+		return !!(
+			binding && this._lastGoodCacheByKey.get(binding.cacheKey)?.policies?.get(binding.modelId ?? model.id)?.qwenLimits
+		);
+	}
+
 	async provideTokenCount(
 		model: LanguageModelChatInformation,
 		text: string | LanguageModelChatRequestMessage,
 		token: CancellationToken
 	): Promise<number> {
-		return prepareTokenCount(model, text, token);
+		const qwen = !token.isCancellationRequested && this.usesQwenEstimator(model);
+		if (qwen && typeof text === "string") {
+			const count = this.qwenToolTokens.estimate(text, () => vscode.lm.tools);
+			if (count !== undefined) return count;
+		}
+		return prepareTokenCount(text, qwen);
 	}
 
 	async getDiagnostics(token: CancellationToken): Promise<DiagnosticSnapshot> {
